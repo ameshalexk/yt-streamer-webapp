@@ -61,6 +61,10 @@ const dismissStartupAura=async page=>{
   await aura.waitFor({state:'hidden',timeout:3000});
  }
 };
+const openSettings=async page=>{
+ const settings=page.locator('#tmSettings');
+ if(await settings.getAttribute('open')===null)await page.locator('#tmSettings summary').click();
+};
 // Once the one-shot initial command is armed, subsequent checks need passive
 // wake standby. Explicitly cancel that synthetic startup capture instead of
 // waiting for the 12-second no-speech timeout (which varies on CI hosts).
@@ -115,6 +119,7 @@ try{
  await page.locator('#tmAura').waitFor({state:'visible',timeout:7000});
  await dismissStartupAura(page);
  await page.locator('#tmFace').click();
+ await openSettings(page);
  try{await page.waitForFunction(()=>!document.querySelector('#tmWakeToggle').disabled,null,{timeout:5000});}catch(error){console.error('INIT DEBUG',JSON.stringify(await page.evaluate(()=>({wake:document.querySelector('#tmWakeState')?.textContent,mic:document.querySelector('#tmMic')?.textContent,main:document.querySelector('#tmState')?.textContent,pet:!!document.querySelector('#teslamonPet'),toggleDisabled:document.querySelector('#tmWakeToggle')?.disabled})),null,2),'pageErrors',errors,'api',apiUploads,'unexpected',unexpected);throw error;}
  // Auto-wake is already ON after page load, subject to browser permissions.
  try { await page.waitForFunction(()=>document.querySelector('#tmWakeState')?.textContent?.includes('Listening for'),null,{timeout:12000}); }
@@ -123,6 +128,7 @@ try{
  assert.match(await page.locator('#tmWakeState').innerText(),/Hey Jarvis, Alexa, Hey Mycroft, Hey Rhasspy/);
  assert.equal(await page.locator('#tmWakePhraseSet').evaluate(fieldset=>fieldset.disabled),true,'phrase changes locked while listening');
  assert.equal(await page.locator('#tmSttModel').isDisabled(),false,'model choice works during passive Mic On');
+ assert.deepEqual(modelRequests,[],'default passive wake must not eagerly fetch Whisper model weights');
  assert.match(await page.locator('#tmSttModelState').innerText(),/Changing the model turns Mic Off/);
  assert.equal(await page.evaluate(()=>window.__teslamonMicStreams.length),1,'page load obtains one mic stream');
  assert.equal(await page.locator('#teslamonPet').getAttribute('data-mic'),'on');
@@ -162,6 +168,7 @@ try{
  await preparePassiveWake(page);
  await page.waitForFunction(()=>document.querySelector('#tmWakeState')?.textContent==='Listening for Hey Mycroft',null,{timeout:15000});
  await page.locator('#tmFace').click();
+ await openSettings(page);
  assert.equal(await page.locator('input[value=hey_mycroft]').isChecked(),true);
  assert.equal(await page.locator('input[value=alexa]').isChecked(),false);
  assert.equal(await page.locator('input[value=hey_jarvis]').isChecked(),false);
@@ -176,6 +183,7 @@ try{
  await preparePassiveWake(page);
  await page.waitForFunction(()=>document.querySelector('#tmWakeState')?.textContent==='Listening for Hey Mycroft, Hey Rhasspy',null,{timeout:15000});
  await page.locator('#tmFace').click();
+ await openSettings(page);
  assert.equal(await page.locator('input[value=hey_mycroft]').isChecked(),true);
  assert.equal(await page.locator('input[value=hey_rhasspy]').isChecked(),true);
  assert.equal(await page.locator('input[value=hey_jarvis]').isChecked(),false);
@@ -187,6 +195,7 @@ try{
  await dismissStartupAura(page);
  await preparePassiveWake(page);
  await page.locator('#tmFace').click();
+ await openSettings(page);
  assert.equal(await page.locator('#tmSttModel').inputValue(),'whisper-tiny.en','invalid saved model falls back to Tiny');
  await page.locator('#tmWakeToggle').click();
  assert.equal(await page.evaluate(()=>window.__teslamonMicStreams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))),true);
@@ -253,6 +262,9 @@ try{
    'restoring dog uses its own saved position rather than the paw position');
  assert.equal(await page.evaluate(()=>localStorage.getItem('ytStreamerTeslaMonDisabledV1')),null,'restore clears persistent opt-out');
  console.log('PASS puppy X stops mic; paw defaults bottom-right, drags/keyboard-moves independently, persists and restores');
+ // Earlier steps explicitly selected Whisper. Only requests made during the
+ // subsequent Base-mode pause fixture belong to this no-eager-download gate.
+ const modelRequestsBeforeBase=modelRequests.length;
  await page.evaluate(()=>localStorage.clear());
  await page.goto(origin+'/__teslamon_pause_fixture__?ui=classic&ai_agent_dev=1&teslamon_pause_fixture=1',{waitUntil:'domcontentloaded',timeout:20000});
  await page.waitForFunction(()=>typeof window.YTStreamerMediaAgent?.execute==='function'&&typeof window.__teslamonPauseFixture?.start==='function'&&typeof window.__teslamonTriggerWake==='function');
@@ -298,8 +310,8 @@ try{
  await page.waitForFunction(()=>{const video=document.querySelector('#video');return video&&!video.paused&&video.readyState>=2&&video.currentTime>0.2;},null,{timeout:10000});
  await acceptedWakeMustPausePlayback();
  assert.equal(await page.locator('#tmAura').isVisible(),true,'wake presents Aura by default');
- await page.locator('#tmAura').click();
- assert.equal(await page.locator('#tmWakeToggle').getAttribute('aria-pressed'),'true','Aura tap keeps mic on');
+ await page.locator('#tmAura').press('Escape');
+ assert.equal(await page.locator('#tmWakeToggle').getAttribute('aria-pressed'),'true','Escape dismissal keeps mic on');
  await page.locator('#tmFace').click();
  await page.locator('#tmWakeToggle').click();
  await page.waitForFunction(()=>document.querySelector('#tmWakeState')?.textContent==='Off',null,{timeout:10000});
@@ -316,7 +328,7 @@ try{
  await acceptedWakeMustPausePlayback();
  assert.equal(await page.evaluate(()=>window.YTStreamerMediaAgent.get_player_state().playback_phase),'paused',
    'a later accepted wake pauses again after explicit playback resume');
- await page.locator('#tmAura').click();
+ await page.locator('#tmAura').press('Escape');
  await page.locator('#tmFace').click();
  await page.locator('#tmWakeToggle').click();
  await page.waitForFunction(()=>document.querySelector('#tmWakeState')?.textContent==='Off',null,{timeout:10000});
@@ -332,7 +344,7 @@ try{
    explicitResume:{status:explicitResume.status,phase:'playing'},playbackAfterSecondWake:'paused',automaticResumes:0,
    fixture:'local Chrome native video via canvas captureStream; deterministic accepted-wake trigger; real app adapter'}));
  console.log('PASS accepted wake pauses through the actual same-tab adapter before capture; explicit resume and repeated wake work; cleanup does not resume');
- assert.deepEqual(modelRequests,[],'choosing Base never eagerly downloads transcription weights');
+ assert.deepEqual(modelRequests.slice(modelRequestsBeforeBase),[],'choosing Base never eagerly downloads transcription weights');
  assert.deepEqual(apiUploads,[],'no ambient audio uploaded to PowerALX or Codex');
  assert.deepEqual(unexpected,[],'no third-party network calls');
  assert.deepEqual(errors,[],'no page JS errors');
@@ -345,12 +357,14 @@ try{
  await dismissStartupAura(page);
  await preparePassiveWake(page);
  await page.locator('#tmFace').click();
+ await openSettings(page);
  assert.equal(await page.locator('#tmSttModel').isDisabled(),false,'Moonshine entry clickable during wake standby');
  await page.locator('#tmSttModel').selectOption('moonshine-tiny-streaming');
  await page.waitForURL(url=>url.pathname==='/'&&url.searchParams.get('tm_stt_mode')==='moonshine',{timeout:12000});
  await dismissStartupAura(page);
  await preparePassiveWake(page);
  await page.locator('#tmFace').click();
+ await openSettings(page);
  assert.equal(await page.locator('#tmSttModel').inputValue(),'moonshine-tiny-streaming');
  assert.equal(await page.evaluate(()=>crossOriginIsolated),true,'WASM mode isolates the normal player document');
  assert.equal(await page.evaluate(()=>typeof SharedArrayBuffer==='function'),true,'Moonshine WASM has shared memory');
@@ -361,6 +375,7 @@ try{
  await dismissStartupAura(page);
  await preparePassiveWake(page);
  await page.locator('#tmFace').click();
+ await openSettings(page);
  assert.equal(await page.locator('#tmSttModel').inputValue(),'whisper-tiny.en');
  assert.equal(await page.evaluate(()=>crossOriginIsolated),false,'Whisper mode restores ordinary media headers');
  console.log('PASS Moonshine works as an in-page STT option with isolated load and Whisper restoration');

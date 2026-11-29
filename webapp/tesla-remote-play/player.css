@@ -1,0 +1,323 @@
+:root {
+  color-scheme: dark;
+  font:
+    16px/1.45 system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+  background: #10151d;
+  color: #f5f7fa;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+body.player-expanded {
+  overflow: hidden;
+}
+.shell {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: calc(12px + var(--safe-top)) calc(16px + var(--safe-right))
+    calc(20px + var(--safe-bottom)) calc(16px + var(--safe-left));
+}
+.top {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 48px;
+}
+.top h1 {
+  font-size: clamp(20px, 4vw, 26px);
+  margin: 0;
+  flex: 1;
+}
+.back {
+  color: #a8cdfd;
+  text-decoration: none;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+}
+.state {
+  color: #b8c4d5;
+  font-size: 14px;
+}
+.connect-panel {
+  margin: 16px 0;
+  padding: 18px;
+  border: 1px solid #344154;
+  border-radius: 14px;
+  background: #171f2b;
+}
+.intro {
+  margin: 0 0 14px;
+}
+.actions,
+.live-controls {
+  display: flex;
+  align-items: end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+  background: #202b3a;
+  border: 1px solid #53647b;
+  border-radius: 9px;
+}
+button,
+select {
+  min-height: 48px;
+  padding: 10px 14px;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+button.primary {
+  background: #1765a9;
+  border-color: #478fce;
+  font-weight: 650;
+}
+.quality,
+.pairing label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  color: #c8d1de;
+}
+.quality select,
+.pairing input {
+  min-width: 220px;
+}
+.pairing {
+  margin-top: 18px;
+  border-top: 1px solid #344154;
+  padding-top: 13px;
+}
+.pairing summary {
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  font-weight: 600;
+}
+.pairing p,
+.help {
+  color: #b8c4d5;
+  font-size: 14px;
+  max-width: 70ch;
+}
+.pairing label {
+  margin: 12px 0;
+}
+.pairing input {
+  min-height: 46px;
+  width: min(100%, 420px);
+  padding: 10px;
+}
+.player {
+  margin-top: 14px;
+  min-width: 0;
+}
+/* Match the main Streamer: only the video stage fills fullscreen.
+   The connection/status settings stay outside the fullscreen surface. */
+.player.expanded-player {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  background: #050608;
+  overflow: hidden;
+}
+.player.expanded-player .video-stage,
+.video-stage:fullscreen,
+.video-stage:-webkit-full-screen {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  aspect-ratio: auto;
+  border-radius: 0;
+  background: #050608;
+}
+.player.expanded-player .live-controls { display: none !important; }
+.video-stage {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+  aspect-ratio: auto;
+  border-radius: 0;
+}
+.player.expanded-player .live-controls {
+  align-content: center;
+  padding: 8px 0;
+  padding-bottom: 8px;
+}
+.player.expanded-player .live-controls > * {
+  max-width: 100%;
+}
+.player.expanded-player .live-controls .quality {
+  flex: 1 1 210px;
+}
+.player.expanded-player .live-controls .quality select {
+  min-width: 0;
+  width: 100%;
+}
+.player.expanded-player .live-controls button {
+  min-height: 48px;
+  min-width: 100px;
+}
+.video-stage {
+  position: relative;
+  background: #050608;
+  border-radius: 12px;
+  overflow: hidden;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  aspect-ratio: 16/9;
+}
+canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #c8d1de;
+  background: #050608;
+  pointer-events: none;
+}
+/* Fullscreen is controlled from within the PS5 image, not a settings row. */
+.stage-fullscreen {
+  position: absolute;
+  z-index: 5;
+  right: calc(12px + var(--safe-right));
+  bottom: calc(12px + var(--safe-bottom));
+  min-width: 48px;
+  width: 48px;
+  height: 48px;
+  min-height: 48px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: rgb(0 0 0 / 70%);
+  border: 1px solid rgb(255 255 255 / 45%);
+  border-radius: 10px;
+  opacity: 1;
+  transition: opacity 180ms;
+  touch-action: manipulation;
+}
+.fullscreen-glyph { font-size: 30px; line-height: 1; }
+.video-stage.fullscreen-controls-idle .stage-fullscreen:not(:focus-visible) {
+  opacity: 0;
+  pointer-events: none;
+}
+.video-stage:fullscreen .stage-fullscreen,
+.video-stage:-webkit-full-screen .stage-fullscreen { position: absolute; }
+.live-controls {
+  align-items: center;
+  padding-top: 10px;
+}
+.live-controls span {
+  color: #c8d1de;
+  padding: 8px;
+}
+.live-controls button {
+  min-width: 120px;
+}
+.live-controls .quality {
+  min-width: 160px;
+}
+[hidden] {
+  display: none !important;
+}
+footer {
+  padding: 10px 0;
+}
+footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: #a8cdfd;
+}
+@media (max-width: 600px) {
+  .shell {
+    padding-top: calc(6px + var(--safe-top));
+  }
+  .top {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .top h1 {
+    order: 0;
+  }
+  .state {
+    width: 100%;
+    padding-left: 8px;
+  }
+  .connect-panel {
+    padding: 14px;
+  }
+  .actions {
+    align-items: stretch;
+  }
+  .quality {
+    width: 100%;
+  }
+  .quality select,
+  .actions button {
+    width: 100%;
+  }
+  .video-stage {
+    min-height: 0;
+  }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .shell {
+    max-width: none;
+    padding-top: calc(4px + var(--safe-top));
+  }
+  .top {
+    min-height: 40px;
+  }
+  .connect-panel {
+    margin: 6px 0;
+    padding: 10px;
+  }
+  .intro,
+  .help {
+    margin: 4px 0;
+  }
+  .video-stage {
+    max-height: calc(100dvh - 108px);
+    min-height: 0;
+  }
+}

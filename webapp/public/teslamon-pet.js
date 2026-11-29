@@ -1,9 +1,10 @@
-import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261027-context1';
+import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261118-voice-playback1';
+import {interpretTeslaMon} from './teslamon-intent.js';
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
 import {parseTeslaMonVideoUrl} from './teslamon-video-url.js?v=20261105-universal1';
-import {createTeslaMonAura} from './teslamon-aura.js?v=20261105-url-preview1';
+import {createTeslaMonAura} from './teslamon-aura.js?v=20261118-aura-hold1';
 import {createTeslaMonAutoSend} from './teslamon-auto-send.js';
-import {createTeslaMonCapture} from './teslamon-capture.js';
+import {createTeslaMonCapture} from './teslamon-capture.js?v=20261118-aura-hold1';
 import {createTeslaMonLocalStt} from './teslamon-local-stt.js?v=20261102-moonshine1';
 import {bindTeslaMonCaptureButton} from './teslamon-capture-binding.js';
 import {createTeslaMonHandsFree} from './teslamon-handsfree.js?v=20261111-startup-voice1';
@@ -85,6 +86,12 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     '<section class="tm-panel" id="tmPanel" hidden aria-label="TeslaMon controls">',
       '<div class="tm-head"><strong>TeslaMon</strong>',
         '<button id="tmClose" type="button" aria-label="Close">×</button></div>',
+      '<form id="tmForm"><label class="tm-visually-hidden" for="tmText">Command</label>',
+        '<input id="tmText" type="text" autocomplete="off" maxlength="220"',
+        ' aria-describedby="tmAutoSendHelp" placeholder="Play video or control lights…" />',
+        '<button id="tmSend" type="submit">Send</button></form>',
+      '<p id="tmAutoSendHelp">Automatically sends after 2 seconds of no changes.</p>',
+      '<button id="tmMic" type="button">Hold to talk</button>',
       '<p id="tmState" role="status" aria-live="polite">Connecting to this tab…</p>',
       '<div class="tm-wake-control" id="tmWakeControl" role="group" aria-label="Hands-free microphone">',
         '<div class="tm-wake-copy"><strong>Hands-free microphone</strong>',
@@ -99,6 +106,16 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
           '<span id="tmAuraToggleState">On</span></label>',
         '<button id="tmAuraPreview" type="button">Preview Aura</button>',
       '</div>',
+      '<div class="tm-target tm-self-target" aria-label="Playback target">',
+        '<span>Controls this browser tab only</span></div>',
+      '<div class="tm-actions">',
+        '<button type="button" data-tm="pause">Pause</button>',
+        '<button type="button" data-tm="resume">Resume</button>',
+        '<button type="button" data-tm="get_playback_state">Status</button>',
+        '<button type="button" data-tm="request_fullscreen">Fullscreen</button>',
+        '<button type="button" data-tm="exit_fullscreen">Exit fullscreen</button>',
+      '</div>',
+      '<details id="tmSettings" class="tm-settings"><summary>Settings</summary>',
       '<fieldset class="tm-wake-phrases" id="tmWakePhraseSet">',
         '<legend>Wake phrases</legend>',
         '<div class="tm-wake-options">',
@@ -119,24 +136,11 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         '<span id="tmSttModelHelp">Audio stays in this browser. Switching Moonshine reloads this page. Embedded website players need Whisper Tiny or Base; reopen the player after switching. Base uses more memory.</span>',
         '<span id="tmSttModelState" role="status" aria-live="polite"></span>',
       '</div>',
-      '<div class="tm-target tm-self-target" aria-label="Playback target">',
-        '<span>Controls this browser tab only</span></div>',
-      '<form id="tmForm"><label class="tm-visually-hidden" for="tmText">Command</label>',
-        '<input id="tmText" type="text" autocomplete="off" maxlength="220"',
-        ' placeholder="Play video or control lights…" />',
-        '<button id="tmSend" type="submit">Send</button></form>',
       '<label id="tmModelLabel" hidden><input id="tmModelOptIn" type="checkbox" />',
         'Use optional AI for unmatched phrases (separate API charges may apply)</label>',
-      '<div class="tm-actions">',
-        '<button id="tmMic" type="button">Hold to talk</button>',
-        '<button type="button" data-tm="pause">Pause</button>',
-        '<button type="button" data-tm="resume">Resume</button>',
-        '<button type="button" data-tm="get_playback_state">Status</button>',
-        '<button type="button" data-tm="request_fullscreen">Fullscreen</button>',
-        '<button type="button" data-tm="exit_fullscreen">Exit fullscreen</button>',
-      '</div>',
+      '</details>',
       '<p id="tmHelp">Codex handles video requests in this tab and Home Assistant lights. No remote tab selection,',
-        ' device pairing, or separate Cloudflare login is required. Text sends automatically after 2 seconds of no changes.</p>',
+      ' device pairing, or separate Cloudflare login is required.</p>',
     '</section>'
   ].join('');
   document.body.append(pet);
@@ -155,30 +159,38 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   const DISABLED_KEY='ytStreamerTeslaMonDisabledV1';
   const AURA_KEY='ytStreamerTeslaMonAuraEnabledV1';
   let auraEnabled=true,userDisabled=false,startupAuraPending=false;
-  let startupAuraEntry=null,startupCommandAttempted=false;
-  let activeAuraEntry=null,voiceAuraEntry=null,urlAuraEntry=null,urlAuraDismissed=false,
+  let startupAuraEntry=null;
+  let activeAuraEntry=null,voiceAuraEntry=null,auraRetryEntry=null,urlAuraEntry=null,urlAuraDismissed=false,
     playbackTimer=null,wakePauseGuard=false;
   let voiceOwner=0,pendingVoice=null,modelGeneration=0;
   let activePlannerVoice=false,activeIssueVoice=false;
+  let manualCapture=null,auraHold=null;
+  const auraHoldHint='Hold to talk · double-tap to dismiss';
   try{auraEnabled=localStorage.getItem(AURA_KEY)!=='0';}catch{}
   try{userDisabled=localStorage.getItem(DISABLED_KEY)==='1';}catch{}
   startupAuraPending=auraEnabled&&!userDisabled&&!urlVideoCommand&&!urlDeviceCommand;
-  const aura=createTeslaMonAura({onDismiss:(entry,reason)=>{
-    // Tap/Escape only suppress this presentation; speech and dispatch continue.
-    if(startupAuraEntry===entry)startupAuraEntry=null;
-    if(urlAuraEntry===entry){urlAuraEntry=null;urlAuraDismissed=true;}
-    if(activeAuraEntry===entry){activeAuraEntry=null;voiceAuraEntry=null;}
-    if(playbackTimer!==null){clearTimeout(playbackTimer);playbackTimer=null;}
-    if(!userDisabled&&!fullscreenActive()){
-      pet.hidden=false;
-      if(reason==='keyboard')try{face.focus({preventScroll:true});}catch{}
-    }
-  }});
+  const aura=createTeslaMonAura({
+    onHoldStart:({entry})=>startAuraHold(entry),
+    onHoldEnd:({entry})=>releaseAuraHold(entry),
+    onHoldCancel:({entry})=>cancelAuraHold(entry),
+    onDismiss:(entry,reason)=>{
+      // Dismissal hides the visual. An already submitted capture can finish.
+      if(startupAuraEntry===entry)startupAuraEntry=null;
+      if(urlAuraEntry===entry){urlAuraEntry=null;urlAuraDismissed=true;}
+      if(activeAuraEntry===entry){activeAuraEntry=null;voiceAuraEntry=null;auraRetryEntry=null;}
+      if(playbackTimer!==null){clearTimeout(playbackTimer);playbackTimer=null;}
+      if(!userDisabled&&!fullscreenActive()){
+        pet.hidden=false;
+        if(reason==='keyboard')try{face.focus({preventScroll:true});}catch{}
+      }
+    },
+  });
   const playerState=()=>{
     try{return globalThis.YTStreamerMediaAgent?.get_player_state?.()||null;}catch{return null;}
   };
   function closeAura(){
     startupAuraEntry=null;urlAuraEntry=null;
+    auraRetryEntry=null;
     aura.close();activeAuraEntry=null;voiceAuraEntry=null;
     if(playbackTimer!==null){clearTimeout(playbackTimer);playbackTimer=null;}
     if(!userDisabled&&!fullscreenActive())pet.hidden=false;
@@ -190,13 +202,22 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     closeAura();
     return true;
   }
+  function retainVoiceAura(owner,entry){
+    // Rejected and incomplete commands keep their Aura presentation for retry.
+    if((owner!==null&&owner!==voiceOwner)||!entry||entry!==activeAuraEntry||
+       (owner!==null&&entry!==voiceAuraEntry))return false;
+    auraVoiceFlow=false;
+    auraRetryEntry=entry;
+    if(entry===voiceAuraEntry)voiceAuraEntry=null;
+    return true;
+  }
   function observeAuraPlayback(){
     playbackTimer=null;
     if(!aura.active||document.hidden)return;
     const phase=playerState()?.playback_phase;
     // A wake may begin during playback. Its old playing state must not
     // immediately dismiss the newly accepted wake while pause is in flight.
-    const voiceInFlight=['preparing','recording','processing'].includes(handsFree?.state);
+    const voiceInFlight=auraHold||['preparing','recording','processing'].includes(handsFree?.state);
     if(phase==='playing'&&!wakePauseGuard&&!voiceInFlight){
       closeAura();return;
     }
@@ -207,15 +228,16 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     if(!auraEnabled||userDisabled||document.hidden)return null;
     if(!fromWake&&!preview&&!holdForFrames&&playerState()?.playback_phase==='playing')return null;
     startupAuraPending=false;
+    auraRetryEntry=null;
     if(!startup)startupAuraEntry=null;
     wakePauseGuard=fromWake;
-    activeAuraEntry=aura.open({phase,status:message});
+    activeAuraEntry=aura.open({phase,status:message,captureOnHold:startup||fromWake});
     urlAuraEntry=holdForFrames?activeAuraEntry:null;
     startupAuraEntry=startup?activeAuraEntry:null;
     if(playbackTimer!==null)clearTimeout(playbackTimer);
     playbackTimer=null;
     // A manual visual preview stays available even over an already-playing
-    // video. It never pauses playback or starts capture; tap/Escape closes it.
+    // video. It never pauses playback or starts capture.
     // A URL command must not close on stale/optimistic playing state.
     // Its own media observation closes the overlay after rendered frames.
     if(!preview&&!holdForFrames)playbackTimer=setTimeout(observeAuraPlayback,350);
@@ -228,16 +250,6 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     if(!startupAuraPending||document.hidden)return;
     startupAuraPending=false;
     openAura({phase:'standby',message:'Preparing TeslaMon…',startup:true});
-  }
-  function startStartupCommandIfReady(){
-    // Only the fresh, still-visible startup Aura may skip a wake phrase.
-    // Capability/microphone permission must be granted first. One attempt per page.
-    if(startupCommandAttempted||!startupAuraEntry||startupAuraEntry!==activeAuraEntry||
-      !aura.active||document.hidden||!auraEnabled||userDisabled||
-      !autoWakeWanted||autoWakeBlocked||!voiceAvailable||
-      !handsFree?.enabled||handsFree.state!=='listening')return false;
-    startupCommandAttempted=true;
-    return handsFree.startCommand();
   }
   function auraStage(phase,message,{entry=activeAuraEntry,kind='info'}={}){
     if(entry===null||entry!==activeAuraEntry||!aura.active)return false;
@@ -405,7 +417,12 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     hidePet();
   }
   function focusCommand({requestKeyboard=false}={}){
-    if(!opened){opened=true;panel.hidden=false;face.setAttribute('aria-expanded','true');}
+    if(!opened){
+      opened=true;
+      panel.hidden=false;
+      panel.scrollTop=0;
+      face.setAttribute('aria-expanded','true');
+    }
     alignPanel();
     try{input.focus({preventScroll:true});}catch{input.focus();}
     // Only a real user tap may allow opening the virtual keyboard. A wake-word
@@ -496,6 +513,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     if(speechMode==='local')mic.disabled=!voiceAvailable||
       ['starting','preparing','recording','processing'].includes(phase);
     renderSttModelState();
+    if(auraHold&&phase!=='off'&&phase!=='error')return;
     if(phase==='preparing'){
       voiceOwner=invocationId||voiceOwner+1;
       wakeInputChanged=Boolean(input.value.trim());wakeHandled=false;
@@ -517,25 +535,36 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     }else if(phase==='processing'){
       auraStage('transcribing','Understanding your request…',{entry:voiceAuraEntry});
     }else if(phase==='no_speech'){
-      auraStage('error',"Didn't catch that",{entry:voiceAuraEntry,kind:'warn'});
-      finishVoiceAura(invocationId||voiceOwner,voiceAuraEntry);
+      auraStage('error',"I didn't catch that. Hold to try again.",{entry:voiceAuraEntry,kind:'warn'});
+      retainVoiceAura(invocationId||voiceOwner,voiceAuraEntry);
     }else if(phase==='recovering'){
       // A failed pause no longer owns the old playing snapshot. If frames
       // continue, observed playback must be allowed to reveal the player.
       wakePauseGuard=false;
-      auraStage('error','Could not pause video · try again',{entry:voiceAuraEntry,kind:'warn'});
+      auraStage('error','I could not pause the video. Hold to try again.',{entry:voiceAuraEntry,kind:'warn'});
       status('Playback pause did not complete. Try the wake phrase again.','warn',voiceOwner);
-      finishVoiceAura(invocationId||voiceOwner,voiceAuraEntry);
+      retainVoiceAura(invocationId||voiceOwner,voiceAuraEntry);
     }else if(phase==='cooldown'){
       const standbyEntry=voiceAuraEntry??activeAuraEntry;
-      if(/no command/i.test(message||''))auraStage('error',"Didn't catch that",{entry:standbyEntry,kind:'warn'});
-      else if(/pause/i.test(message||''))auraStage('error','Could not pause video · try again',{entry:standbyEntry,kind:'warn'});
-      else auraStage('standby','Rearming wake detection…',{entry:standbyEntry});
-      finishVoiceAura(invocationId||voiceOwner,voiceAuraEntry);
+      if(auraRetryEntry!==standbyEntry){
+        if(/no command/i.test(message||'')){
+          auraStage('error',"I didn't catch that. Hold to try again.",{entry:standbyEntry,kind:'warn'});
+          retainVoiceAura(invocationId||voiceOwner,voiceAuraEntry);
+        }else if(/pause/i.test(message||'')){
+          auraStage('error','I could not pause the video. Hold to try again.',{entry:standbyEntry,kind:'warn'});
+          retainVoiceAura(invocationId||voiceOwner,voiceAuraEntry);
+        }else{
+          auraStage('standby','Rearming wake detection…',{entry:standbyEntry});
+          finishVoiceAura(invocationId||voiceOwner,voiceAuraEntry);
+        }
+      }
     }else if(phase==='listening'){
       // A newly opened visual can follow the global wake-standby state
       // without accepting an older invocation's transcript or action result.
-      auraStage('standby','Say a wake phrase',{entry:voiceAuraEntry??activeAuraEntry});
+      if(startupAuraEntry===activeAuraEntry&&aura.phase==='standby')
+        updateStartupAuraStatus(auraHoldHint);
+      else if(voiceAuraEntry!==null&&auraRetryEntry!==activeAuraEntry)
+        auraStage('standby','Say a wake phrase',{entry:voiceAuraEntry});
     }else if(phase==='starting'){
       updateStartupAuraStatus(message||'Requesting microphone permission…');
     }else if(phase==='off'||phase==='error'){
@@ -545,10 +574,12 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       }else if(startupAuraEntry&&startupAuraEntry===activeAuraEntry&&aura.active){
         // Bootstrap updates describe startup Aura without dismissing the
         // presentation or revealing the paw over it.
-        const startupMessage=phase==='off'?'Mic Off · wake listening is off':
-          (message||'Voice unavailable');
-        auraStage(phase==='error'?'error':'standby',startupMessage,
-          {entry:startupAuraEntry,kind:phase==='error'?'warn':'info'});
+        const startupMessage=phase==='error'?(message||'Voice unavailable'):auraHoldHint;
+        auraStage(phase==='error'?'error':'standby',startupMessage,{entry:startupAuraEntry,kind:phase==='error'?'warn':'info'});
+      }else if(phase==='error'&&voiceAuraEntry===activeAuraEntry&&aura.active){
+        auraStage('error',message||'Voice stopped. Hold to try again.',
+          {entry:voiceAuraEntry,kind:'warn'});
+        retainVoiceAura(invocationId||voiceOwner,voiceAuraEntry);
       }else{
         if(phase==='off')closeAura();
         else finishVoiceAura(invocationId||voiceOwner,voiceAuraEntry);
@@ -645,13 +676,21 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     }
   });
   updateWakeUI({state:'off',message:'Off'});
-  function report(response,action,{owner=null,entry=null}={}){
+  function report(response,action,{owner=null,entry=null,fromAuraHold=false,request=''}={}){
     // Dispatch acceptance is not evidence of playing frames.
     if(response?.status==='observed'&&response?.playbackPhase==='playing'){
       if(entry!==null&&entry===activeAuraEntry&&entry!==urlAuraEntry)closeAura();
     }else if(response?.status==='accepted')auraStage('acting','Waiting for playback…',{entry});
-    else if(response?.status==='observed')auraStage('complete','Done · say a wake phrase',{entry});
+    else if(response?.status==='observed')auraStage('complete',fromAuraHold?'Done · hold to talk':'Done · say a wake phrase',{entry});
     else if(response?.status==='needs_user_gesture')auraStage('error','Use the player control',{entry,kind:'warn'});
+    else if(response?.status==='unsupported'&&/^(?:the )?(?:video|youtube video)[.!?]*$/i.test(request.trim())){
+      const heard=request.trim().replace(/[.!?]+$/,'');
+      auraStage('error','I heard “'+heard+'.” Which video should I play?',{entry,kind:'warn'});
+    }
+    else if(response?.status==='unsupported')
+      auraStage('error','Try a video title or a Home Assistant light command.',{entry,kind:'warn'});
+    else if(response?.status==='uncertain'&&response.code?.startsWith('candidate_selection_'))
+      auraStage('error','I found possible videos but could not choose confidently. Hold to retry with a title or creator.',{entry,kind:'warn'});
     else auraStage('error','Please try again',{entry,kind:'warn'});
     const feedback=(message,type='info')=>status(message,type,owner);
     const phase=response?.playbackPhase;
@@ -753,12 +792,17 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       // Player acceptance, including an optimistic "playing" snapshot, is
       // not proof that new video frames have appeared for this URL request.
       report(urlPlayback&&result.mediaId&&result.status==='observed'?
-        {...result,status:'accepted'}:result,intent.tool,{owner,entry});
+        {...result,status:'accepted'}:result,intent.tool,{owner,entry,fromAuraHold:context.fromAuraHold,request:context.originalRequest||''});
       dismissAfterSuccess(result,intent.tool,requestRevision);
       // An accepted play handoff is the end of the voice task. Do not keep
       // the listening surface over a buffering or paused player.
-      if(context.voice)finishVoiceAura(owner,entry);
+      if(context.voice){
+        if(['failed','uncertain','unsupported','offline'].includes(result.status))retainVoiceAura(owner,entry);
+        else finishVoiceAura(owner,entry);
+      }
+      if(context.fromAuraHold&&result.status==='needs_user_gesture'&&entry===activeAuraEntry)closeAura();
       if(intent.tool==='search_and_play'&&['accepted','observed'].includes(result.status)&&result.mediaId){
+        if(context.fromAuraHold&&entry===activeAuraEntry)closeAura();
         status('Video selected. Waiting for video frames…','info',owner);
         auraStage('acting','Video selected · waiting for video frames…',{entry});
         void localPlayer.observe(result.mediaId,{isCurrent:current,attempts:urlPlayback?90:12})
@@ -787,7 +831,8 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       if(current()){
         status('Playback failed unexpectedly. Check the player.','warn',owner);
         auraStage('error','Playback failed',{entry,kind:'warn'});
-        finishVoiceAura(owner,entry);
+        if(context.voice)retainVoiceAura(owner,entry);
+        else finishVoiceAura(owner,entry);
       }
       return false;
     }finally{
@@ -796,9 +841,9 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       }
     }
   }
-  // Both typed and voice commands use the existing authenticated planner.
+  // Explicit voice playback can use the same-tab player during a Codex outage.
   // Voice cancellation checks apply before any new player/HA dispatch.
-  async function interpret(text,{allowClosed=false,signal,owner=null,entry=null,voice=false,videoOnly=false}={}){
+  async function interpret(text,{allowClosed=false,signal,owner=null,entry=null,voice=false,videoOnly=false,fromAuraHold=false}={}){
     if(signal?.aborted){finishVoiceAura(owner,entry);return false;}
     const request=String(text||'').trim();
     if(request.length<1||request.length>220){
@@ -810,9 +855,21 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     const current=()=>token===modelGeneration&&!signal?.aborted&&
       target===selected&&(!voice||epoch===micEpoch)&&
       (!voice||owner===null||owner===voiceOwner)&&(!document.hidden)&&(opened||allowClosed);
-    auraStage('thinking','Understanding your request…',{entry});
-    status('Codex is understanding your request…','info',owner);
     try{
+      if(voice&&!videoOnly&&!fromAuraHold){
+        const direct=interpretTeslaMon(request);
+        const explicitPlay=/^(?:please\s+)?play\s+/iu.test(request.normalize('NFKC'));
+        if(!direct.error&&(direct.tool!=='search_and_play'||explicitPlay)){
+          if(!current())return false;
+          if(input.value.trim()===request)input.value='';
+          return await issue(direct,requestRevision,{
+            originalRequest:request,signal,owner,entry,voice,epoch,isCurrent:current,
+            explicitLocalPlay:direct.tool==='search_and_play'
+          });
+        }
+      }
+      auraStage('thinking','Understanding your request…',{entry});
+      status('Codex is understanding your request…','info',owner);
       const endpoint=videoOnly?'/api/teslamon/url-video-plan':'/api/teslamon/plan';
       // Busy means the planner never started this command. Retry only that
       // transient case; quota failures and device/video rejections are final.
@@ -829,34 +886,34 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
          (!videoOnly||['pause','resume','get_playback_state','search_and_play','request_fullscreen','exit_fullscreen'].includes(result.tool))){
         if(input.value.trim()===request)input.value='';
         return await issue({tool:result.tool,args:result.args||{}},requestRevision,{
-          originalRequest:request,signal,owner,entry,voice,epoch,isCurrent:current,
+          originalRequest:request,signal,owner,entry,voice,epoch,isCurrent:current,fromAuraHold,
         });
       }
       if(result.status==='ha_done'){
         if(input.value.trim()===request)input.value='';
         status(result.action==='light_changed'?
           'Home Assistant light command completed.':'Home Assistant light state checked.','ok',owner);
-        auraStage('complete','Done · say a wake phrase',{entry});
+        auraStage('complete',fromAuraHold?'Done · hold to talk':'Done · say a wake phrase',{entry});
         dismissAfterSuccess(result,'ha_done',requestRevision);
         if(voice)finishVoiceAura(owner,entry);
         return true;
       }
       if(voice&&input.value.trim()===request)input.value='';
-      report(result,null,{owner,entry});
+      report(result,null,{owner,entry,request});
       if(videoOnly&&result.code==='codex_usage_limit')
         auraStage('error','Codex usage limit reached · retry after reset',{entry,kind:'warn'});
       else if(videoOnly&&result.code==='codex_busy')
         auraStage('error','Codex is still busy · retry later',{entry,kind:'warn'});
       else if(videoOnly&&(result.status==='unsupported'||result.code==='video_only_command'))
         auraStage('error','This URL only plays videos · use /ha/ for lights',{entry,kind:'warn'});
-      if(voice)finishVoiceAura(owner,entry);
+      if(voice)retainVoiceAura(owner,entry);
       return false;
     }catch{
       if(current()){
         if(voice&&input.value.trim()===request)input.value='';
         status('Codex is unavailable. Quick controls still work.','warn',owner);
         auraStage('error','Could not connect · try again',{entry,kind:'warn'});
-        if(voice)finishVoiceAura(owner,entry);
+        if(voice)retainVoiceAura(owner,entry);
       }
       return false;
     }finally{
@@ -867,6 +924,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   }
   function cancelMic({preserveWake=false}={}){
     if(!preserveWake)micEpoch++;
+    cancelAuraHold(auraHold?.entry);
     captureBinding?.targetChanged();
     if(activeTranscript){activeTranscript.abort();activeTranscript=null;localStt.cancelPending();}
     if(speech){speech.cancelled=true;try{speech.abort();}catch{}speech=null;}
@@ -947,17 +1005,13 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         else if(!wakeSupported&&!handsFree.enabled)
           updateWakeUI({state:'error',message:'Hands-free wake detection unsupported in this browser'});
         else if(handsFree.enabled){
-          const wakeState=handsFree.state;
-          updateStartupAuraStatus(wakeState==='starting'?'Requesting microphone permission…':
-            wakeState==='listening'?'Wake listening is on · say a wake phrase':
-            `Microphone active · ${wakeState||'wake listener active'}`);
-          startStartupCommandIfReady();
-        }else updateStartupAuraStatus('Mic Off · wake listening is off');
+          if(!auraHold&&aura.phase==='standby')
+            updateStartupAuraStatus(handsFree.state==='starting'?'Preparing mic · hold to talk':auraHoldHint);
+        }else if(!auraHold&&aura.phase==='standby')updateStartupAuraStatus(auraHoldHint);
         if(wakeSupported&&voiceAvailable&&autoWakeWanted&&!autoWakeBlocked&&
            !handsFree.enabled&&!document.hidden)
           void handsFree.enable().then(started=>{
             if(!started)autoWakeBlocked=true;
-            else startStartupCommandIfReady();
           });
       }else{
         mic.disabled=true;mic.textContent='Local voice unavailable';
@@ -976,9 +1030,9 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   }
   // Hold-to-talk and Hey Jarvis command clips use the SAME browser-local
   // Whisper worker. Only the final text goes to the signed Codex planner.
-  async function processCapturedAudio(blob,{allowClosed=false,signal,invocationId,isCurrent}={}){
+  async function processCapturedAudio(blob,{allowClosed=false,signal,invocationId,isCurrent,auraGesture}={}){
     const owner=invocationId??null;
-    const entry=owner!==null?voiceAuraEntry:null;
+    const entry=auraGesture?.entry??(owner!==null?voiceAuraEntry:null);
     if(!localPlayer.ready||signal?.aborted){
       if(!signal?.aborted)finishVoiceAura(owner,entry);
       return;
@@ -1021,37 +1075,41 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       if(!current())return;
       sttModelMessage=`${localStt.getState().selectedModel.label} is warm and ready. Audio stays in this browser.`;
       // Explicit native dictation or typing during a wake has priority.
-      if(allowClosed&&(wakeInputChanged||wakeHandled)){
+      if(!auraGesture&&allowClosed&&(wakeInputChanged||wakeHandled)){
         finishVoiceAura(owner,entry);
         return;
       }
       if(!result.text){
         status('No words recognized. Try speaking closer, or type a command.','warn',owner);
-        auraStage('error',"Didn't catch that",{entry,kind:'warn'});
-        finishVoiceAura(owner,entry);
+        auraStage('error',"I didn't catch that. Hold to try again.",{entry,kind:'warn'});
+        retainVoiceAura(owner,entry);
         return;
       }
       const command=stripTeslaMonWakePhrasePrefix(result.text);
       if(!command){
         status('Say a command after the wake phrase.','warn',owner);
-        auraStage('error',"Didn't catch that",{entry,kind:'warn'});
-        finishVoiceAura(owner,entry);
+        auraStage('error','Say what you would like me to do, then hold to try again.',{entry,kind:'warn'});
+        retainVoiceAura(owner,entry);
         return;
       }
       autoSend.cancel(); // Only the earlier typed timer; voice uses its own owner.
+      if(auraGesture){
+        await interpret(command,{allowClosed:true,entry,voice:true,fromAuraHold:true,signal:currentController.signal});
+        return;
+      }
       input.value=command;
       auraStage('transcribing','“'+command.slice(0,110)+'”',{entry});
       status('Heard “'+command.slice(0,100)+'” · Sending after 2 seconds without edits.','ok',owner);
       const scheduled=await scheduleVoiceCommand(command,{signal:currentController.signal,isCurrent:current,owner,entry});
       if(!scheduled)finishVoiceAura(owner,entry);
     }catch(error){
-      if(current()&&!wakeInputChanged&&error?.name!=='AbortError'){
+      if(current()&&(auraGesture||!wakeInputChanged)&&error?.name!=='AbortError'){
         const detail=String(error?.message||'Local voice unavailable').slice(0,170);
         sttModelMessage=`${localStt.getState().selectedModel.label} could not finish loading or transcribing: ${detail}`;
         renderSttModelState(sttModelMessage);
         status(detail+' You can still type commands.','warn',owner);
-        auraStage('error','Could not understand · try again',{entry,kind:'warn'});
-        finishVoiceAura(owner,entry);
+        auraStage('error','I could not understand that. Hold to try again.',{entry,kind:'warn'});
+        retainVoiceAura(owner,entry);
       }
     }finally{
       clearElapsed();
@@ -1059,6 +1117,32 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       if(activeTranscript===currentController)activeTranscript=null;
       renderSttModelState();
     }
+  }
+  function startAuraHold(entry){
+    if(entry!==activeAuraEntry||document.hidden||userDisabled||auraHold)return;
+    if(!voiceAvailable||!manualCapture||!localPlayer.ready){
+      auraStage('error','Voice is unavailable · try again',{entry,kind:'warn'});
+      return;
+    }
+    if(captureActive||activeTranscript||pendingVoice||busy||modelBusy||
+        ['starting','preparing','recording','processing'].includes(handsFree.state))return;
+    const hold={entry,controller:new AbortController(),released:false};
+    auraHold=hold;
+    void manualCapture.start({submitAtDurationLimit:false}).then(started=>{
+      if(!started&&auraHold===hold)auraHold=null;
+    });
+  }
+  function releaseAuraHold(entry){
+    if(auraHold?.entry!==entry||auraHold.released)return;
+    auraHold.released=true;
+    manualCapture.release();
+  }
+  function cancelAuraHold(entry){
+    const hold=auraHold;
+    if(!hold||hold.entry!==entry)return;
+    hold.controller.abort();
+    manualCapture.cancel();
+    if(auraHold===hold)auraHold=null;
   }
   function setupRecorder(){
     if(speechMode==='local')return;
@@ -1069,7 +1153,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       status('Microphone capture is unsupported here. Use typed commands.','warn');return;
     }
     mic.disabled=false;mic.textContent='Hold to talk';
-    const capture=createTeslaMonCapture({
+    const capture=manualCapture=createTeslaMonCapture({
       getUserMedia:async c=>{
         if(handsFree.enabled){
           const suspended=handsFree.suspend();
@@ -1081,6 +1165,25 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       onState:value=>{
         captureActive=['requesting','recording','stopping'].includes(value.state);
         renderSttModelState();
+        const hold=auraHold;
+        if(hold){
+          const options={entry:hold.entry};
+          if(value.state==='requesting')auraStage('preparing','Preparing microphone…',options);
+          else if(value.state==='recording')auraStage('listening','Recording · release to send',options);
+          else if(value.state==='stopping')auraStage('transcribing','Finishing recording…',options);
+          else if(value.state==='empty'||value.state==='cancelled'){
+            auraStage('standby',auraHoldHint,options);
+            handsFree.resume();
+            auraHold=null;
+            return;
+          }else if(value.state==='error'){
+            auraStage('error',String(value.detail?.message||'Microphone failed · hold to retry'),
+              {...options,kind:'warn'});
+            handsFree.resume();
+            auraHold=null;
+            return;
+          }
+        }
         if(value.state==='requesting')status('Requesting microphone access…');
         else if(value.state==='recording')status('Recording audio… release to finish.','ok');
         else if(value.state==='stopping')status('Finishing recording…');
@@ -1088,7 +1191,18 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         if(['empty','cancelled','error'].includes(value.state))handsFree.resume();
       },
       onAudio:blob=>{
-        void processCapturedAudio(blob).finally(()=>{handsFree.resume();});
+        const hold=auraHold;
+        if(hold&&!hold.released){
+          auraStage('error','Recording stopped · hold to retry',{entry:hold.entry,kind:'warn'});
+          handsFree.resume();
+          auraHold=null;
+          return;
+        }
+        const options=hold?{auraGesture:hold,allowClosed:true,signal:hold.controller.signal}:{};
+        void processCapturedAudio(blob,options).finally(()=>{
+          handsFree.resume();
+          if(hold&&auraHold===hold)auraHold=null;
+        });
       },
       onError:error=>{
         const detail=String(error?.message||'').toLowerCase();
@@ -1116,23 +1230,37 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       [side,parseFloat(css.getPropertyValue('--tm-safe-'+side))||0]));
   }
   function alignPanel(){
+    if(panel.hidden||pet.hidden)return;
     const safe=safeInsets();
     const bounds=pet.getBoundingClientRect();
-    // Mobile CSS uses a wider panel than desktop. Measure the actual box to
-    // keep it within viewport safe edges after opening, dragging or rotation.
-    const width=panel.getBoundingClientRect().width||Math.min(336,Math.max(200,innerWidth-16));
-    const desired=bounds.right-width;
-    const left=Math.max(safe.left+8,Math.min(innerWidth-safe.right-width-8,desired));
-    panel.style.left=(left-bounds.left)+'px';
+    const viewport=window.visualViewport;
+    const left=(viewport?.offsetLeft??0)+safe.left+8;
+    const top=(viewport?.offsetTop??0)+safe.top+8;
+    const right=(viewport?.offsetLeft??0)+(viewport?.width??innerWidth)-safe.right-8;
+    const bottom=(viewport?.offsetTop??0)+(viewport?.height??innerHeight)-safe.bottom-8;
+    panel.style.maxWidth=Math.max(0,right-left)+'px';
+    const width=panel.getBoundingClientRect().width;
+    const panelLeft=Math.max(left,Math.min(right,bounds.right)-width);
+    panel.style.left=(panelLeft-bounds.left)+'px';
     panel.style.right='auto';
-    const above=Math.max(0,bounds.top-safe.top-16);
-    const below=Math.max(0,innerHeight-safe.bottom-bounds.bottom-16);
+    const aboveBottom=Math.min(bottom,bounds.top-8);
+    const belowTop=Math.max(top,bounds.bottom+8);
+    const above=Math.max(0,aboveBottom-top);
+    const below=Math.max(0,bottom-belowTop);
     if(below>above){
-      panel.style.top=(bounds.height+8)+'px';panel.style.bottom='auto';
+      panel.style.top=(belowTop-bounds.top)+'px';panel.style.bottom='auto';
     }else{
-      panel.style.top='auto';panel.style.bottom=(bounds.height+8)+'px';
+      panel.style.top='auto';panel.style.bottom=(bounds.bottom-aboveBottom)+'px';
     }
-    panel.style.maxHeight=Math.max(110,Math.min(650,Math.max(above,below)))+'px';
+    panel.style.maxHeight=Math.min(650,Math.max(above,below))+'px';
+  }
+  let panelFrame=null;
+  function schedulePanelAlignment(){
+    if(panelFrame!==null||panel.hidden)return;
+    panelFrame=requestAnimationFrame(()=>{
+      panelFrame=null;
+      alignPanel();
+    });
   }
   function setPosition(x,y){
     const safe=safeInsets();
@@ -1217,14 +1345,23 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   restorePositionForMode();
   window.addEventListener('resize',()=>{
     if(pet.style.left)setPosition(pet.offsetLeft,pet.offsetTop);
-    else alignPanel();
+    schedulePanelAlignment();
   });
+  // Browser chrome, the keyboard and rotation can update the visible viewport
+  // separately from the layout viewport. Re-measure after those changes.
+  window.visualViewport?.addEventListener('resize',schedulePanelAlignment);
+  window.visualViewport?.addEventListener('scroll',schedulePanelAlignment);
+  if(typeof ResizeObserver==='function'){
+    const panelResize=new ResizeObserver(schedulePanelAlignment);
+    panelResize.observe(pet);
+    panelResize.observe(panel);
+  }
   auraToggle.addEventListener('change',()=>setAuraEnabled(auraToggle.checked));
   auraPreview.addEventListener('click',()=>{
     if(!auraEnabled||userDisabled)return;
     panelRevision++;
     collapseControls();
-    openAura({phase:'standby',message:'Preview · tap anywhere to close',preview:true});
+    openAura({phase:'standby',message:'Preview · double-tap to dismiss',preview:true});
   });
   disableButton.addEventListener('click',()=>{
     panelRevision++;
