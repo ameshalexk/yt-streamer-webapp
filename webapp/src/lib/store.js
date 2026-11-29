@@ -284,7 +284,20 @@ export async function listWatchHistory() {
   return data.watchHistory;
 }
 
-export async function recordWatchHistory(entry) {
+// Only requests still in flight need ordering state. Later replays get a fresh ticket.
+const pendingHistoryRecords = new Set();
+
+export function beginHistoryRecord(entry) {
+  const ticket = { key: canonicalYoutubeId(entry) || canonicalUrl(entry.url), cancelled: false };
+  pendingHistoryRecords.add(ticket);
+  return ticket;
+}
+
+export function finishHistoryRecord(ticket) {
+  pendingHistoryRecords.delete(ticket);
+}
+
+export async function recordWatchHistory(entry, ticket) {
   const data = await load();
   if (entry?.restartProgress !== undefined && typeof entry.restartProgress !== "boolean") {
     const error = new Error("restartProgress must be a boolean"); error.status = 400; throw error;
@@ -300,6 +313,11 @@ export async function recordWatchHistory(entry) {
   const youtubeId = canonicalYoutubeId(entry);
   if (!url && !youtubeId) throw new Error("video url required");
   const now = Date.now();
+  if (ticket?.cancelled) {
+    const error = new Error("history was deleted while this request was pending");
+    error.status = 409;
+    throw error;
+  }
   const key = youtubeId || url;
   const existingIndex = data.watchHistory.findIndex((item) => (item.youtubeId || item.url) === key || (youtubeId && item.youtubeId === youtubeId));
   const previous = existingIndex >= 0 ? data.watchHistory.splice(existingIndex, 1)[0] : null;
@@ -363,9 +381,13 @@ export async function updateWatchProgress(entryId, progress) {
 
 export async function deleteWatchHistoryEntry(entryId) {
   const data = await load();
-  const before = data.watchHistory.length;
-  data.watchHistory = data.watchHistory.filter((entry) => entry.id !== entryId && entry.youtubeId !== entryId);
-  if (data.watchHistory.length === before) return false;
+  const matches = entry => entry.id === entryId || entry.youtubeId === entryId;
+  const removedKeys = new Set(data.watchHistory.filter(matches).map(entry => entry.youtubeId || entry.url));
+  if (!removedKeys.size) return false;
+  data.watchHistory = data.watchHistory.filter(entry => !matches(entry));
+  for (const ticket of pendingHistoryRecords) {
+    if (removedKeys.has(ticket.key)) ticket.cancelled = true;
+  }
   await persist();
   return true;
 }
@@ -373,6 +395,7 @@ export async function deleteWatchHistoryEntry(entryId) {
 export async function clearWatchHistory() {
   const data = await load();
   data.watchHistory = [];
+  for (const ticket of pendingHistoryRecords) ticket.cancelled = true;
   await persist();
 }
 
