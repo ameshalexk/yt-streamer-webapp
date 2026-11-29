@@ -898,8 +898,14 @@ app.get("/api/watch-history", asyncH(async (req, res) => {
 }));
 
 app.post("/api/watch-history", asyncH(async (req, res) => {
-  const entry = await store.recordWatchHistory(req.body || {});
-  res.status(201).json(entry);
+  const payload = req.body || {};
+  const ticket = store.beginHistoryRecord(payload);
+  try {
+    const entry = await store.recordWatchHistory(payload, ticket);
+    res.status(201).json(entry);
+  } finally {
+    store.finishHistoryRecord(ticket);
+  }
 }));
 
 app.patch("/api/watch-history/:id/progress", asyncH(async (req, res) => {
