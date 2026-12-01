@@ -145,6 +145,8 @@ const AUTO_STREAM_INITIAL_TIER = "high";
 const autoQualityController = window.YtAutoQuality?.AutoQualityController
   ? new window.YtAutoQuality.AutoQualityController()
   : null;
+let audiobookPreviousMode = "watch";
+let audiobookClaimingPlayback = false;
 let streamQualitySelection = null;
 
 const DESKTOP_AUDIO_KEY = "ytStreamerDesktopAudio";
@@ -444,6 +446,7 @@ function setMode(mode) {
   setPlayerQualityPanelOpen(false);
   if (mode === "embed" && !EMBED_FEATURE_VISIBLE) mode = "watch";
   const previousMode = state.mode;
+  if (previousMode === "audiobooks" && mode !== previousMode) window.YTStreamerAudiobooks?.close();
   state.mode = mode;
   setMobileNavOpen(false);
   if (mode !== "browse") state.savedDrawerOpen = false;
@@ -458,6 +461,8 @@ function setMode(mode) {
   layout.classList.toggle("mode-embed", mode === "embed");
   layout.classList.toggle("mode-library", mode === "library");
   layout.classList.toggle("mode-apne", mode === "apne");
+  layout.classList.toggle("mode-audiobooks", mode === "audiobooks");
+  setPanelHidden($("#audiobooksView"), mode !== "audiobooks");
   document.querySelectorAll(".mode-tab").forEach((tab) => {
     const active = tab.dataset.mode === mode;
     tab.classList.toggle("active", active);
@@ -2422,6 +2427,7 @@ function canTryMpegts() {
 }
 
 function cleanupMedia(keepWatchProgress = false) {
+  if (!audiobookClaimingPlayback) window.YTStreamerAudiobooks?.yieldPlayback();
   const qualityTransition = pendingQualityRestore?.adaptive && pendingQualityRestore.replay === replayFn
     ? pendingQualityRestore : null;
   if (!qualityTransition && (!recoveryReplay || recoveryReplay !== replayFn)) playbackRecovery?.reset();
@@ -9310,6 +9316,7 @@ document.querySelectorAll(".mode-tab").forEach((tab) => {
     else if (tab.dataset.mode === "browser") openBrowser();
     else if (tab.dataset.mode === "embed") openEmbed();
     else if (tab.dataset.mode === "library") openLegacyLibrary();
+    else if (tab.dataset.mode === "audiobooks") void window.YTStreamerAudiobooks?.open();
     else if (tab.dataset.mode === "apne") window.location.assign("/apne/");
     else if (tab.dataset.mode === "retro") window.open("/retro-pc/", "_blank", "noopener");
     else if (tab.dataset.mode === "tesla") window.open("/tesla", "_blank", "noopener");
@@ -9317,6 +9324,25 @@ document.querySelectorAll(".mode-tab").forEach((tab) => {
     else setMode(tab.dataset.mode);
   };
 });
+
+window.YTStreamerAudiobookShell = {
+  open() {
+    if (state.mode === "audiobooks") return;
+    audiobookPreviousMode = state.mode;
+    if (isScreenFullscreen()) void exitScreenFullscreen();
+    setMode("audiobooks");
+    $("#audiobooksHeading")?.focus();
+  },
+  back() {
+    setMode(audiobookPreviousMode);
+    (isMobileMode() ? $("#menuToggle") : $("#audiobooksTab"))?.focus();
+  },
+  claimPlayback() {
+    if ($("#stopBtn").disabled && !screenIsPlaying()) return;
+    audiobookClaimingPlayback = true;
+    try { stopPlayback(); } finally { audiobookClaimingPlayback = false; }
+  },
+};
 $("#menuToggle").onclick = () => setMobileNavOpen(!$("#modeTabs").classList.contains("open"));
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".topbar")) setMobileNavOpen(false);
