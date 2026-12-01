@@ -1,0 +1,119 @@
+#audiobooksView[hidden],
+#audiobooksView [hidden],
+#layout.mode-audiobooks > :not(#audiobooksView) {
+  display: none !important;
+}
+
+#layout.mode-audiobooks {
+  display: block;
+  overflow: auto;
+  background: var(--bg);
+}
+
+#audiobooksView {
+  width: min(100%, 42rem);
+  margin-inline: auto;
+  padding: 16px 12px 24px;
+  padding: max(16px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(24px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  overflow-wrap: anywhere;
+}
+
+#audiobooksView h1 {
+  margin: 14px 0 4px;
+  font-size: clamp(1.5rem, 5vw, 2.25rem);
+}
+
+#audiobookAuthor {
+  margin: 0 0 18px;
+  color: var(--muted);
+}
+
+#audiobookStatus:empty {
+  display: none;
+}
+
+#audiobookStatus {
+  margin: 8px 0;
+}
+
+#audiobooksView button,
+#audiobookSections,
+#audiobookAudio,
+#audiobooksTab {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+#audiobookSections {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: max(16px, 1em);
+}
+
+#audiobookPlayer {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  scroll-margin-block: 12px;
+}
+
+#audiobookPlayer h2 {
+  margin: 0 0 10px;
+  font-size: 1.125rem;
+}
+
+#audiobookProgress,
+#audiobookAudio {
+  display: block;
+  width: 100%;
+}
+
+#audiobookProgress {
+  height: 12px;
+  accent-color: var(--accent);
+}
+
+.audiobook-times {
+  display: flex;
+  justify-content: space-between;
+  margin: 5px 0 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.audiobook-quality {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+@media (max-width: 900px) {
+  #layout.mode-audiobooks {
+    overflow: visible;
+  }
+
+  .topbar:has(#audiobooksTab) #modeTabs.open {
+    left: max(10px, env(safe-area-inset-left));
+    right: max(10px, env(safe-area-inset-right));
+    width: auto;
+    max-height: calc(100vh - 76px);
+    max-height: calc(100dvh - 76px - env(safe-area-inset-bottom));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+@media (min-width: 901px) {
+  #modeTabs:has(#audiobooksTab) {
+    flex-wrap: wrap;
+  }
+}

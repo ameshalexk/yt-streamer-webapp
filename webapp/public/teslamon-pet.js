@@ -1,5 +1,6 @@
 import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261118-voice-playback1';
 import {interpretTeslaMon} from './teslamon-intent.js';
+import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=20261201-ab05';
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
 import {parseTeslaMonVideoUrl} from './teslamon-video-url.js?v=20261105-universal1';
 import {createTeslaMonAura} from './teslamon-aura.js?v=20261118-aura-hold1';
@@ -856,6 +857,28 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       target===selected&&(!voice||epoch===micEpoch)&&
       (!voice||owner===null||owner===voiceOwner)&&(!document.hidden)&&(opened||allowClosed);
     try{
+      if(voice&&!videoOnly&&isTeslaMonAudiobookResumeCommand(request)){
+        if(!current())return false;
+        if(input.value.trim()===request)input.value='';
+        auraStage('acting','Resuming audiobook in this tab…',{entry});
+        status('Resuming audiobook in this tab…','info',owner);
+        const result=await resumeTeslaMonAudiobook(window.YTStreamerAudiobooks);
+        if(!current())return false;
+        if(result.status==='playing'){
+          status('Audiobook is playing in this tab.','ok',owner);
+          auraStage('complete','Audiobook is playing',{entry});
+        }else if(result.status==='blocked'){
+          status('Tap Play in Audiobooks to start playback.','warn',owner);
+        }else if(result.status==='cancelled'){
+          status('Audiobook resume was cancelled.','warn',owner);
+        }else{
+          status('Could not resume the audiobook. Try again in Audiobooks.','warn',owner);
+        }
+        // Release the modal so Play or Retry in the player can take the next tap.
+        if(fromAuraHold&&entry===activeAuraEntry)closeAura();
+        else finishVoiceAura(owner,entry);
+        return result.status==='playing';
+      }
       if(voice&&!videoOnly&&!fromAuraHold){
         const direct=interpretTeslaMon(request);
         const explicitPlay=/^(?:please\s+)?play\s+/iu.test(request.normalize('NFKC'));

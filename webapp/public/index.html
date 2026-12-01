@@ -26,6 +26,7 @@
   <link rel="stylesheet" href="/ui-switch.css?v=20261008-v3" />
   <script src="/ui-switch.js?v=20261008-v3"></script>
   <link rel="stylesheet" href="/mobile-player-fixes.css?v=20261104-player-idle1" />
+  <link rel="stylesheet" href="/audiobooks.css?v=1" />
   <style>
     .experimental-menu-link { display:flex; align-items:center; min-height:40px; padding:0 18px; border-radius:9px; color:var(--muted); text-decoration:none; font-size:15px; font-weight:800; white-space:nowrap; }
     .experimental-menu-link:hover, .experimental-menu-link:focus-visible { background:var(--panel-2); color:var(--text); }
@@ -48,6 +49,7 @@
         <button class="mode-tab" type="button" data-mode="desktop" hidden>Desktop</button>
         <button class="mode-tab" type="button" data-mode="browser">Browser</button>
         <button class="mode-tab" id="teslaRemotePlayTab" data-mode="tesla-remote-play" type="button" hidden>Tesla Remote Play</button>
+        <button class="mode-tab" id="audiobooksTab" data-mode="audiobooks" type="button">Audiobooks</button>
         <button class="mode-tab" type="button" data-mode="embed" hidden>Embed</button>
         <button class="mode-tab" type="button" data-mode="library">Library</button>
         <button class="mode-tab" type="button" data-mode="apne">APNE Daily</button>
@@ -850,6 +852,29 @@
           <div class="legacy-list" id="legacyList"></div>
         </div>
       </section>
+
+      <section id="audiobooksView" aria-labelledby="audiobooksHeading" hidden>
+        <button class="btn ghost" id="audiobookBack" type="button">Back</button>
+        <h1 id="audiobooksHeading" tabindex="-1">Audiobooks</h1>
+        <p id="audiobookStatus" role="status"></p>
+        <button class="btn" id="audiobookRetry" type="button" hidden>Retry</button>
+        <div id="audiobookEdition" hidden>
+          <p id="audiobookAuthor"></p>
+          <label for="audiobookSections">Chapter</label>
+          <select id="audiobookSections"></select>
+          <section id="audiobookPlayer" aria-labelledby="audiobookChapter">
+            <h2 id="audiobookChapter"></h2>
+            <progress id="audiobookProgress" aria-label="Chapter progress" value="0" max="1"></progress>
+            <div class="audiobook-times">
+              <span id="audiobookElapsed" aria-label="Elapsed time">0:00</span>
+              <span id="audiobookDuration" aria-label="Chapter duration">0:00</span>
+            </div>
+            <button class="btn" id="audiobookPlay" type="button">Play</button>
+            <audio id="audiobookAudio" aria-label="Audiobook playback" controls preload="none" hidden></audio>
+            <p class="audiobook-quality">Quality · Source MP3 (fixed by publisher)</p>
+          </section>
+        </div>
+      </section>
     </main>
 
     <button class="restart-menu-trigger" id="restartMenuBtn" type="button" aria-label="Open restart options" aria-haspopup="dialog" aria-controls="modal" aria-expanded="false">
@@ -875,13 +900,14 @@
   <script src="/extractor-controls.js?v=20261007"></script>
   <script src="/playback-diagnostics.js?v=20261105-fast-quality-v3"></script>
   <script src="/tesla-remote-play-nav.js?v=20261119-1"></script>
-  <script src="/app.js?v=20261106-auto-start-high1"></script>
+  <script src="/app.js?v=20261201-audiobooks"></script>
+  <script type="module" src="/audiobooks.js?v=1"></script>
   <script src="/modern-ui.js?v=20261008-v3"></script>
   <script src="/vlc-cast.js?v=20261011-issue35"></script>
   <script src="/ai-media-agent-adapter.js?v=20261028-aura-reliable1"></script>
   <script src="/ai-media-agent-dev.js?v=20261021-phase1"></script>
   <script src="/ai-media-agent-trusted-dev.js?v=20261021-phase3-preview"></script>
   <script src="/ai-media-agent-production.js?v=20261025-ai-controls-autohide"></script>
-  <script type="module" src="/teslamon-pet.js?v=20261124-aura-voice-retry1"></script>
+  <script type="module" src="/teslamon-pet.js?v=20261201-audiobooks-ab05"></script>
 </body>
 </html>

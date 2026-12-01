@@ -1,0 +1,1156 @@
+<?xml version="1.0" ?><rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:media="http://search.yahoo.com/mrss/" xmlns:creativeCommons="http://backend.userland.com/creativeCommonsRssModule" xmlns:atom="http://www.w3.org/2005/Atom" version="2.0">
+<channel>
+  <title><![CDATA[Thus Spake Zarathustra: A Book for All and None by Friedrich Nietzsche (1844 - 1900)]]></title>
+  <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+  <atom:link rel="self" href="https://librivox.org/rss/509" />
+  <description><![CDATA[Friedrich Wilhelm Nietzsche (1844–1900) was a nineteenth-century German philosopher. He wrote critical texts on religion, morality, contemporary culture, philosophy and science, using a distinctive German language style and displaying a fondness for aphorism. Nietzsche's influence remains substantial within and beyond philosophy, notably in existentialism and postmodernism. <br /><br />Thus Spake Zarathustra (Also sprach Zarathustra), is a work composed in four parts between 1883 and 1885. Much of the work deals with ideas such as the "eternal recurrence of the same", the parable on the "death of God", and the "prophecy" of the Overman, which were first introduced in The Gay Science. Described by Nietzsche himself as "the deepest ever written", the book is a dense and esoteric treatise on philosophy and morality, featuring as protagonist a fictionalized Zarathustra. A central irony of the text is that the style of the Bible is used by Nietzsche to present ideas of his which fundamentally oppose Judaeo-Christian morality and tradition. (Summary from Wikipedia)]]></description>
+  <!--<genre>project element=Genre</genre>-->
+  <language><![CDATA[en]]></language>
+  <itunes:type>serial</itunes:type>
+  <itunes:author>LibriVox</itunes:author>
+  <itunes:summary><![CDATA[Friedrich Wilhelm Nietzsche (1844–1900) was a nineteenth-century German philosopher. He wrote critical texts on religion, morality, contemporary culture, philosophy and science, using a distinctive German language style and displaying a fondness for aphorism. Nietzsche's influence remains substantial within and beyond philosophy, notably in existentialism and postmodernism. <br /><br />Thus Spake Zarathustra (Also sprach Zarathustra), is a work composed in four parts between 1883 and 1885. Much of the work deals with ideas such as the "eternal recurrence of the same", the parable on the "death of God", and the "prophecy" of the Overman, which were first introduced in The Gay Science. Described by Nietzsche himself as "the deepest ever written", the book is a dense and esoteric treatise on philosophy and morality, featuring as protagonist a fictionalized Zarathustra. A central irony of the text is that the style of the Bible is used by Nietzsche to present ideas of his which fundamentally oppose Judaeo-Christian morality and tradition. (Summary from Wikipedia)]]></itunes:summary>
+  <itunes:owner>
+    <itunes:name>LibriVox</itunes:name>
+    <itunes:email>info@librivox.org</itunes:email>
+  </itunes:owner>
+  <itunes:category text="Arts">
+    <itunes:category text="Literature" />
+  </itunes:category>
+  <itunes:image href="https://www.archive.org/download/LibrivoxCdCoverArt5/thus_spake_zarathustra_1006.jpg" />  <!-- file loop -->
+    <item>
+    <title><![CDATA[Zarathustra's Prologue]]></title>
+    <itunes:episode><![CDATA[0]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_00_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:35:29]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_00_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: I. The Three Metamorphoses]]></title>
+    <itunes:episode><![CDATA[1]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_01_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:05:20]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_01_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: II. The Academic Chairs of Virtue]]></title>
+    <itunes:episode><![CDATA[2]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_02_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:06:27]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_02_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: III. Backworldsmen]]></title>
+    <itunes:episode><![CDATA[3]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_03_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:58]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_03_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: IV. The Despisers of the Body]]></title>
+    <itunes:episode><![CDATA[4]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_04_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:05:04]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_04_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: V. Joys and Passions]]></title>
+    <itunes:episode><![CDATA[5]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_05_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:04:31]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_05_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: VI. The Pale Criminal]]></title>
+    <itunes:episode><![CDATA[6]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_06_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:04:39]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_06_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: VII. Reading and Writing]]></title>
+    <itunes:episode><![CDATA[7]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_07_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:03:23]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_07_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: VIII. The Tree on the Hill]]></title>
+    <itunes:episode><![CDATA[8]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_08_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:05:26]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_08_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: IX. The Preachers of Death]]></title>
+    <itunes:episode><![CDATA[9]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_09_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:03:30]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_09_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: X. War and Warriors]]></title>
+    <itunes:episode><![CDATA[10]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_10_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:03:40]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_10_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: XI. The New Idol]]></title>
+    <itunes:episode><![CDATA[11]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_11_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:05:34]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_11_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: XII. The Flies in the Market-place]]></title>
+    <itunes:episode><![CDATA[12]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_12_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:05:52]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_12_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: XIII. Chastity]]></title>
+    <itunes:episode><![CDATA[13]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_13_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:02:21]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_13_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: XIV. The Friend]]></title>
+    <itunes:episode><![CDATA[14]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_14_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:05:13]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_14_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: XV. The Thousand and One Goals]]></title>
+    <itunes:episode><![CDATA[15]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_15_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:05:11]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_15_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: XVI. Neighbour-Love]]></title>
+    <itunes:episode><![CDATA[16]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_16_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:04:21]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_16_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: XVII. The Way of the Creating One]]></title>
+    <itunes:episode><![CDATA[17]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_17_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:06]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_17_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: XVIII. Old and Young Women]]></title>
+    <itunes:episode><![CDATA[18]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_18_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:05:52]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_18_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: XIX. The Bite of the Adder]]></title>
+    <itunes:episode><![CDATA[19]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_19_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:05:08]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_19_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: XX. Child and Marriage]]></title>
+    <itunes:episode><![CDATA[20]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_20_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:04:09]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_20_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: XXI. Voluntary Death]]></title>
+    <itunes:episode><![CDATA[21]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_21_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:41]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_21_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 1: XXII. The Bestowing Virtue]]></title>
+    <itunes:episode><![CDATA[22]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_22_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:13:49]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_22_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXIII. The Child with the Mirror]]></title>
+    <itunes:episode><![CDATA[23]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_23_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:06:00]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_23_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXIV. In the Happy Isles]]></title>
+    <itunes:episode><![CDATA[24]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_24_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:06:32]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_24_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXV. The Pitiful]]></title>
+    <itunes:episode><![CDATA[25]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_25_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:06:54]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_25_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXVI. The Priests]]></title>
+    <itunes:episode><![CDATA[26]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_26_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:06:06]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_26_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXVII. The Virtuous]]></title>
+    <itunes:episode><![CDATA[27]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_27_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:23]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_27_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXVIII. The Rabble]]></title>
+    <itunes:episode><![CDATA[28]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_28_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:06:25]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_28_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXIX. The Tarantulas]]></title>
+    <itunes:episode><![CDATA[29]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_29_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:36]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_29_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXX. The Famous Wise Ones]]></title>
+    <itunes:episode><![CDATA[30]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_30_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:06:35]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_30_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXXI. The Night-Song]]></title>
+    <itunes:episode><![CDATA[31]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_31_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:04:45]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_31_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXXII. The Dance-Song]]></title>
+    <itunes:episode><![CDATA[32]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_32_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:05:50]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_32_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXXIII. The Grave-Song]]></title>
+    <itunes:episode><![CDATA[33]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_33_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:35]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_33_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXXIV.  Self-Surpassing]]></title>
+    <itunes:episode><![CDATA[34]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_34_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:08:04]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_34_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXXV. The Sublime Ones]]></title>
+    <itunes:episode><![CDATA[35]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_35_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:05:54]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_35_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXXVI. The Land of Culture]]></title>
+    <itunes:episode><![CDATA[36]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_36_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:06:04]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_36_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXXVII. Immaculate Perception]]></title>
+    <itunes:episode><![CDATA[37]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_37_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:06:28]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_37_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXXVIII. Scholars]]></title>
+    <itunes:episode><![CDATA[38]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_38_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:04:26]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_38_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XXXIX. Poets]]></title>
+    <itunes:episode><![CDATA[39]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_39_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:17]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_39_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XL. Great Events]]></title>
+    <itunes:episode><![CDATA[40]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_40_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:08:32]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_40_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XLI. The Soothsayer]]></title>
+    <itunes:episode><![CDATA[41]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_41_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:09:55]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_41_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XLII. Redemption]]></title>
+    <itunes:episode><![CDATA[42]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_42_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:12:49]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_42_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XLIII. Manly Prudence]]></title>
+    <itunes:episode><![CDATA[43]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_43_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:28]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_43_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 2: XLIV. The Stillest Hour]]></title>
+    <itunes:episode><![CDATA[44]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_44_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:09:16]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_44_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: XLV. The Wanderer]]></title>
+    <itunes:episode><![CDATA[45]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_45_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:09:20]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_45_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: XLVI. The Vision and the Enigma]]></title>
+    <itunes:episode><![CDATA[46]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_46_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:14:06]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_46_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: XLVII.  Involuntary Bliss]]></title>
+    <itunes:episode><![CDATA[47]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_47_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:08:21]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_47_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: XLVIII. Before Sunrise]]></title>
+    <itunes:episode><![CDATA[48]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_48_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:51]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_48_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: XLIX. The Bedwarfing Virtue]]></title>
+    <itunes:episode><![CDATA[49]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_49_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:12:57]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_49_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: L. On the Olive-Mount]]></title>
+    <itunes:episode><![CDATA[50]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_50_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:51]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_50_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: LI. On Passing-by]]></title>
+    <itunes:episode><![CDATA[51]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_51_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:27]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_51_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: LII. The Apostates]]></title>
+    <itunes:episode><![CDATA[52]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_52_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:12:29]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_52_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: LIII. The Return Home]]></title>
+    <itunes:episode><![CDATA[53]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_53_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:12:08]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_53_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: LIV. The Three Evil Things]]></title>
+    <itunes:episode><![CDATA[54]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_54_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:15:11]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_54_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: LV. The Spirit of Gravity]]></title>
+    <itunes:episode><![CDATA[55]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_55_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:10:44]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_55_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: LVI. Old and New Tables]]></title>
+    <itunes:episode><![CDATA[56]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_56_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:44:45]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_56_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: LVII. The Convalescent]]></title>
+    <itunes:episode><![CDATA[57]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_57_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:16:13]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_57_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: LVIII. The Great Longing]]></title>
+    <itunes:episode><![CDATA[58]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_58_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:22]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_58_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: LIX. The Second Dance-Song]]></title>
+    <itunes:episode><![CDATA[59]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_59_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:08:48]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_59_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 3: LX. The Seven Seals]]></title>
+    <itunes:episode><![CDATA[60]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_60_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:08:00]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_60_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXI. The Honey Sacrifice]]></title>
+    <itunes:episode><![CDATA[61]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_61_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:11:46]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_61_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXII. The Cry of Distress]]></title>
+    <itunes:episode><![CDATA[62]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_62_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:09:54]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_62_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXIII. Talk with the Kings]]></title>
+    <itunes:episode><![CDATA[63]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_63_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:10:26]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_63_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXIV. The Leech]]></title>
+    <itunes:episode><![CDATA[64]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_64_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:09:24]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_64_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXV. The Magician]]></title>
+    <itunes:episode><![CDATA[65]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_65_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:14:47]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_65_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXVI. Out of Service]]></title>
+    <itunes:episode><![CDATA[66]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_66_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:13:37]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_66_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXVII. The Ugliest Man]]></title>
+    <itunes:episode><![CDATA[67]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_67_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:14:43]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_67_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXVIII. The Voluntary Beggar]]></title>
+    <itunes:episode><![CDATA[68]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_68_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:13:47]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_68_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXIX. The Shadow]]></title>
+    <itunes:episode><![CDATA[69]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_69_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:09:57]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_69_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXX. Noon-Tide]]></title>
+    <itunes:episode><![CDATA[70]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_70_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:08:54]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_70_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXXI. The Greeting]]></title>
+    <itunes:episode><![CDATA[71]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_71_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:15:58]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_71_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXXII. The Supper]]></title>
+    <itunes:episode><![CDATA[72]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_72_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:06:38]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_72_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXIII. The Higher Man]]></title>
+    <itunes:episode><![CDATA[73]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_73_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:26:29]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_73_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXXIV. The Song of Melancholy]]></title>
+    <itunes:episode><![CDATA[74]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_74_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:08:55]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_74_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXXV. Science]]></title>
+    <itunes:episode><![CDATA[75]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_75_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:08:02]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_75_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXXVI. Among Daughters of the Desert]]></title>
+    <itunes:episode><![CDATA[76]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_76_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:10:11]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_76_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXXVII. The Awakening]]></title>
+    <itunes:episode><![CDATA[77]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_77_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:48]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_77_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXXVIII. The Ass-Festival]]></title>
+    <itunes:episode><![CDATA[78]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_78_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:10:03]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_78_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXXIX. The Drunken Song]]></title>
+    <itunes:episode><![CDATA[79]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_79_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:20:24]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_79_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[Part 4: LXXX. The Sign]]></title>
+    <itunes:episode><![CDATA[80]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/thus-spake-zarathustra-by-friedrich-nietzsche/]]></link>
+            <enclosure url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_80_nietzsche_common_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:08:32]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_80_nietzsche_common_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <!-- end file loop -->
+</channel>
+</rss>
