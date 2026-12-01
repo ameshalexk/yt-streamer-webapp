@@ -113,7 +113,7 @@ async function makeContext({viewport,ui='classic',persistentDir,failCatalog=fals
     const cdp=await context.newCDPSession(page);
     const landscape=viewport.width>viewport.height;
     await cdp.send('Emulation.setSafeAreaInsetsOverride',{insets:landscape?{left:47,right:47,top:0,bottom:21}:{left:0,right:0,top:24,bottom:34}});
-    await cdp.detach();
+    // The override lasts until this session's browser context closes.
   }
   if(voice)await page.addInitScript(()=>{
     window.__fixturePhrase='';
