@@ -87,3 +87,11 @@ test("parser keeps publisher ordering and rejects duplicate section numbers", ()
   assert.throws(() => parseLibriVoxFeed(changed), /duplicate sections/);
   assert.throws(() => parseLibriVoxFeed("not XML"), /Invalid LibriVox RSS/);
 });
+
+test("optional reader and unknown duration are represented without inventing metadata",()=>{
+  const changed=feed.replace("<!--<reader>file element=reader</reader> -->","<reader>Reader &amp; Friend</reader>").replace("<![CDATA[00:35:29]]>","");
+  const result=parseLibriVoxFeed(changed);
+  assert.equal(result.sections[0].reader,"Reader & Friend");
+  assert.equal(result.sections[0].durationSeconds,null);
+  assert.equal(result.sections[1].reader,undefined);
+});

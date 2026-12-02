@@ -1,0 +1,5 @@
+# Sprint 3 chapter view — local acceptance
+
+Screenshots use isolated Chrome profiles and synthetic fixtures, not the signed-in production profile. Classic and New UI were exercised at 320×568, 375×812, 390×844, 430×932, 1024×1366, 844×390, and 1440×900. Each view has 81 rows in five groups; smallest measured row height was 99 CSS px, with zero clipped rows. Last-row selection, focus, safe-area layout and Return to Player were verified. The partial-01 screenshots show the migrated 80-second bookmark (25%, 4:00 remaining, 2:00 at 2×). Native browser zoom and physical-device acceptance are not claimed.
+
+Local results: 889 Node tests; syntax checks; 14 Python packaging tests; 12 mobile-player checks; 24 audiobook Chrome acceptance checks, including direct Internet Archive playback, seeking to 17:43, 1.5× playback, and transition to chapter 01. Catalog independently matched 81 sections and 45,566 seconds. Observed playback interval union, seeking gaps, replay, independent positions, legacy migration, failure/retry, unknown duration and stale-event protection exercised. Production deployment is gated on shared CI and a verified immutable release.
