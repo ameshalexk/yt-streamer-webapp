@@ -515,7 +515,7 @@ try{
     try{await click('Next');await click('Next');}finally{release();}
     await ready();await waitAudiobookAdvancing(tp);
     assert.equal(await selected(),sections[3].id);
-    assert.match(await tp.locator('#audiobookChapter').textContent(),sections[3].number);
+    assert.ok((await tp.locator('#audiobookChapter').textContent()).startsWith(sections[3].number+' · '));
     assert.equal(await tp.locator('#audiobookAudio').evaluate(a=>a.playbackRate),2);
     assert.equal(await tp.locator('#audiobookAudio').count(),1);
     console.log('PASS AB-07: rapid Next twice with delayed metadata, final source and rate');
