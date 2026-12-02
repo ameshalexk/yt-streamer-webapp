@@ -47,6 +47,7 @@ export function parseLibriVoxFeed(xml) {
     const number = Number(numberText);
     const title = textTag(item, "title");
     const durationSeconds = parseDuration(textTag(item, "itunes:duration"));
+    const reader = textTag(item.replace(/<!--[\s\S]*?-->/g, ""), "reader");
     const enclosure = item.match(/<enclosure\b[^>]*\burl\s*=\s*(["'])(.*?)\1[^>]*>/i)?.[2] ?? "";
     let safeEnclosure = null;
     try {
@@ -54,7 +55,7 @@ export function parseLibriVoxFeed(xml) {
       if (url.protocol === "https:" && /\.mp3$/i.test(url.pathname) && !url.username && !url.password) safeEnclosure = url.href;
     } catch { /* invalid enclosure */ }
     if (!/^\d+$/.test(numberText) || !Number.isSafeInteger(number) || ids.has(number)
-        || !title || !safeEnclosure || !Number.isSafeInteger(durationSeconds) || durationSeconds <= 0) {
+        || !title || !safeEnclosure) {
       throw new Error("LibriVox feed has invalid or duplicate sections");
     }
     ids.add(number);
@@ -62,7 +63,8 @@ export function parseLibriVoxFeed(xml) {
       id: `${edition.id}-${String(number).padStart(2, "0")}`,
       number: String(number).padStart(2, "0"),
       title,
-      durationSeconds,
+      durationSeconds: Number.isSafeInteger(durationSeconds) && durationSeconds > 0 ? durationSeconds : null,
+      ...(reader ? {reader} : {}),
       enclosureUrl: safeEnclosure,
     });
   }
