@@ -528,7 +528,16 @@ audio.addEventListener("ended", () => {
   }
 });
 
-for (const event of ["progress", "canplay", "durationchange"]) {
+audio.addEventListener("durationchange", () => {
+  if (!isActiveSource() || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+  if (duration !== audio.duration) {
+    cancelGesture();
+    duration = audio.duration;
+    position = clampTime(position);
+  }
+  renderTime(audio.currentTime);
+});
+for (const event of ["progress", "canplay"]) {
   audio.addEventListener(event, () => {
     if (isActiveSource()) renderTime(audio.currentTime);
   });

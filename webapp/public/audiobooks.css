@@ -194,7 +194,7 @@ body:has(#layout.mode-audiobooks):has(#teslamonPet:not([hidden])) #app {
   overflow: hidden;
   padding-bottom: calc(96px + env(safe-area-inset-bottom));
 }
-body:has(#layout.mode-audiobooks) #layout {
+body:has(#layout.mode-audiobooks):has(#teslamonPet:not([hidden])) #layout {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;

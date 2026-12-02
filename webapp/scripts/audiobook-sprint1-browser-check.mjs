@@ -467,7 +467,8 @@ try{
     await click('SkipBack');await at(0);
     await click('SkipForward');await click('SkipForward');await at(60);
     await seekBar.press('End');await at(2129);
-    await click('FineBack');await click('SkipForward');await at(2129);
+    for(let i=0;i<10;i++)await seekBar.press('ArrowLeft');
+    await at(2119);await click('SkipForward');await at(2129);
     assert.equal(await selected(),sections[0].id);
     assert.equal(await tp.locator('#audiobookAudio').evaluate(a=>a.paused),true);
     console.log('PASS AB-06/08/09/10: clamped skips, exact 17:43, one seek/write, cancellation and paused state');
@@ -480,6 +481,8 @@ try{
     await track.scrollIntoViewIfNeeded();r=await track.boundingBox();
     for(const [fraction,target] of [[0,0],[.5,160],[1,320]]){
       await tp.mouse.move(r.x+r.width*fraction,r.y+r.height/2);
+      const bubble=await tp.locator('#audiobookPreview').boundingBox();
+      assert.ok(bubble&&bubble.x>=0&&bubble.x+bubble.width<=320,'preview clipped at track edge');
       await tp.mouse.down();await tp.mouse.up();await at(target);
     }
     await tp.setViewportSize({width:844,height:390});
@@ -490,6 +493,21 @@ try{
     await tp.mouse.click(r.x+r.width*.5,r.y+r.height/2);await at(160);
     console.log('PASS AB-07/08: paused neighbors, 0/160/320 mapping, 430px and landscape');
     // Speed changes keep the source and clock; persist across reload.
+    // Playback must not pause during either skip action; the delta is
+    // measured with tolerance for the advancing media clock.
+    await click('Play');await waitAudiobookAdvancing(tp,160);
+    let playingAt=await position();
+    await click('SkipBack');
+    assert.ok(Math.abs((await position())-(playingAt-15))<2);
+    assert.equal(await tp.locator('#audiobookAudio').evaluate(a=>a.paused),false);
+    playingAt=await position();
+    await click('SkipForward');await click('SkipForward');
+    assert.ok(Math.abs((await position())-(playingAt+60))<3);
+    assert.equal(await tp.locator('#audiobookAudio').evaluate(a=>a.paused),false);
+    await pause();
+    await track.scrollIntoViewIfNeeded();r=await track.boundingBox();
+    await tp.mouse.click(r.x+r.width*.5,r.y+r.height/2);await at(160);
+    console.log('PASS AB-06 playing skips: back 15s and two forward 30s actions preserve play intent');
     const source=await tp.locator('#audiobookAudio').evaluate(a=>a.currentSrc);
     for(const speed of ['0.75','1','1.25','1.5','2']){
       await tp.locator('#audiobookRate').selectOption(speed);
@@ -569,7 +587,13 @@ try{
     assert.equal(await page.locator('#audiobookAudio').evaluate(a=>a.paused),true);
     await page.locator('#audiobookPrevious').tap();
     assert.equal(await page.locator('#audiobookSections').inputValue(),sections[0].id);
-    console.log('PASS New UI 320px touch transport: play, pause, skip, speed, chapter navigation');passed++;
+    // The Pi and profiles without a visible pet must retain the normal
+    // audiobook layout rather than reserving a floating-assistant dock.
+    await page.locator('#teslamonPet').evaluate(p=>{p.hidden=true;});
+    const m=await measure(page);
+    assert.ok(m.view.height>0&&m.documentWidth<=320+2);
+    assert.ok(await page.locator('#audiobookPlay').isVisible());
+    console.log('PASS New UI 320px touch transport: play, pause, skip, speed, chapter navigation; no-pet layout');passed++;
   }finally{await modern.context.close();contexts.delete(modern.context);}
 
   }
