@@ -3254,6 +3254,7 @@ function playBufferedMjpegStream({ mjpegUrl, audioUrl }, label, meta = {}) {
   let intentionalAudioAbortToken = 0;
   let repairBaseLocal = 0;
   let repairAlignmentReloaded = false;
+  let repairSeekAttempted = false;
   let repairAlignmentComplete = false;
   const cancelAudioTimers = () => {
     clearTimeout(audioLoadTimer);
@@ -3551,7 +3552,7 @@ function playBufferedMjpegStream({ mjpegUrl, audioUrl }, label, meta = {}) {
 
   const markAudioReady = () => {
     if (!currentAttempt(attempt) || activeCompat?.bufferedPlayer !== player) return;
-    if (!audioReadyForSync(audio)) return;
+    if (audioFailed || audioFailureHandled || (audioRepairActive && !repairAlignmentComplete) || !audioReadyForSync(audio)) return;
     // Initial play primes Safari's media pipeline; pause it again once there is
     // enough data so startup buffering cannot consume the beginning of audio.
     if (!audioRepairActive && !player.playbackStarted && !initialAudioPrimed) {
@@ -3602,12 +3603,14 @@ function playBufferedMjpegStream({ mjpegUrl, audioUrl }, label, meta = {}) {
     activeCompat.audioLoadStartedAt = Date.now();
     repairBaseLocal = localTime;
     repairAlignmentReloaded = false;
+    repairSeekAttempted = false;
     repairAlignmentComplete = false;
     activeCompat.audioReady = false;
     activeCompat.audioStatus = "retrying";
     updateActivePlaybackStatus();
     const alignRepairSource = () => {
       if (!currentAttempt(attempt) || activeCompat?.bufferedPlayer !== player) return;
+      if (!audioRepairActive || audioFailed || audioFailureHandled) return false;
       if (repairAlignmentComplete) return true;
       if (!audioReadyForSync(audio)) return false;
       const currentLocal = Math.max(0, player.currentTime());
@@ -3624,36 +3627,50 @@ function playBufferedMjpegStream({ mjpegUrl, audioUrl }, label, meta = {}) {
           if (targetAudio >= audio.seekable.start(i) - 0.1 && targetAudio <= audio.seekable.end(i) + 0.1) targetBuffered = true;
         }
       } catch {}
-      if (targetAudio > 0.1 && targetBuffered) {
-        try {
-          if (Math.abs(Number(audio.currentTime || 0) - targetAudio) > 0.1) {
-            audio.currentTime = targetAudio;
-            return false;
-          }
-        } catch { return false; }
-        if (audio.seeking || Math.abs(Number(audio.currentTime || 0) - targetAudio) > 0.15) return false;
-      } else if (alignment.requestFreshSegment && !repairAlignmentReloaded) {
-        // Loading can take several seconds. Start a fresh audio segment at the
-        // current video position instead of grafting the stale request timeline.
+      const action = window.PlaybackRecovery.audioRepairAlignmentAction({
+        fullFile, targetAudioTime: targetAudio, currentAudioTime: Number(audio.currentTime || 0),
+        targetBuffered, seeking: audio.seeking, seekAttempted: repairSeekAttempted,
+        freshSegment: repairAlignmentReloaded,
+      });
+      if (action === "wait") return false;
+      if (action === "seek") {
+        repairSeekAttempted = true;
+        try { audio.currentTime = targetAudio; } catch {
+          // Let the next readiness event or timeout take the bounded retry path.
+        }
+        return false;
+      }
+      if (action === "reload") {
+        // The source did not actually seek (or the clock moved during the
+        // seek). Start one fresh segment at the current video position.
         repairAlignmentReloaded = true;
+        repairSeekAttempted = false;
         repairBaseLocal = currentLocal;
         absoluteTime = alignment.sourceTimestamp;
         url.searchParams.set("timestamp", String(absoluteTime));
+        url.searchParams.set("_", String(Date.now()));
         player.audioClockOffset = -repairBaseLocal;
         intentionalAudioAbortToken = audioPrimeToken;
         const sourcePromise = setCompatAudioSource(audio, url.pathname + url.search);
         const playToken = ++audioPrimeToken;
         const playPromise = audio.play?.();
         Promise.resolve(playPromise).catch((error) => {
+          if (playToken !== audioPrimeToken || !audioRepairActive) return;
           if (error?.name === "AbortError" && intentionalAudioAbortToken === playToken) {
             intentionalAudioAbortToken = 0;
             return;
           }
           handleBufferedAudioFailure(error);
         });
-        sourcePromise.catch((error) => handleBufferedAudioFailure(error));
+        sourcePromise.catch((error) => {
+          if (playToken === audioPrimeToken && audioRepairActive) handleBufferedAudioFailure(error);
+        });
         return false;
-      } else if ((fullFile && targetAudio > 0.1) || !alignment.withinTolerance) return false;
+      }
+      if (action === "retry") {
+        handleBufferedAudioFailure("Audio source could not align after a bounded seek/reload");
+        return false;
+      }
       repairAlignmentComplete = true;
       return true;
     };
@@ -3678,6 +3695,7 @@ function playBufferedMjpegStream({ mjpegUrl, audioUrl }, label, meta = {}) {
       const playPromise = audio.play?.();
       const playToken = ++audioPrimeToken;
       Promise.resolve(playPromise).catch((error) => {
+        if (playToken !== audioPrimeToken || !audioRepairActive) return;
         if (error?.name === "AbortError" && intentionalAudioAbortToken === playToken) {
           intentionalAudioAbortToken = 0;
           return;
@@ -3708,11 +3726,13 @@ function playBufferedMjpegStream({ mjpegUrl, audioUrl }, label, meta = {}) {
 
   if (audioUrl && soundOn) {
     activeCompat.audioLoadStartedAt = Date.now();
-    audio.onloadedmetadata = audio.onloadeddata = audio.oncanplay = audio.oncanplaythrough = markAudioReady;
+    const markInitialAudioReady = () => {
+      if (!audioRepairActive && !audioFailed && !audioFailureHandled) markAudioReady();
+    };
+    audio.onloadedmetadata = audio.onloadeddata = audio.oncanplay = audio.oncanplaythrough = markInitialAudioReady;
     audio.onplaying = () => {
       if (!currentAttempt(attempt) || activeCompat?.bufferedPlayer !== player) return;
-      if (playbackPaused || document.hidden) return;
-      audioFailureHandled = false;
+      if (playbackPaused || document.hidden || audioFailed || audioFailureHandled) return;
       if (audioRepairActive && !repairAlignmentComplete) return;
       cancelAudioTimers();
       audioFailed = false;
@@ -3732,6 +3752,7 @@ function playBufferedMjpegStream({ mjpegUrl, audioUrl }, label, meta = {}) {
     const playToken = ++audioPrimeToken;
     const playPromise = audio.play?.();
     Promise.resolve(playPromise).catch((error) => {
+      if (playToken !== audioPrimeToken || audioRepairActive) return;
       if (error?.name === "AbortError" && intentionalAudioAbortToken === playToken) {
         intentionalAudioAbortToken = 0;
         return;
@@ -3739,7 +3760,7 @@ function playBufferedMjpegStream({ mjpegUrl, audioUrl }, label, meta = {}) {
       handleBufferedAudioFailure(error);
     });
     sourcePromise.then(() => {
-      if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) markAudioReady();
+      if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) markInitialAudioReady();
     }).catch((error) => handleBufferedAudioFailure(error));
   } else {
     player.setAudioReady(true);

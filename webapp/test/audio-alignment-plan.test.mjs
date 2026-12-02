@@ -55,3 +55,16 @@ test("buffered startup only primes audio once and does not downgrade active soun
   assert.match(app, /!player\.playbackStarted && !initialAudioPrimed[\s\S]*?initialAudioPrimed = true/);
   assert.match(app, /player\.playbackStarted && !audio\.paused \? "synced" : "ready"/);
 });
+
+test("audio recovery bounds seek attempts when a streaming MP3 clamps seeks to zero", () => {
+  const decide = globalThis.PlaybackRecovery.audioRepairAlignmentAction;
+  const sample = { targetAudioTime: 0.55, currentAudioTime: 0, targetBuffered: true };
+  assert.equal(decide(sample), "seek");
+  assert.equal(decide({...sample, seeking: true, seekAttempted: true}), "wait");
+  assert.equal(decide({...sample, seekAttempted: true}), "reload");
+  assert.equal(decide({...sample, freshSegment: true}), "aligned");
+  assert.equal(decide({...sample, targetAudioTime: 2, freshSegment: true}), "seek");
+  assert.equal(decide({...sample, targetAudioTime: 2, freshSegment: true, seekAttempted: true}), "retry");
+  assert.equal(decide({...sample, fullFile: true, seekAttempted: true}), "retry");
+  assert.equal(decide({...sample, fullFile: true, currentAudioTime: 0.52}), "aligned");
+});
