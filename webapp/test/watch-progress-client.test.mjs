@@ -97,7 +97,7 @@ test("reopening History sends the same persisted timestamp to video and separate
   const context = vm.createContext({
     window: { WatchProgress: loadModule() }, state: {}, replayFn: null,
     watchProgress: { stop() {} },
-    beginNewPlaybackQuality() {},
+    mediaSelectionEpoch:0, beginNewPlaybackQuality() {return 0;},
     beginPlaybackStartupTrace: () => ({}), refreshYoutubeMetadataInBackground() {},
     renderItems() {}, renderLegacyLibrary() {}, renderRecommendations() {},
     renderYoutubeSearch() {}, renderYoutubeHistory() {}, showAttemptedUrl() {},
@@ -208,7 +208,7 @@ test("reopening a YouTube search result starts at its saved timestamp", async ()
       youtubeSearchResults: [],
     },
     watchProgress: { stop() {} },
-    beginNewPlaybackQuality() {},
+    mediaSelectionEpoch:0, beginNewPlaybackQuality() {return 0;},
     watchResumePlan: async () => ({ position: 42, restartProgress: false }),
     beginPlaybackStartupTrace: () => ({}),
     refreshYoutubeMetadataInBackground() {},
@@ -230,6 +230,16 @@ test("reopening a YouTube search result starts at its saved timestamp", async ()
   await context.streamYoutubeSearchResult(item);
   assert.equal(calls[0].startAt, 42);
   assert.equal(records[0][2].restartProgress, false);
+  // A later source selection (including an audiobook) invalidates the old
+  // asynchronous bookmark lookup before it can issue a media request.
+  let release;
+  context.watchResumePlan = () => new Promise(resolve => { release = resolve; });
+  const obsolete = context.streamYoutubeSearchResult(item);
+  context.mediaSelectionEpoch++;
+  release({position:10,restartProgress:false});
+  assert.equal(await obsolete,false);
+  assert.equal(calls.length,1);
+  assert.equal(records.length,1);
 });
 
 test("History refresh failure clears the loaded flag so navigation can retry", async () => {

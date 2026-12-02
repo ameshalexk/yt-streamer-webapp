@@ -27,7 +27,7 @@ test('a movie requested after wake pause hands off buffering media without re-pa
     streamSeek:{duration:300},activeCompat:{bufferedPlayer:{getStats:()=>stats}},
     getStreamCurrentTime:()=>0,
     api:{get:async()=>({items:[item]})},
-    beginNewPlaybackQuality(){},watchProgress:{stop:async()=>{}},
+    mediaSelectionEpoch:0,beginNewPlaybackQuality(){return 0;},watchProgress:{stop:async()=>{}},
     watchResumePlan:()=>new Promise(resolve=>{releaseHistory=resolve;}),
     beginPlaybackStartupTrace:()=>null,refreshYoutubeMetadataInBackground(){},
     renderItems(){},renderLegacyLibrary(){},renderRecommendations(){},

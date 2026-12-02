@@ -1,0 +1,807 @@
+{
+  "startedAt": "2026-12-02T13:21:38.953Z",
+  "fixture": "loopback-only; generated MP3 + multipart MJPEG",
+  "checks": [
+    {
+      "name": "video-survives-audio-offline",
+      "ui": "classic",
+      "width": 320,
+      "height": 844,
+      "frames": 5,
+      "videoVisible": true,
+      "qualityWidth": 97.5625,
+      "qualityHeight": 44
+    },
+    {
+      "name": "video-survives-audio-offline",
+      "ui": "new",
+      "width": 320,
+      "height": 844,
+      "frames": 6,
+      "videoVisible": true,
+      "qualityWidth": 103.671875,
+      "qualityHeight": 44
+    },
+    {
+      "name": "video-survives-audio-offline",
+      "ui": "classic",
+      "width": 375,
+      "height": 844,
+      "frames": 7,
+      "videoVisible": true,
+      "qualityWidth": 97.5625,
+      "qualityHeight": 44
+    },
+    {
+      "name": "video-survives-audio-offline",
+      "ui": "new",
+      "width": 375,
+      "height": 844,
+      "frames": 9,
+      "videoVisible": true,
+      "qualityWidth": 103.671875,
+      "qualityHeight": 44
+    },
+    {
+      "name": "video-survives-audio-offline",
+      "ui": "classic",
+      "width": 390,
+      "height": 844,
+      "frames": 5,
+      "videoVisible": true,
+      "qualityWidth": 97.5625,
+      "qualityHeight": 44
+    },
+    {
+      "name": "video-survives-audio-offline",
+      "ui": "new",
+      "width": 390,
+      "height": 844,
+      "frames": 5,
+      "videoVisible": true,
+      "qualityWidth": 103.671875,
+      "qualityHeight": 44
+    },
+    {
+      "name": "video-survives-audio-offline",
+      "ui": "classic",
+      "width": 430,
+      "height": 844,
+      "frames": 7,
+      "videoVisible": true,
+      "qualityWidth": 97.5625,
+      "qualityHeight": 44
+    },
+    {
+      "name": "video-survives-audio-offline",
+      "ui": "new",
+      "width": 430,
+      "height": 844,
+      "frames": 7,
+      "videoVisible": true,
+      "qualityWidth": 103.671875,
+      "qualityHeight": 44
+    },
+    {
+      "name": "video-survives-audio-offline",
+      "ui": "classic",
+      "width": 768,
+      "height": 1024,
+      "frames": 5,
+      "videoVisible": true,
+      "qualityWidth": 110.03125,
+      "qualityHeight": 44
+    },
+    {
+      "name": "video-survives-audio-offline",
+      "ui": "new",
+      "width": 768,
+      "height": 1024,
+      "frames": 5,
+      "videoVisible": true,
+      "qualityWidth": 115.578125,
+      "qualityHeight": 44
+    },
+    {
+      "name": "video-survives-audio-offline",
+      "ui": "classic",
+      "width": 844,
+      "height": 390,
+      "frames": 6,
+      "videoVisible": true,
+      "qualityWidth": 110.03125,
+      "qualityHeight": 44
+    },
+    {
+      "name": "video-survives-audio-offline",
+      "ui": "new",
+      "width": 844,
+      "height": 390,
+      "frames": 6,
+      "videoVisible": true,
+      "qualityWidth": 115.578125,
+      "qualityHeight": 44
+    }
+  ],
+  "sessions": [],
+  "audioRequests": [
+    {
+      "at": 1796217700640,
+      "url": "/__audio?mode=fail&n=1796217700610",
+      "delayedMs": 0,
+      "completedAt": 1796217700640,
+      "mode": "fail",
+      "key": "1796217700610"
+    },
+    {
+      "at": 1796217701701,
+      "url": "/__audio?mode=fail&n=1796217700610&_=1796217701662&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217701701,
+      "mode": "fail",
+      "key": "1796217700610"
+    },
+    {
+      "at": 1796217704763,
+      "url": "/__audio?mode=fail&n=1796217700610&_=1796217704724&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217704763,
+      "mode": "fail",
+      "key": "1796217700610"
+    },
+    {
+      "at": 1796217706707,
+      "url": "/__audio?mode=fail&n=1796217706656",
+      "delayedMs": 0,
+      "completedAt": 1796217706707,
+      "mode": "fail",
+      "key": "1796217706656"
+    },
+    {
+      "at": 1796217707884,
+      "url": "/__audio?mode=fail&n=1796217706656&_=1796217707862&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217707884,
+      "mode": "fail",
+      "key": "1796217706656"
+    },
+    {
+      "at": 1796217710937,
+      "url": "/__audio?mode=fail&n=1796217706656&_=1796217710901&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217710937,
+      "mode": "fail",
+      "key": "1796217706656"
+    },
+    {
+      "at": 1796217711825,
+      "url": "/__audio?mode=fail&n=1796217711818",
+      "delayedMs": 0,
+      "completedAt": 1796217711825,
+      "mode": "fail",
+      "key": "1796217711818"
+    },
+    {
+      "at": 1796217712898,
+      "url": "/__audio?mode=fail&n=1796217711818&_=1796217712887&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217712898,
+      "mode": "fail",
+      "key": "1796217711818"
+    },
+    {
+      "at": 1796217715956,
+      "url": "/__audio?mode=fail&n=1796217711818&_=1796217715917&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217715956,
+      "mode": "fail",
+      "key": "1796217711818"
+    },
+    {
+      "at": 1796217717287,
+      "url": "/__audio?mode=fail&n=1796217717245",
+      "delayedMs": 0,
+      "completedAt": 1796217717287,
+      "mode": "fail",
+      "key": "1796217717245"
+    },
+    {
+      "at": 1796217718484,
+      "url": "/__audio?mode=fail&n=1796217717245&_=1796217718473&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217718484,
+      "mode": "fail",
+      "key": "1796217717245"
+    },
+    {
+      "at": 1796217721537,
+      "url": "/__audio?mode=fail&n=1796217717245&_=1796217721503&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217721537,
+      "mode": "fail",
+      "key": "1796217717245"
+    },
+    {
+      "at": 1796217723171,
+      "url": "/__audio?mode=fail&n=1796217723147",
+      "delayedMs": 0,
+      "completedAt": 1796217723171,
+      "mode": "fail",
+      "key": "1796217723147"
+    },
+    {
+      "at": 1796217724235,
+      "url": "/__audio?mode=fail&n=1796217723147&_=1796217724187&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217724235,
+      "mode": "fail",
+      "key": "1796217723147"
+    },
+    {
+      "at": 1796217728111,
+      "url": "/__audio?mode=fail&n=1796217723147&_=1796217727309&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217728111,
+      "mode": "fail",
+      "key": "1796217723147"
+    },
+    {
+      "at": 1796217729576,
+      "url": "/__audio?mode=fail&n=1796217729555",
+      "delayedMs": 0,
+      "completedAt": 1796217729576,
+      "mode": "fail",
+      "key": "1796217729555"
+    },
+    {
+      "at": 1796217730640,
+      "url": "/__audio?mode=fail&n=1796217729555&_=1796217730597&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217730640,
+      "mode": "fail",
+      "key": "1796217729555"
+    },
+    {
+      "at": 1796217733730,
+      "url": "/__audio?mode=fail&n=1796217729555&_=1796217733688&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217733730,
+      "mode": "fail",
+      "key": "1796217729555"
+    },
+    {
+      "at": 1796217735244,
+      "url": "/__audio?mode=fail&n=1796217735164",
+      "delayedMs": 0,
+      "completedAt": 1796217735254,
+      "mode": "fail",
+      "key": "1796217735164"
+    },
+    {
+      "at": 1796217736443,
+      "url": "/__audio?mode=fail&n=1796217735164&_=1796217736426&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217736443,
+      "mode": "fail",
+      "key": "1796217735164"
+    },
+    {
+      "at": 1796217739488,
+      "url": "/__audio?mode=fail&n=1796217735164&_=1796217739456&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217739489,
+      "mode": "fail",
+      "key": "1796217735164"
+    },
+    {
+      "at": 1796217740986,
+      "url": "/__audio?mode=fail&n=1796217740963",
+      "delayedMs": 0,
+      "completedAt": 1796217740986,
+      "mode": "fail",
+      "key": "1796217740963"
+    },
+    {
+      "at": 1796217742014,
+      "url": "/__audio?mode=fail&n=1796217740963&_=1796217742006&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217742014,
+      "mode": "fail",
+      "key": "1796217740963"
+    },
+    {
+      "at": 1796217745136,
+      "url": "/__audio?mode=fail&n=1796217740963&_=1796217745073&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217745136,
+      "mode": "fail",
+      "key": "1796217740963"
+    },
+    {
+      "at": 1796217747331,
+      "url": "/__audio?mode=fail&n=1796217747313",
+      "delayedMs": 0,
+      "completedAt": 1796217747331,
+      "mode": "fail",
+      "key": "1796217747313"
+    },
+    {
+      "at": 1796217748382,
+      "url": "/__audio?mode=fail&n=1796217747313&_=1796217748348&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217748382,
+      "mode": "fail",
+      "key": "1796217747313"
+    },
+    {
+      "at": 1796217751480,
+      "url": "/__audio?mode=fail&n=1796217747313&_=1796217751446&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217751480,
+      "mode": "fail",
+      "key": "1796217747313"
+    },
+    {
+      "at": 1796217752720,
+      "url": "/__audio?mode=fail&n=1796217752630",
+      "delayedMs": 0,
+      "completedAt": 1796217752720,
+      "mode": "fail",
+      "key": "1796217752630"
+    },
+    {
+      "at": 1796217753766,
+      "url": "/__audio?mode=fail&n=1796217752630&_=1796217753748&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217753766,
+      "mode": "fail",
+      "key": "1796217752630"
+    },
+    {
+      "at": 1796217756806,
+      "url": "/__audio?mode=fail&n=1796217752630&_=1796217756789&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217756806,
+      "mode": "fail",
+      "key": "1796217752630"
+    },
+    {
+      "at": 1796217757938,
+      "url": "/__audio?mode=fail&n=1796217757918",
+      "delayedMs": 0,
+      "completedAt": 1796217757938,
+      "mode": "fail",
+      "key": "1796217757918"
+    },
+    {
+      "at": 1796217759010,
+      "url": "/__audio?mode=fail&n=1796217757918&_=1796217759002&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217759011,
+      "mode": "fail",
+      "key": "1796217757918"
+    },
+    {
+      "at": 1796217762039,
+      "url": "/__audio?mode=fail&n=1796217757918&_=1796217762019&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217762039,
+      "mode": "fail",
+      "key": "1796217757918"
+    },
+    {
+      "at": 1796217763168,
+      "url": "/__audio?mode=fail&n=1796217763161",
+      "delayedMs": 0,
+      "completedAt": 1796217763168,
+      "mode": "fail",
+      "key": "1796217763161"
+    },
+    {
+      "at": 1796217764191,
+      "url": "/__audio?mode=fail&n=1796217763161&_=1796217764182&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217764191,
+      "mode": "fail",
+      "key": "1796217763161"
+    },
+    {
+      "at": 1796217767261,
+      "url": "/__audio?mode=fail&n=1796217763161&_=1796217767250&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217767261,
+      "mode": "fail",
+      "key": "1796217763161"
+    },
+    {
+      "at": 1796217768372,
+      "url": "/__audio?mode=fail&n=1796217768357",
+      "delayedMs": 0,
+      "completedAt": 1796217768372,
+      "mode": "fail",
+      "key": "1796217768357"
+    },
+    {
+      "at": 1796217769414,
+      "url": "/__audio?mode=fail&n=1796217768357&_=1796217769410&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217769414,
+      "mode": "fail",
+      "key": "1796217768357"
+    },
+    {
+      "at": 1796217772432,
+      "url": "/__audio?mode=fail&n=1796217768357&_=1796217772423&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217772432,
+      "mode": "fail",
+      "key": "1796217768357"
+    },
+    {
+      "at": 1796217780459,
+      "url": "/__audio?mode=fail&n=1796217768357&_=1796217780450&timestamp=7.546",
+      "delayedMs": 0,
+      "completedAt": 1796217780459,
+      "mode": "fail",
+      "key": "1796217768357"
+    },
+    {
+      "at": 1796217795514,
+      "url": "/__audio?mode=fail&n=1796217768357&_=1796217795502&timestamp=22.5975",
+      "delayedMs": 0,
+      "completedAt": 1796217795514,
+      "mode": "fail",
+      "key": "1796217768357"
+    },
+    {
+      "at": 1796217795644,
+      "url": "/__audio?mode=fail&n=1796217795637",
+      "delayedMs": 0,
+      "completedAt": 1796217795644,
+      "mode": "fail",
+      "key": "1796217795637"
+    },
+    {
+      "at": 1796217796683,
+      "url": "/__audio?mode=fail&n=1796217795637&_=1796217796678&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217796683,
+      "mode": "fail",
+      "key": "1796217795637"
+    },
+    {
+      "at": 1796217799698,
+      "url": "/__audio?mode=fail&n=1796217795637&_=1796217799695&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217799698,
+      "mode": "fail",
+      "key": "1796217795637"
+    },
+    {
+      "at": 1796217809559,
+      "url": "/__audio?mode=fail&n=1796217795637",
+      "delayedMs": 0,
+      "completedAt": 1796217809559,
+      "mode": "fail",
+      "key": "1796217795637"
+    },
+    {
+      "at": 1796217814728,
+      "url": "/__audio?mode=fail&n=1796217814724",
+      "delayedMs": 0,
+      "completedAt": 1796217814728,
+      "mode": "fail",
+      "key": "1796217814724"
+    },
+    {
+      "at": 1796217815740,
+      "url": "/__audio?mode=fail&n=1796217814724&_=1796217815739&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217815740,
+      "mode": "fail",
+      "key": "1796217814724"
+    },
+    {
+      "at": 1796217818785,
+      "url": "/__audio?mode=fail&n=1796217814724&_=1796217818784&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217818785,
+      "mode": "fail",
+      "key": "1796217814724"
+    },
+    {
+      "at": 1796217826798,
+      "url": "/__audio?mode=fail&n=1796217814724&_=1796217826797&timestamp=7.543",
+      "delayedMs": 0,
+      "completedAt": 1796217826798,
+      "mode": "fail",
+      "key": "1796217814724"
+    },
+    {
+      "at": 1796217841832,
+      "url": "/__audio?mode=fail&n=1796217814724&_=1796217841828&timestamp=22.574200000047686",
+      "delayedMs": 0,
+      "completedAt": 1796217841832,
+      "mode": "fail",
+      "key": "1796217814724"
+    },
+    {
+      "at": 1796217841958,
+      "url": "/__audio?mode=fail&n=1796217841953",
+      "delayedMs": 0,
+      "completedAt": 1796217841958,
+      "mode": "fail",
+      "key": "1796217841953"
+    },
+    {
+      "at": 1796217842981,
+      "url": "/__audio?mode=fail&n=1796217841953&_=1796217842978&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217842981,
+      "mode": "fail",
+      "key": "1796217841953"
+    },
+    {
+      "at": 1796217846026,
+      "url": "/__audio?mode=fail&n=1796217841953&_=1796217846022&timestamp=0",
+      "delayedMs": 0,
+      "completedAt": 1796217846026,
+      "mode": "fail",
+      "key": "1796217841953"
+    },
+    {
+      "at": 1796217855800,
+      "url": "/__audio?mode=fail&n=1796217841953",
+      "delayedMs": 0,
+      "completedAt": 1796217855800,
+      "mode": "fail",
+      "key": "1796217841953"
+    }
+  ],
+  "videoRequests": [
+    {
+      "at": 1796217700632,
+      "url": "/__video?mode=live&n=1796217700610&buffered=1"
+    },
+    {
+      "at": 1796217706687,
+      "url": "/__video?mode=live&n=1796217706656&buffered=1"
+    },
+    {
+      "at": 1796217711823,
+      "url": "/__video?mode=live&n=1796217711818&buffered=1"
+    },
+    {
+      "at": 1796217717262,
+      "url": "/__video?mode=live&n=1796217717245&buffered=1"
+    },
+    {
+      "at": 1796217723161,
+      "url": "/__video?mode=live&n=1796217723147&buffered=1"
+    },
+    {
+      "at": 1796217729570,
+      "url": "/__video?mode=live&n=1796217729556&buffered=1"
+    },
+    {
+      "at": 1796217735173,
+      "url": "/__video?mode=live&n=1796217735164&buffered=1"
+    },
+    {
+      "at": 1796217740978,
+      "url": "/__video?mode=live&n=1796217740963&buffered=1"
+    },
+    {
+      "at": 1796217747325,
+      "url": "/__video?mode=live&n=1796217747313&buffered=1"
+    },
+    {
+      "at": 1796217752671,
+      "url": "/__video?mode=live&n=1796217752630&buffered=1"
+    },
+    {
+      "at": 1796217757930,
+      "url": "/__video?mode=live&n=1796217757918&buffered=1"
+    },
+    {
+      "at": 1796217763166,
+      "url": "/__video?mode=live&n=1796217763161&buffered=1"
+    },
+    {
+      "at": 1796217768369,
+      "url": "/__video?mode=live&n=1796217768357&buffered=1"
+    },
+    {
+      "at": 1796217795642,
+      "url": "/__video?mode=cut&n=1796217795637&buffered=1"
+    },
+    {
+      "at": 1796217809558,
+      "url": "/__video?mode=cut&n=1796217795637&buffered=1"
+    },
+    {
+      "at": 1796217814727,
+      "url": "/__video?mode=live&n=1796217814724&buffered=1"
+    },
+    {
+      "at": 1796217841958,
+      "url": "/__video?mode=cut&n=1796217841953&buffered=1"
+    },
+    {
+      "at": 1796217855797,
+      "url": "/__video?mode=cut&n=1796217841953&buffered=1"
+    }
+  ],
+  "done": true,
+  "sourceSnapshot": {
+    "before": {
+      "webapp/public/app.js": "58d4303ef94f8657b69e8d6a012635bc3aac013360f923ef33ed9fd0109f3361",
+      "webapp/public/buffered-mjpeg.js": "92299fb32c6c69d0cb1637a2fe2cef31000fb64fc32de1c195d15b3354b49c15",
+      "webapp/public/playback-recovery.js": "f116c5004ee7be4c4f2b309df55e6e79ffb91a26e9f5fc9ef0b638c62cdccd90"
+    },
+    "after": {
+      "webapp/public/app.js": "58d4303ef94f8657b69e8d6a012635bc3aac013360f923ef33ed9fd0109f3361",
+      "webapp/public/buffered-mjpeg.js": "92299fb32c6c69d0cb1637a2fe2cef31000fb64fc32de1c195d15b3354b49c15",
+      "webapp/public/playback-recovery.js": "f116c5004ee7be4c4f2b309df55e6e79ffb91a26e9f5fc9ef0b638c62cdccd90"
+    },
+    "stable": true
+  },
+  "result": {
+    "passed": true,
+    "completedAt": "2026-12-02T13:24:20.932Z",
+    "checks": [
+      {
+        "name": "video-survives-audio-offline",
+        "ui": "classic",
+        "width": 320,
+        "height": 844,
+        "frames": 5,
+        "videoVisible": true,
+        "qualityWidth": 97.5625,
+        "qualityHeight": 44
+      },
+      {
+        "name": "video-survives-audio-offline",
+        "ui": "new",
+        "width": 320,
+        "height": 844,
+        "frames": 6,
+        "videoVisible": true,
+        "qualityWidth": 103.671875,
+        "qualityHeight": 44
+      },
+      {
+        "name": "video-survives-audio-offline",
+        "ui": "classic",
+        "width": 375,
+        "height": 844,
+        "frames": 7,
+        "videoVisible": true,
+        "qualityWidth": 97.5625,
+        "qualityHeight": 44
+      },
+      {
+        "name": "video-survives-audio-offline",
+        "ui": "new",
+        "width": 375,
+        "height": 844,
+        "frames": 9,
+        "videoVisible": true,
+        "qualityWidth": 103.671875,
+        "qualityHeight": 44
+      },
+      {
+        "name": "video-survives-audio-offline",
+        "ui": "classic",
+        "width": 390,
+        "height": 844,
+        "frames": 5,
+        "videoVisible": true,
+        "qualityWidth": 97.5625,
+        "qualityHeight": 44
+      },
+      {
+        "name": "video-survives-audio-offline",
+        "ui": "new",
+        "width": 390,
+        "height": 844,
+        "frames": 5,
+        "videoVisible": true,
+        "qualityWidth": 103.671875,
+        "qualityHeight": 44
+      },
+      {
+        "name": "video-survives-audio-offline",
+        "ui": "classic",
+        "width": 430,
+        "height": 844,
+        "frames": 7,
+        "videoVisible": true,
+        "qualityWidth": 97.5625,
+        "qualityHeight": 44
+      },
+      {
+        "name": "video-survives-audio-offline",
+        "ui": "new",
+        "width": 430,
+        "height": 844,
+        "frames": 7,
+        "videoVisible": true,
+        "qualityWidth": 103.671875,
+        "qualityHeight": 44
+      },
+      {
+        "name": "video-survives-audio-offline",
+        "ui": "classic",
+        "width": 768,
+        "height": 1024,
+        "frames": 5,
+        "videoVisible": true,
+        "qualityWidth": 110.03125,
+        "qualityHeight": 44
+      },
+      {
+        "name": "video-survives-audio-offline",
+        "ui": "new",
+        "width": 768,
+        "height": 1024,
+        "frames": 5,
+        "videoVisible": true,
+        "qualityWidth": 115.578125,
+        "qualityHeight": 44
+      },
+      {
+        "name": "video-survives-audio-offline",
+        "ui": "classic",
+        "width": 844,
+        "height": 390,
+        "frames": 6,
+        "videoVisible": true,
+        "qualityWidth": 110.03125,
+        "qualityHeight": 44
+      },
+      {
+        "name": "video-survives-audio-offline",
+        "ui": "new",
+        "width": 844,
+        "height": 390,
+        "frames": 6,
+        "videoVisible": true,
+        "qualityWidth": 115.578125,
+        "qualityHeight": 44
+      },
+      {
+        "name": "audio-retries-preserve-video",
+        "ui": "classic",
+        "attempts": 5,
+        "videoConnections": 1,
+        "renderedFrames": 294,
+        "independentVideoRecovery": false
+      },
+      {
+        "name": "video-reconnect-independent-of-audio",
+        "ui": "classic",
+        "connections": 2,
+        "framesBefore": 5,
+        "framesAfter": 6
+      },
+      {
+        "name": "audio-retries-preserve-video",
+        "ui": "new",
+        "attempts": 5,
+        "videoConnections": 1,
+        "renderedFrames": 277,
+        "independentVideoRecovery": false
+      },
+      {
+        "name": "video-reconnect-independent-of-audio",
+        "ui": "new",
+        "connections": 2,
+        "framesBefore": 5,
+        "framesAfter": 7
+      }
+    ],
+    "complete": true
+  },
+  "completedAt": "2026-12-02T13:24:20.932Z"
+}

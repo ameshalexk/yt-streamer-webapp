@@ -147,6 +147,7 @@ const autoQualityController = window.YtAutoQuality?.AutoQualityController
   : null;
 let audiobookPreviousMode = "watch";
 let audiobookClaimingPlayback = false;
+let mediaSelectionEpoch = 0;
 let streamQualitySelection = null;
 
 const DESKTOP_AUDIO_KEY = "ytStreamerDesktopAudio";
@@ -1448,6 +1449,8 @@ function resetStreamSettings({ persist = true } = {}) {
 
 function beginNewPlaybackQuality() {
   scheduleMobilePlayerReveal();
+  const selection = ++mediaSelectionEpoch;
+  window.YTStreamerAudiobooks?.yieldPlayback();
   cancelAutoQualityTransition();
   awaitingRecoveredFrame = failedRecoveryPosition = null;
   autoQualityController?.resetSession();
@@ -1457,6 +1460,7 @@ function beginNewPlaybackQuality() {
   renderQuickQuality();
   renderSettingOptions();
   updateBwHint();
+  return selection;
 }
 
 function qualityProfilesAvailableForCurrentMode() {
@@ -4273,11 +4277,12 @@ function refreshYoutubeMetadataInBackground(item, trace, { savedItem = false, ac
 }
 
 async function playItem(item) {
-  beginNewPlaybackQuality();
+  const selection = beginNewPlaybackQuality();
   void watchProgress.stop();
   const resumePlan = item.type === "youtube"
     ? await watchResumePlan(item)
     : { position: 0, restartProgress: false };
+  if (selection !== mediaSelectionEpoch) return;
   const startupTrace = beginPlaybackStartupTrace(item.type === "youtube" ? "saved-youtube" : "saved-item", item);
   if (item.type === "youtube") {
     refreshYoutubeMetadataInBackground(item, startupTrace, {
@@ -4325,6 +4330,7 @@ async function playItem(item) {
 }
 
 function stopPlayback() {
+  ++mediaSelectionEpoch;
   cancelAutoQualityTransition();
   awaitingRecoveredFrame = failedRecoveryPosition = null;
   preserveBufferedCanvasUntilFrame = false;
@@ -6087,7 +6093,7 @@ async function prepareLegacyCdn(item) {
 }
 
 async function streamLegacyPlaylistVideo(video, autoplayQueue = null) {
-  beginNewPlaybackQuality();
+  const selection = beginNewPlaybackQuality();
   void watchProgress.stop();
   const url = video.url;
   if (!video.duration) {
@@ -6100,6 +6106,7 @@ async function streamLegacyPlaylistVideo(video, autoplayQueue = null) {
       console.warn("youtube info failed for streamed playlist video:", e.message);
     }
   }
+  if (selection !== mediaSelectionEpoch) return;
   state.playingItemId = null;
   state.legacyPlayingId = null;
   state.recommendedPlayingId = null;
@@ -6576,9 +6583,10 @@ async function performYoutubeSearch() {
 
 async function streamYoutubeSearchResult(item, autoplayQueue = null) {
   if (!item) return;
-  beginNewPlaybackQuality();
+  const selection = beginNewPlaybackQuality();
   void watchProgress.stop();
   const resumePlan = await watchResumePlan(item);
+  if (selection !== mediaSelectionEpoch) return false;
   const startupTrace = beginPlaybackStartupTrace("youtube-search", item);
   refreshYoutubeMetadataInBackground(item, startupTrace, {
     active: () => state.youtubeSearchPlayingId === item.id,
@@ -6975,9 +6983,10 @@ async function disconnectYoutube() {
 
 async function streamRecommendation(item, autoplayQueue = null) {
   if (!item) return;
-  beginNewPlaybackQuality();
+  const selection = beginNewPlaybackQuality();
   void watchProgress.stop();
   const resumePlan = await watchResumePlan(item);
+  if (selection !== mediaSelectionEpoch) return;
   const startupTrace = beginPlaybackStartupTrace("recommendation", item);
   state.playingItemId = null;
   state.legacyPlayingId = null;
@@ -9338,6 +9347,7 @@ window.YTStreamerAudiobookShell = {
     (isMobileMode() ? $("#menuToggle") : $("#audiobooksTab"))?.focus();
   },
   claimPlayback() {
+    ++mediaSelectionEpoch;
     if ($("#stopBtn").disabled && !screenIsPlaying()) return;
     audiobookClaimingPlayback = true;
     try { stopPlayback(); } finally { audiobookClaimingPlayback = false; }
@@ -10704,7 +10714,7 @@ function handleDesktopPanPointerUp(e) {
 $("#quickPlayBtn").onclick = async () => {
   const url = $("#quickUrl").value.trim();
   if (!url) return toast("Paste a URL first", true);
-  beginNewPlaybackQuality();
+  const selection = beginNewPlaybackQuality();
   showAttemptedUrl(url);
 
   // YouTube -> play directly.
@@ -10716,6 +10726,7 @@ $("#quickPlayBtn").onclick = async () => {
       url,
     });
 
+    if (selection !== mediaSelectionEpoch) return;
     if (youtubePlaybackMethod === "webcodecs") {
       state.playingItemId = null;
       state.legacyPlayingId = null;
@@ -10776,6 +10787,7 @@ $("#quickPlayBtn").onclick = async () => {
     } finally {
       ytBtn.disabled = false; ytBtn.textContent = "Go";
     }
+    if (selection !== mediaSelectionEpoch) return;
     void watchProgress.stop();
     state.playingItemId = null;
     state.legacyPlayingId = null;

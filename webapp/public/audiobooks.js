@@ -1,4 +1,6 @@
 import { knownDuration, mergeIntervals, chapterGroups, restoreProgress, chapterRecord, timeSummary, rowProgress } from "./audiobook-progress.js";
+import { SEED_EDITION, createAudiobookVoiceRouter } from "./teslamon-audiobook-command.js?v=4";
+import { readAudiobookRecency, recordAudiobookPlay, observedAudiobookAdvance } from "./audiobook-recency.js";
 const EDITION_URL = "/api/audiobooks/editions/nietzsche-zarathustra";
 const BOOKMARK_KEY = "ytStreamerAudiobookBookmark";
 const PROGRESS_KEY = "ytStreamerAudiobookProgressV2";
@@ -54,6 +56,12 @@ let loadedSection;
 let hasMetadata = false;
 let intent = 0;
 let pendingPlay;
+let blockedTarget;
+let clockBaseline = null;
+let clockConfirmed = false;
+let lastClockAdvance = 0;
+let voiceStartup;
+let voiceRouter;
 let saveTimer;
 let openView = false;
 let lastSaved;
@@ -131,6 +139,8 @@ function renderSummary(current) {
   renderRow(section,current);
 }
 function chooseChapter(item, focus=false) {
+  if (blockedTarget || pendingPlay || voiceStartup) yieldPlayback();
+  voiceRouter?.clearChoice();
   if(item!==section) { intent++; checkpoint(); selectSection(item); saveBookmark(); }
   revealPlayer();
   if(focus) chapter.focus({preventScroll:true});
@@ -225,6 +235,7 @@ function pointerTarget(x) {
 function commitSeek(value) {
   if (!canSeek()) return;
   const target = clampTime(value);
+  blockedTarget = undefined;
   finished = false;
   endedHandled = false;
   position = target;
@@ -244,6 +255,7 @@ function navigate(delta) {
   const target = catalog.sections[catalog.sections.indexOf(section) + delta];
   if (!target) return;
   const playing = wantPlaying;
+  voiceRouter?.clearChoice();
   intent++;
   checkpoint();
   selectSection(target);
@@ -353,7 +365,8 @@ function finishPlay(result) {
   if (!attempt) return;
   pendingPlay = null;
   clearTimeout(attempt.timer);
-  attempt.resolve({ status: result });
+  attempt.signal?.removeEventListener("abort", attempt.abort);
+  attempt.resolve({ status: result, ...attempt.target, ...(result==="playing"?{observedPosition:audio.currentTime}: {}) });
 }
 
 function showPlayAction(text = "Play") {
@@ -366,6 +379,8 @@ function resetSource() {
   stopSaveTimer();
   // Invalidate the old source before load() aborts its pending media events.
   hasMetadata = false;
+  clockBaseline = null;
+  clockConfirmed = false;
   loadedSection = undefined;
   audio.pause();
   audio.removeAttribute("src");
@@ -376,6 +391,9 @@ function selectSection(next, offset = chapterRecord(bookProgress,next.id).positi
   const old=section;
   cancelGesture();
   wantPlaying = false;
+  blockedTarget = undefined;
+  clockBaseline = null;
+  clockConfirmed = false;
   finished = false;
   endedHandled = false;
   finishPlay("cancelled");
@@ -448,6 +466,7 @@ function open() {
 
 function failPlayback() {
   wantPlaying = false;
+  blockedTarget = undefined;
   cancelGesture();
   checkpoint();
   finishPlay("error");
@@ -458,14 +477,30 @@ function failPlayback() {
   renderTime();
 }
 
-function startPlayback() {
+function selectedTarget() {
+  return { mediaId: "audiobook:"+catalog.edition.id+":"+section.id,
+    editionId: catalog.edition.id, title: catalog.edition.title,
+    sectionId: section.id, chapter: section.number+" · "+section.title, position, rate };
+}
+function validVoice(context) {
+  return !document.hidden && !context?.signal?.aborted && context?.isCurrent?.() !== false;
+}
+function startPlayback(context) {
+  if (context && !validVoice(context)) return Promise.resolve({status:"cancelled"});
   if (pendingPlay) return pendingPlay.result;
+  if (context && blockedTarget?.sectionId === section.id)
+    return Promise.resolve({status:"blocked", ...blockedTarget});
+  if (clockConfirmed && Date.now()-lastClockAdvance<2500 && isActiveSource() && !audio.paused && !audio.seeking && wantPlaying)
+    return Promise.resolve({status:"already-playing", ...selectedTarget()});
   shell.claimPlayback();
+  blockedTarget = undefined;
   if (finished) {
     selectSection(catalog.sections[0],0);
     saveBookmark();
   }
   wantPlaying = true;
+  clockConfirmed = false;
+  clockBaseline = null;
   endedHandled = false;
   showPlayAction("Pause");
   if (audio.ended || (duration > 0 && position >= duration)) {
@@ -474,10 +509,13 @@ function startPlayback() {
     renderTime();
     saveBookmark();
   }
-  const attempt = { baseline: isActiveSource() && !audio.paused && !audio.seeking ? audio.currentTime : null };
+  const alreadyStarted = isActiveSource() && !audio.paused;
+  const attempt = { target: selectedTarget(), context, signal: context?.signal };
   attempt.result = new Promise((resolve) => { attempt.resolve = resolve; });
   pendingPlay = attempt;
-  attempt.timer = setTimeout(failPlayback, START_TIMEOUT_MS);
+  attempt.abort = () => { if (pendingPlay === attempt) yieldPlayback(); };
+  attempt.signal?.addEventListener("abort",attempt.abort,{once:true});
+  attempt.timer = setTimeout(() => { if (pendingPlay === attempt) failPlayback(); }, START_TIMEOUT_MS);
   if (loadedSection !== section) {
     loadedSection = section;
     audio.src = section.enclosureUrl;
@@ -485,10 +523,14 @@ function startPlayback() {
   }
   applyRate();
   if (audio.paused) status.textContent = "Loading chapter…";
+  if (alreadyStarted) { clockBaseline = audio.seeking ? null : audio.currentTime; return attempt.result; }
   audio.play().catch((error) => {
     if (pendingPlay !== attempt) return;
+    if (context && !validVoice(context)) { yieldPlayback(); return; }
     if (error.name === "NotAllowedError") {
       wantPlaying = false;
+      blockedTarget = attempt.target;
+      // The existing title, chapter and elapsed display identify this target.
       status.textContent = "Tap Play to start listening.";
       showPlayAction();
       finishPlay("blocked");
@@ -514,15 +556,65 @@ function resume() {
   });
 }
 
-function yieldPlayback() {
+function voiceProgress(id) {
+  const recent = readAudiobookRecency(localStorage)[id];
+  const modern = bookProgress?.editionId === id ? bookProgress : readLocal(PROGRESS_KEY);
+  const legacy = readLocal(BOOKMARK_KEY);
+  return {...recent, bookFinished: modern?.editionId === id && modern?.version === 2 ?
+    !!modern.bookFinished : legacy?.editionId === id && legacy.finished && legacy.sectionId === id+"-80"};
+}
+async function resumeVoiceEdition(id,context) {
+  if (id !== SEED_EDITION.id || !validVoice(context)) return {status:"cancelled"};
+  if (voiceStartup) return voiceStartup.result;
+  if (!context.replay && blockedTarget) return {status:"blocked",...blockedTarget};
+  if (!context.replay && clockConfirmed && Date.now()-lastClockAdvance<2500 && isActiveSource() && !audio.paused && !audio.seeking && wantPlaying)
+    return {status:"already-playing",...selectedTarget()};
+  const expected = intent;
+  shell.claimPlayback();
+  const request = {result:null};
+  voiceStartup = request;
+  request.result = (async () => {
+    const ready = open();
+    if (!await ready) return {status:"error"};
+    if (!openView || intent !== expected || !validVoice(context)) return {status:"cancelled"};
+    if (catalog.edition.id !== id) return {status:"error"};
+    if (context.replay) {
+      checkpoint();
+      selectSection(catalog.sections[0],0);
+      saveBookmark();
+    }
+    revealPlayer();
+    return startPlayback(context);
+  })();
+  try { return await request.result; }
+  finally { if (voiceStartup === request) voiceStartup = undefined; }
+}
+voiceRouter = createAudiobookVoiceRouter({
+  editions:()=>[SEED_EDITION], progress:voiceProgress, resume:resumeVoiceEdition
+});
+
+function yieldPlayback({capture=false}={}) {
+  // A blocked gesture remains pending across another voice capture. New
+  // selections, explicit pause and navigation invalidate it instead.
+  if (capture && blockedTarget && !pendingPlay) return;
   intent++;
+  voiceStartup = undefined;
+  if (!capture) voiceRouter?.clearChoice();
+  blockedTarget = undefined;
   wantPlaying = false;
+  clockBaseline = null;
+  clockConfirmed = false;
   cancelGesture();
   if (!loadedSection) return;
   checkpoint();
+  const wasPending = !!pendingPlay;
   finishPlay("cancelled");
   stopSaveTimer();
   audio.pause();
+  if (wasPending) {
+    resetSource();
+    audio.currentTime = position;
+  }
   showPlayAction(finished ? "Replay book" : "Play");
   if(!finished) status.textContent="Paused";
 }
@@ -544,15 +636,17 @@ audio.addEventListener("loadedmetadata", () => {
 
 audio.addEventListener("play", () => {
   // Native controls can also start playback after a pause.
-  if (loadedSection && !audio.paused) shell.claimPlayback();
+  if (!wantPlaying || loadedSection !== section) { audio.pause(); return; }
+  if (pendingPlay?.context && !validVoice(pendingPlay.context)) { yieldPlayback(); return; }
+  shell.claimPlayback();
 });
 
 audio.addEventListener("playing", () => {
   if (!isActiveSource() || audio.paused) return;
-  wantPlaying = true;
+  if (!wantPlaying || (pendingPlay?.context && !validVoice(pendingPlay.context))) { yieldPlayback(); return; }
   showPlayAction("Pause");
-  if (pendingPlay) pendingPlay.baseline = audio.currentTime;
-  else status.textContent = "Playing";
+  clockBaseline = audio.seeking ? null : audio.currentTime;
+  if (clockConfirmed && !pendingPlay) status.textContent = "Playing";
   if (!saveTimer) saveTimer = setInterval(checkpoint, SAVE_INTERVAL_MS);
 });
 
@@ -568,27 +662,38 @@ audio.addEventListener("timeupdate", () => {
     recordCurrent(current);
     renderTime(current);
   }
-  if (!pendingPlay || audio.paused || audio.seeking) return;
-  if (pendingPlay.baseline === null) return;
-  if (audio.currentTime > pendingPlay.baseline) {
+  if (!wantPlaying || audio.paused || audio.seeking) return;
+  if (pendingPlay?.context && !validVoice(pendingPlay.context)) { yieldPlayback(); return; }
+  if (observedAudiobookAdvance({baseline:clockBaseline,current:audio.currentTime,
+    paused:audio.paused,seeking:audio.seeking,played:audio.played})) {
+    lastClockAdvance = Date.now();
+    if (!clockConfirmed) {
+      clockConfirmed = true;
+      recordAudiobookPlay(localStorage,catalog.edition.id,section.id,rate);
+      position = audio.currentTime;
+      saveBookmark();
+    }
     status.textContent = "Playing";
     finishPlay("playing");
   }
+  clockBaseline = audio.currentTime;
 });
 
 audio.addEventListener("seeking", () => {
-  if (pendingPlay && isActiveSource() && audio.seeking) pendingPlay.baseline = null;
+  if (isActiveSource() && audio.seeking) { clockBaseline = null; lastClockAdvance = 0; }
 });
 
 audio.addEventListener("seeked", () => {
   if (!isActiveSource() || audio.seeking) return;
   checkpoint();
-  if (pendingPlay && !audio.paused) pendingPlay.baseline = audio.currentTime;
+  if (!audio.paused) clockBaseline = audio.currentTime;
 });
 
 audio.addEventListener("pause", () => {
   if (!isActiveSource() || !audio.paused || audio.ended) return;
   wantPlaying = false;
+  clockBaseline = null;
+  clockConfirmed = false;
   stopSaveTimer();
   checkpoint();
   finishPlay("cancelled");
@@ -652,9 +757,23 @@ playAction.addEventListener("click", () => {
     status.textContent = "Paused";
   } else void resume();
 });
-window.addEventListener("pagehide", checkpoint);
+window.addEventListener("pagehide", () => {
+  checkpoint();
+  if (voiceStartup || pendingPlay?.context || blockedTarget) yieldPlayback();
+});
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) checkpoint();
+  if (document.hidden) {
+    checkpoint();
+    if (voiceStartup || pendingPlay?.context) yieldPlayback();
+    voiceRouter.clearChoice();
+  }
 });
 
-window.YTStreamerAudiobooks = { open, resume, close, yieldPlayback };
+window.YTStreamerAudiobooks = {
+  open, resume, close, yieldPlayback,
+  pauseForVoice:()=>yieldPlayback({capture:true}),
+  matchesVoice:text=>voiceRouter.matches(text),
+  clearVoiceChoice:()=>voiceRouter.clearChoice(),
+  voice:(text,context)=>voiceRouter.run(text,context),
+  active:()=>openView && !!section,
+};

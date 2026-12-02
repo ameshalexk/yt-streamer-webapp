@@ -1,0 +1,8 @@
+# Sprint 4 local acceptance
+
+- Base: Sprint 3 merge 82fbd44bbb74fc66da8d54e89b1e9e871dbf8e05.
+- Synthetic transcript tests (no live microphone): normalized generic, title and author requests, explicit video/music exclusions, ambiguity choice and unknown book. Multi-edition matching uses synthetic fixtures, not a public catalog.
+- Chrome controlled transcript: “Go ahead and resume playing the audiobook by Nietzsche.” selected librivox-509, section 01 at 50 seconds. Injected NotAllowedError; repeated “Continue my audiobook” made zero additional play calls. Trusted Play advanced to 50.273 seconds and recorded recency. “Continue Thus Spoke Zarathustra” returned already-playing without another play call. Zero search_media/play_media calls. Screenshots: s4-blocked.png and s4-playing.png.
+- Separate disposable Chrome profiles: prologue at 70 seconds / 1.5x advanced to 70.279906; chapter 01 at 130 seconds / 2x advanced to 130.543802. Pausing the first profile left the second playing. Hidden and stale calls rejected. Delayed rejected play promise after manual chapter selection did not change selection, start audio or record recency.
+- 892/892 Node tests passed in local run before the final rapid-Next correction; 30 focused prior regression tests passed. Final rerun and shared CI are separate gates. Local mobile player 12/12, required-style MJPEG CI transport, controlled Whisper/Moonshine and handsfree tests passed. HA packaging 7/7 and release/extractor 7/7 passed. No Pi access or deployment.
+- These are local browser fixtures, not authenticated production, iPhone, parked Tesla or physical microphone acceptance. No production release/deployment claim is made by this evidence.

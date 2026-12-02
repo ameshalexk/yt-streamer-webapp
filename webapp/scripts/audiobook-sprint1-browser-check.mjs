@@ -72,7 +72,8 @@ const server=http.createServer(async(req,res)=>{
 const chromePath=process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const runRealSource=process.argv.includes('--real-source')||process.argv.includes('--live-only');
 const liveOnly=process.argv.includes('--live-only');
-const transportOnly=liveOnly||process.argv.includes('--transport-only');
+const s4Only=process.argv.includes('--s4-only');
+const transportOnly=liveOnly||s4Only||process.argv.includes('--transport-only');
 const runResponsive=!transportOnly&&!process.argv.includes('--core-only');
 const browser=await chromium.launch({executablePath:chromePath,headless:true,args:['--no-first-run','--no-default-browser-check','--autoplay-policy=no-user-gesture-required']});
 
@@ -124,8 +125,8 @@ async function makeContext({viewport,ui='classic',persistentDir,failCatalog=fals
     // The override lasts until this session's browser context closes.
   }
   if(voice)await page.addInitScript(()=>{
-    window.__fixturePhrase='';
-    window.YTStreamerMediaAgent={get_player_state:()=>({playback_phase:'idle',media_id:'',mode:'native_video',fullscreen_kind:'none'}),async execute(action){return action==='pause_for_voice'?{status:'completed'}:{status:'completed'};}};
+    window.__fixturePhrase='';window.__fixtureActions=[];
+    window.YTStreamerMediaAgent={get_player_state:()=>({playback_phase:'idle',media_id:'',mode:'native_video',fullscreen_kind:'none'}),async execute(action){window.__fixtureActions.push(action);return action==='pause_for_voice'?{status:'completed'}:{status:'completed'};}};
     const track=()=>({readyState:'live',stop(){this.readyState='ended';},addEventListener(){},removeEventListener(){}});
     const stream=()=>({tracks:[track()],getAudioTracks(){return this.tracks;},getTracks(){return this.tracks;},clone(){return stream();}});
     Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia:async()=>stream()}});
@@ -220,7 +221,7 @@ try{
   const viewports=[
     ['320x568',{width:320,height:568}],['375x812',{width:375,height:812}],
     ['390x844',{width:390,height:844}],['430x932',{width:430,height:932}],
-    ['iPad 1024x1366',{width:1024,height:1366}],['mobile landscape 844x390',{width:844,height:390}],
+    ['iPad 1024x1366',{width:1024,height:1366}],['iPad landscape 1366x1024',{width:1366,height:1024}],['mobile landscape 844x390',{width:844,height:390}],
     ['desktop 1440x900',{width:1440,height:900}],
   ];
   for(const [label,viewport] of viewports)for(const ui of ['classic','new']){
@@ -509,7 +510,106 @@ try{
 
   }
 
-  if(!liveOnly){
+  if(!liveOnly&&(!transportOnly||s4Only)){
+    // Real production transcript path, with controlled capture/STT. Block once,
+    // repeat through the same tab API, then use the one trusted Play gesture.
+    const blocked=await makeContext({viewport:{width:390,height:844},ui:'new',voice:true,blockFirstPlay:true});
+    try{
+      const page=blocked.page;
+      await page.evaluate(({id,editionId})=>{
+        localStorage.setItem('ytStreamerAudiobookBookmark',JSON.stringify({version:1,editionId,sectionId:id,position:50}));
+        window.__s4PlayCalls=0;
+        const original=HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play=function(...args){if(this.id==='audiobookAudio')window.__s4PlayCalls++;return original.apply(this,args);};
+      },{id:sections[1].id,editionId:edition.id});
+      await triggerTeslaMonPhrase(page,'Go ahead and resume playing the audiobook by Nietzsche.');
+      await page.waitForFunction(()=>document.querySelector('#audiobookStatus').textContent.includes('Tap Play'));
+      await page.waitForFunction(()=>document.querySelector('#tmState').textContent.includes('Tap Play'));
+      assert.equal(await page.evaluate(()=>localStorage.getItem('ytStreamerAudiobookRecencyV1')),null);
+      assert.equal(await page.locator('.audiobook-row[aria-current=true]').getAttribute('data-section-id'),sections[1].id);
+      assert.equal(await page.locator('#audiobookElapsed').textContent(),'0:50');
+      const blockedResult=await page.evaluate(()=>window.YTStreamerAudiobooks.voice('Continue my audiobook'));
+      assert.equal(blockedResult.status,'blocked');assert.equal(blockedResult.position,50);
+      assert.equal(await page.evaluate(()=>window.__s4PlayCalls),1);
+      assert.equal(await page.evaluate(()=>window.__fixtureActions.filter(a=>a==='search_media'||a==='play_media').length),0);
+      if(process.env.AUDIOBOOK_SCREENSHOTS)await page.screenshot({path:process.env.AUDIOBOOK_SCREENSHOTS+'/s4-blocked.png'});
+      await page.locator('#audiobookPlay').click();
+      await waitAudiobookAdvancing(page,50);
+      const repeated=await page.evaluate(()=>window.YTStreamerAudiobooks.voice('Continue Thus Spoke Zarathustra'));
+      assert.equal(repeated.status,'already-playing');
+      assert.equal(repeated.mediaId,'audiobook:'+edition.id+':'+sections[1].id);
+      assert.equal(await page.evaluate(()=>window.__s4PlayCalls),2);
+      const state=await page.evaluate(()=>({current:document.querySelector('#audiobookAudio').currentTime,recency:JSON.parse(localStorage.getItem('ytStreamerAudiobookRecencyV1'))}));
+      assert.equal(state.recency.editions[edition.id].sectionId,sections[1].id);
+      if(process.env.AUDIOBOOK_SCREENSHOTS)await page.screenshot({path:process.env.AUDIOBOOK_SCREENSHOTS+'/s4-playing.png'});
+      await page.evaluate(()=>window.YTStreamerAudiobooks.pauseForVoice());
+      assert.equal(await page.locator('#audiobookAudio').evaluate(a=>a.paused),true);
+      await page.waitForTimeout(400);
+      assert.equal(await page.locator('#audiobookAudio').evaluate(a=>a.paused),true);
+      console.log('PASS AB-20/22/24/25: controlled named transcript, no video calls, one blocked tap, repeat idempotence, capture pause, '+JSON.stringify(state));passed++;
+    }finally{await blocked.context.close();contexts.delete(blocked.context);}
+
+    // Two independent browser profiles, both with real media clocks.
+    const a=await makeContext({viewport:{width:375,height:812}});
+    const b=await makeContext({viewport:{width:430,height:932},ui:'new'});
+    try{
+      for(const [ctx,section,offset] of [[a,sections[0],70],[b,sections[1],130]]){
+        await ctx.page.evaluate(({editionId,id,offset})=>localStorage.setItem('ytStreamerAudiobookBookmark',JSON.stringify({version:1,editionId,sectionId:id,position:offset})),{editionId:edition.id,id:section.id,offset});
+        await openAudiobooks(ctx.page);
+        await ctx.page.locator('#audiobookRate').selectOption(ctx===a?'1.5':'2');
+      }
+      const resultA=await a.page.evaluate(()=>window.YTStreamerAudiobooks.voice('Continue Thus Spake Zarathustra.'));
+      assert.equal(resultA.status,'playing');assert.equal(resultA.sectionId,sections[0].id);
+      assert.equal(resultA.rate,1.5);assert.ok(resultA.observedPosition>70);
+      assert.equal(await b.page.locator('#audiobookAudio').evaluate(a=>a.paused),true);
+      const resultB=await b.page.evaluate(()=>window.YTStreamerAudiobooks.voice('Continue my audiobook'));
+      assert.equal(resultB.status,'playing');assert.equal(resultB.sectionId,sections[1].id);
+      assert.equal(resultB.rate,2);assert.ok(resultB.observedPosition>130);
+      await a.page.evaluate(()=>window.YTStreamerAudiobooks.pauseForVoice());
+      assert.equal(await a.page.locator('#audiobookAudio').evaluate(a=>a.paused),true);
+      assert.equal(await b.page.locator('#audiobookAudio').evaluate(a=>a.paused),false);
+      const stale=await a.page.evaluate(()=>window.YTStreamerAudiobooks.voice('Continue my audiobook',{isCurrent:()=>false}));
+      assert.equal(stale.status,'cancelled');
+      await a.page.evaluate(()=>Object.defineProperty(document,'hidden',{configurable:true,value:true}));
+      assert.equal((await a.page.evaluate(()=>window.YTStreamerAudiobooks.voice('Continue my audiobook'))).status,'cancelled');
+      await a.page.evaluate(()=>delete document.hidden);
+      assert.equal(await a.page.locator('#audiobookAudio').count(),1);
+      assert.equal(await b.page.locator('#audiobookAudio').count(),1);
+      console.log('PASS AB-23: independent profiles, exact chapters/speed, no stealing, hidden/stale rejected '+JSON.stringify([resultA,resultB]));passed++;
+    }finally{for(const c of [a,b]){await c.context.close();contexts.delete(c.context);}}
+
+    // Old startup promises cannot alter the manual choice or record recency.
+    const race=await makeContext({viewport:{width:320,height:720}});
+    try{
+      const page=race.page;await openAudiobooks(page);
+      await page.evaluate(()=>{
+        window.__s4PlayCalls=0;
+        const native=HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play=function(...args){
+          if(this.id==='audiobookAudio'&&++window.__s4PlayCalls===1)return new Promise((_,reject)=>{window.__rejectOldPlay=reject;});
+          return native.apply(this,args);
+        };
+        window.__oldVoice=window.YTStreamerAudiobooks.voice('Continue my audiobook');
+      });
+      await page.waitForFunction(()=>typeof window.__rejectOldPlay==='function');
+      await page.locator('.audiobook-row').nth(1).click();
+      assert.equal((await page.evaluate(()=>window.__oldVoice)).status,'cancelled');
+      await page.evaluate(()=>window.__rejectOldPlay(new DOMException('Blocked','NotAllowedError')));
+      await page.waitForTimeout(250);
+      assert.equal(await page.locator('.audiobook-row[aria-current=true]').getAttribute('data-section-id'),sections[1].id);
+      assert.equal(await page.locator('#audiobookAudio').evaluate(a=>a.paused),true);
+      assert.equal(await page.evaluate(()=>localStorage.getItem('ytStreamerAudiobookRecencyV1')),null);
+      assert.equal(await page.locator('#audiobookStatus').textContent(),'Paused');
+      await page.locator('#audiobookPlay').click();await waitAudiobookAdvancing(page);
+      const before=await page.evaluate(()=>localStorage.getItem('ytStreamerAudiobookRecencyV1'));
+      await page.locator('#audiobookPlay').click();
+      await page.locator('.audiobook-row').nth(2).click();
+      assert.equal(await page.evaluate(()=>localStorage.getItem('ytStreamerAudiobookRecencyV1')),before);
+      console.log('PASS AB-22/24/25: late blocked promise cancelled, manual chapter/pause preserved, browsing excluded from recency');passed++;
+    }finally{await race.context.close();contexts.delete(race.context);}
+  }
+
+  if(!liveOnly&&!s4Only){
   // Sprint 2: use real media elements and direct HTTP range fixtures. The
   // 35:29 and 5:20 fixtures match the catalog to make target geometry exact.
   const transport=await makeContext({viewport:{width:320,height:720}});
