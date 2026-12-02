@@ -99,10 +99,10 @@ jobs:
       - name: iPhone player responsive browser regression
         run: MOBILE_TEST_CHROME="$CHROME_PATH" node scripts/mobile-player-browser-check.mjs
         working-directory: webapp
-      - name: Audiobook menu, bookmarks and TeslaMon browser fixtures
+      - name: Audiobook menu, bookmarks, transport and TeslaMon browser fixtures
         run: node scripts/audiobook-sprint1-browser-check.mjs
         working-directory: webapp
-        timeout-minutes: 4
+        timeout-minutes: 7
       - name: Tesla Remote Play source and responsive player fixtures
         run: |
           python3 test/chiaki-ng-package-check.py
