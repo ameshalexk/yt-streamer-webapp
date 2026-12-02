@@ -26,7 +26,7 @@
   <link rel="stylesheet" href="/ui-switch.css?v=20261008-v3" />
   <script src="/ui-switch.js?v=20261008-v3"></script>
   <link rel="stylesheet" href="/mobile-player-fixes.css?v=20261104-player-idle1" />
-  <link rel="stylesheet" href="/audiobooks.css?v=1" />
+  <link rel="stylesheet" href="/audiobooks.css?v=2" />
   <style>
     .experimental-menu-link { display:flex; align-items:center; min-height:40px; padding:0 18px; border-radius:9px; color:var(--muted); text-decoration:none; font-size:15px; font-weight:800; white-space:nowrap; }
     .experimental-menu-link:hover, .experimental-menu-link:focus-visible { background:var(--panel-2); color:var(--text); }
@@ -864,13 +864,37 @@
           <select id="audiobookSections"></select>
           <section id="audiobookPlayer" aria-labelledby="audiobookChapter">
             <h2 id="audiobookChapter"></h2>
-            <progress id="audiobookProgress" aria-label="Chapter progress" value="0" max="1"></progress>
+            <div id="audiobookSeek" role="slider" tabindex="0" aria-label="Chapter position" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="0 minutes 0 seconds" aria-disabled="true">
+              <div class="audiobook-seek-track">
+                <progress id="audiobookProgress" aria-hidden="true" value="0" max="1"></progress>
+                <span id="audiobookThumb" aria-hidden="true"></span>
+              </div>
+              <output id="audiobookPreview" hidden></output>
+            </div>
             <div class="audiobook-times">
               <span id="audiobookElapsed" aria-label="Elapsed time">0:00</span>
               <span id="audiobookDuration" aria-label="Chapter duration">0:00</span>
             </div>
-            <button class="btn" id="audiobookPlay" type="button">Play</button>
-            <audio id="audiobookAudio" aria-label="Audiobook playback" controls preload="none" hidden></audio>
+            <div class="audiobook-fine">
+              <button class="btn" id="audiobookFineBack" type="button" aria-label="Back one second" disabled>−1 s</button>
+              <button class="btn" id="audiobookFineForward" type="button" aria-label="Forward one second" disabled>+1 s</button>
+            </div>
+            <div class="audiobook-transport">
+              <button class="btn" id="audiobookSkipBack" type="button" aria-label="Back 15 seconds" disabled>−15 s</button>
+              <button class="btn" id="audiobookPlay" type="button">Play</button>
+              <button class="btn" id="audiobookSkipForward" type="button" aria-label="Forward 30 seconds" disabled>+30 s</button>
+            </div>
+            <div class="audiobook-neighbors">
+              <button class="btn" id="audiobookPrevious" type="button" disabled>Previous</button>
+              <button class="btn" id="audiobookNext" type="button" disabled>Next</button>
+            </div>
+            <label class="audiobook-rate" for="audiobookRate">Speed
+              <select id="audiobookRate">
+                <option value="0.75">0.75×</option><option value="1">1×</option>
+                <option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+              </select>
+            </label>
+            <audio id="audiobookAudio" aria-label="Audiobook playback" preload="none" hidden></audio>
             <p class="audiobook-quality">Quality · Source MP3 (fixed by publisher)</p>
           </section>
         </div>
@@ -901,7 +925,7 @@
   <script src="/playback-diagnostics.js?v=20261105-fast-quality-v3"></script>
   <script src="/tesla-remote-play-nav.js?v=20261119-1"></script>
   <script src="/app.js?v=20261201-audiobooks"></script>
-  <script type="module" src="/audiobooks.js?v=1"></script>
+  <script type="module" src="/audiobooks.js?v=2"></script>
   <script src="/modern-ui.js?v=20261008-v3"></script>
   <script src="/vlc-cast.js?v=20261011-issue35"></script>
   <script src="/ai-media-agent-adapter.js?v=20261028-aura-reliable1"></script>

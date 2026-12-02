@@ -70,12 +70,13 @@ const server=http.createServer(async(req,res)=>{
 });
 const chromePath=process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const runRealSource=process.argv.includes('--real-source');
-const runResponsive=!process.argv.includes('--core-only');
+const transportOnly=process.argv.includes('--transport-only');
+const runResponsive=!transportOnly&&!process.argv.includes('--core-only');
 const browser=await chromium.launch({executablePath:chromePath,headless:true,args:['--no-first-run','--no-default-browser-check','--autoplay-policy=no-user-gesture-required']});
 
 // Five minute 8 kHz PCM WAV: sufficiently long for the 03:17 bookmark walk.
-const wav=(()=>{
-  const sampleRate=8000,duration=330,samples=sampleRate*duration;
+const makeWav=(duration)=>{
+  const sampleRate=8000,samples=sampleRate*duration;
   const out=Buffer.alloc(44+samples*2);
   out.write('RIFF',0);out.writeUInt32LE(out.length-8,4);out.write('WAVE',8);
   out.write('fmt ',12);out.writeUInt32LE(16,16);out.writeUInt16LE(1,20);out.writeUInt16LE(1,22);
@@ -83,8 +84,13 @@ const wav=(()=>{
   out.write('data',36);out.writeUInt32LE(samples*2,40);
   for(let i=0;i<samples;i++)out.writeInt16LE(Math.round(Math.sin(i*2*Math.PI*440/sampleRate)*1800),44+i*2);
   return out;
-})();
+};
+const wavs=new Map();
 const mediaServer=http.createServer((req,res)=>{
+  const item=sections.find(s=>req.url==='/fake/'+s.id+'.wav');
+  const length=item===sections[0]?2129:item===sections[1]?320:330;
+  if(!wavs.has(length))wavs.set(length,makeWav(length));
+  const wav=wavs.get(length);
   const range=req.headers.range||'';
   mediaRequests.push({url:req.url,method:req.method,range});
   if(req.method==='HEAD'){res.writeHead(200,{'content-type':'audio/wav','content-length':String(wav.length),'accept-ranges':'bytes'});return res.end();}
@@ -163,6 +169,13 @@ async function makeContext({viewport,ui='classic',persistentDir,failCatalog=fals
   return {context,page};
 }
 async function openAudiobooks(page,{waitForCatalog=true}={}){
+  // TeslaMon's normal startup overlay can reappear after a page reload.
+  const aura=page.locator('#tmAura');
+  if(await aura.count() || await page.locator('#teslamonPet').count()){
+    if(await aura.isVisible()){await aura.press('Escape');await aura.waitFor({state:'hidden'});}
+  }else{
+    try{await aura.waitFor({state:'visible',timeout:2000});await aura.press('Escape');await aura.waitFor({state:'hidden'});}catch{}
+  }
   if(await page.locator('#menuToggle').isVisible()){
     await page.locator('#menuToggle').click();
     await page.locator('#modeTabs').waitFor({state:'visible'});
@@ -188,7 +201,7 @@ async function waitAudiobookAdvancing(page,afterSeconds=0){
 }
 async function measure(page){return page.evaluate(()=>{
   const rect=el=>{const r=el.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,left:r.left,right:r.right,top:r.top,bottom:r.bottom};};
-  const ids=['#audiobookBack','#audiobookSections','#audiobookPlay'];
+  const ids=['#audiobookBack','#audiobookSections','#audiobookPlay','#audiobookSeek','#audiobookFineBack','#audiobookFineForward','#audiobookSkipBack','#audiobookSkipForward','#audiobookPrevious','#audiobookNext','#audiobookRate'];
   const style=getComputedStyle(document.querySelector('#audiobooksView'));
   return {viewport:{width:innerWidth,height:innerHeight},documentWidth:document.documentElement.scrollWidth,
     bodyWidth:document.body.scrollWidth,view:rect(document.querySelector('#audiobooksView')),
@@ -228,6 +241,7 @@ try{
   }
   }
 
+  if(!transportOnly){
   // Retry must recover after a catalog failure without a reload.
   const retryCtx=await makeContext({viewport:{width:390,height:844},failCatalog:true});
   try{
@@ -365,23 +379,231 @@ try{
     console.log('PASS TeslaMon voice matrix: both exact phrases work from fresh and saved profiles; blocked starts complete by Play');passed++;
   }finally{await voice.context.close();contexts.delete(voice.context);}
 
+  }
+
+  // Sprint 2: use real media elements and direct HTTP range fixtures. The
+  // 35:29 and 5:20 fixtures match the catalog to make target geometry exact.
+  const transport=await makeContext({viewport:{width:320,height:720}});
+  const tp=transport.page;
+  const click=id=>tp.locator('#audiobook'+id).click();
+  const seekBar=tp.locator('#audiobookSeek');
+  const position=()=>tp.locator('#audiobookAudio').evaluate(a=>a.currentTime);
+  const pause=async()=>{
+    await click('Play');
+    await tp.waitForFunction(()=>document.querySelector('#audiobookAudio').paused);
+  };
+  const ready=()=>tp.waitForFunction(()=>document.querySelector('#audiobookSeek').getAttribute('aria-disabled')==='false',null,{timeout:15000});
+  const at=async (expected)=>tp.waitForFunction(t=>{const a=document.querySelector('#audiobookAudio');return !a.seeking&&Math.abs(a.currentTime-t)<=1;},expected,{timeout:8000});
+  const selected=()=>tp.locator('#audiobookSections').inputValue();
+  const stored=()=>tp.evaluate(()=>JSON.parse(localStorage.getItem('ytStreamerAudiobookBookmark')));
+  try{
+    await openAudiobooks(tp);
+    assert.equal(await seekBar.getAttribute('aria-disabled'),'true');
+    assert.equal(await tp.locator('#audiobookPrevious').isDisabled(),true);
+    assert.match(await tp.locator('#audiobookNext').textContent(),/Three Metamorphoses/);
+    await click('Play');await ready();await waitAudiobookAdvancing(tp);await pause();
+    await seekBar.focus();
+    await seekBar.press('Home');await at(0);
+    const track=tp.locator('.audiobook-seek-track');
+    await track.scrollIntoViewIfNeeded();
+    let r=await track.boundingBox();
+    const y=r.y+r.height/2;
+    const x=r.x+r.width*(1060/2129);
+    // Count actual commits and persisted bookmark writes in the paused state.
+    await tp.evaluate(()=>{
+      window.__seekWrites=0;window.__bookmarkWrites=0;
+      const descriptor=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'currentTime');
+      Object.defineProperty(HTMLMediaElement.prototype,'currentTime',{...descriptor,set(v){if(this.id==='audiobookAudio')window.__seekWrites++;return descriptor.set.call(this,v);}});
+      const set=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(k,v){if(k==='ytStreamerAudiobookBookmark')window.__bookmarkWrites++;return set.call(this,k,v);};
+    });
+    await tp.mouse.move(x,y);
+    assert.equal(await tp.locator('#audiobookPreview').textContent(),'17:40');
+    await tp.mouse.down();
+    await tp.mouse.move(x+1,y);
+    await tp.mouse.move(x,y);
+    assert.equal(await tp.evaluate(()=>window.__seekWrites),0);
+    assert.equal(await tp.evaluate(()=>window.__bookmarkWrites),0);
+    await tp.mouse.up();await at(1060);
+    assert.equal(await tp.evaluate(()=>window.__seekWrites),1);
+    assert.equal(await tp.evaluate(()=>window.__bookmarkWrites),1);
+    // Exact touch adjustment on a 320px display.
+    for(let i=0;i<3;i++)await tp.locator('#audiobookFineForward').tap();
+    await at(1063);
+    assert.equal(await tp.locator('#audiobookElapsed').textContent(),'17:43');
+    assert.equal((await stored()).position,1063);
+    for(let i=0;i<3;i++)await tp.locator('#audiobookFineBack').tap();
+    await at(1060);
+    await seekBar.focus();
+    for(let i=0;i<3;i++)await seekBar.press('ArrowRight');
+    await at(1063);
+    assert.match(await seekBar.getAttribute('aria-valuetext'),/17 minutes 43 seconds/);
+    assert.equal(await tp.locator('#audiobookAudio').evaluate(a=>a.paused),true);
+    assert.equal((await stored()).position,1063);
+    // Vertical movement, pointercancel and a release after cancellation do
+    // not commit. Mouse emulates the same pointer state machine; actual touch
+    // via CDP follows below.
+    await track.scrollIntoViewIfNeeded();r=await track.boundingBox();
+    let before=await position();
+    await tp.mouse.move(r.x+r.width*.25,r.y+r.height/2);await tp.mouse.down();
+    await tp.mouse.move(r.x+r.width*.25,r.y+r.height/2+40);
+    await tp.mouse.up();assert.equal(await position(),before);
+    await tp.mouse.move(r.x+r.width*.3,r.y+r.height/2);await tp.mouse.down();
+    await seekBar.dispatchEvent('pointercancel',{pointerId:1,pointerType:'mouse'});
+    await tp.mouse.up();assert.equal(await position(),before);
+    const cdp=await transport.context.newCDPSession(tp);
+    await track.scrollIntoViewIfNeeded();r=await track.boundingBox();
+    const touch={x:r.x+r.width*.5,y:r.y+r.height/2};
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touch]});
+    assert.equal(await position(),before);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:touch.x,y:touch.y-35}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    assert.equal(await position(),before);
+    // Seek and skip boundaries, including repeated clicks.
+    await seekBar.press('Home');await at(0);
+    for(let i=0;i<10;i++)await seekBar.press('ArrowRight');
+    await click('SkipBack');await at(0);
+    await click('SkipForward');await click('SkipForward');await at(60);
+    await seekBar.press('End');await at(2129);
+    await click('FineBack');await click('SkipForward');await at(2129);
+    assert.equal(await selected(),sections[0].id);
+    assert.equal(await tp.locator('#audiobookAudio').evaluate(a=>a.paused),true);
+    console.log('PASS AB-06/08/09/10: clamped skips, exact 17:43, one seek/write, cancellation and paused state');
+    // Explicit neighbors start from zero; no audio fetch until a paused
+    // destination is explicitly played.
+    await click('Next');assert.equal(await selected(),sections[1].id);await at(0);
+    assert.equal(await tp.locator('#audiobookAudio').evaluate(a=>a.paused),true);
+    await click('Previous');assert.equal(await selected(),sections[0].id);await at(0);
+    await click('Next');await click('Play');await ready();await waitAudiobookAdvancing(tp);await pause();
+    await track.scrollIntoViewIfNeeded();r=await track.boundingBox();
+    for(const [fraction,target] of [[0,0],[.5,160],[1,320]]){
+      await tp.mouse.move(r.x+r.width*fraction,r.y+r.height/2);
+      await tp.mouse.down();await tp.mouse.up();await at(target);
+    }
+    await tp.setViewportSize({width:844,height:390});
+    await track.scrollIntoViewIfNeeded();r=await track.boundingBox();
+    await tp.mouse.click(r.x+r.width*.5,r.y+r.height/2);await at(160);
+    await tp.setViewportSize({width:430,height:932});
+    await track.scrollIntoViewIfNeeded();r=await track.boundingBox();
+    await tp.mouse.click(r.x+r.width*.5,r.y+r.height/2);await at(160);
+    console.log('PASS AB-07/08: paused neighbors, 0/160/320 mapping, 430px and landscape');
+    // Speed changes keep the source and clock; persist across reload.
+    const source=await tp.locator('#audiobookAudio').evaluate(a=>a.currentSrc);
+    for(const speed of ['0.75','1','1.25','1.5','2']){
+      await tp.locator('#audiobookRate').selectOption(speed);
+      assert.equal(await tp.locator('#audiobookAudio').evaluate(a=>a.playbackRate),Number(speed));
+      assert.equal(await tp.locator('#audiobookAudio').evaluate(a=>a.currentSrc),source);
+      await at(160);
+    }
+    await click('Play');await waitAudiobookAdvancing(tp,160);
+    const started=await position();await tp.waitForTimeout(5000);
+    assert.ok(Math.abs((await position())-started-10)<2,'2× media clock did not advance about ten seconds');
+    await pause();
+    const savedPosition=(await stored()).position;
+    await tp.reload({waitUntil:'domcontentloaded'});
+    await tp.locator('#teslamonPet').waitFor({state:'attached'});
+    try{await tp.locator('#tmAura').waitFor({state:'visible',timeout:2000});}catch{}
+    await openAudiobooks(tp);
+    assert.equal(await tp.locator('#audiobookRate').inputValue(),'2');
+    assert.equal(await selected(),sections[1].id);await at(savedPosition);
+    await click('Play');await ready();await waitAudiobookAdvancing(tp,savedPosition);
+    console.log('PASS AB-11: all five rates, 2× clock, persisted rate and bookmark after reload');
+    // Rapid navigation while metadata is deliberately held back.
+    let release;
+    const gate=new Promise(resolve=>{release=resolve;});
+    await tp.route('**/fake/'+sections[2].id+'.wav',async route=>{await gate;try{await route.continue();}catch{}});
+    try{await click('Next');await click('Next');}finally{release();}
+    await ready();await waitAudiobookAdvancing(tp);
+    assert.equal(await selected(),sections[3].id);
+    assert.match(await tp.locator('#audiobookChapter').textContent(),sections[3].number);
+    assert.equal(await tp.locator('#audiobookAudio').evaluate(a=>a.playbackRate),2);
+    assert.equal(await tp.locator('#audiobookAudio').count(),1);
+    console.log('PASS AB-07: rapid Next twice with delayed metadata, final source and rate');
+    // Genuine end and duplicate/stale events must only advance one chapter.
+    await tp.locator('#audiobookAudio').evaluate(a=>{a.currentTime=a.duration-.15;});
+    await tp.waitForFunction(id=>document.querySelector('#audiobookSections').value===id,sections[4].id,{timeout:8000});
+    await tp.locator('#audiobookAudio').evaluate(a=>{a.dispatchEvent(new Event('ended'));a.dispatchEvent(new Event('ended'));});
+    await ready();await waitAudiobookAdvancing(tp);
+    assert.equal(await selected(),sections[4].id);
+    // Auto-advance failure preserves destination at zero with explicit retry.
+    await tp.evaluate(()=>{
+      const play=HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play=function(...args){
+        if(this.id==='audiobookAudio'&&this.src.includes('-05.wav'))return Promise.reject(new DOMException('Blocked','NotAllowedError'));
+        return play.apply(this,args);
+      };
+    });
+    await tp.locator('#audiobookAudio').evaluate(a=>{a.currentTime=a.duration-.15;});
+    await tp.waitForFunction(()=>document.querySelector('#audiobookStatus').textContent.includes('Tap Play'),null,{timeout:8000});
+    assert.equal(await selected(),sections[5].id);await at(0);
+    console.log('PASS AB-12: genuine end, duplicate/stale events and blocked automatic play');
+    // Last chapter finishes and persists an explicit replay action.
+    await tp.locator('#audiobookSections').selectOption(sections.at(-1).id);
+    assert.equal(await tp.locator('#audiobookNext').isDisabled(),true);
+    await click('Play');await ready();await waitAudiobookAdvancing(tp);
+    await tp.locator('#audiobookAudio').evaluate(a=>{a.currentTime=a.duration-.15;});
+    await tp.waitForFunction(()=>document.querySelector('#audiobookStatus').textContent==='Book finished',null,{timeout:8000});
+    assert.equal((await stored()).finished,true);
+    assert.equal(await tp.locator('#audiobookPlay').textContent(),'Replay book');
+    await click('Play');await ready();await waitAudiobookAdvancing(tp);
+    assert.equal(await selected(),sections[0].id);
+    console.log('PASS Sprint 2 transport: AB-06–AB-12, direct fixtures, 17:43 touch and keyboard, drag/cancel/rotation, speeds and persisted resume, chapter race and completion');passed++;
+  }finally{await transport.context.close();contexts.delete(transport.context);}
+
+  const modern=await makeContext({viewport:{width:320,height:720},ui:'new'});
+  try{
+    const page=modern.page;
+    await openAudiobooks(page);
+    await page.locator('#audiobookPlay').tap();
+    await page.waitForFunction(()=>document.querySelector('#audiobookSeek').getAttribute('aria-disabled')==='false');
+    await waitAudiobookAdvancing(page);
+    await page.locator('#audiobookPlay').tap();
+    await page.locator('#audiobookSeek').press('Home');
+    await page.locator('#audiobookSkipForward').tap();
+    await page.waitForFunction(()=>Math.abs(document.querySelector('#audiobookAudio').currentTime-30)<1);
+    await page.locator('#audiobookRate').selectOption('1.5');
+    await page.locator('#audiobookNext').tap();
+    assert.equal(await page.locator('#audiobookSections').inputValue(),sections[1].id);
+    assert.equal(await page.locator('#audiobookAudio').evaluate(a=>a.paused),true);
+    await page.locator('#audiobookPrevious').tap();
+    assert.equal(await page.locator('#audiobookSections').inputValue(),sections[0].id);
+    console.log('PASS New UI 320px touch transport: play, pause, skip, speed, chapter navigation');passed++;
+  }finally{await modern.context.close();contexts.delete(modern.context);}
+
   if(runRealSource){
     // Live-source smoke is deliberately narrow and opt-in: use the real
     // enclosure host and pause near 12 s. No proxy route is installed.
     const live=await makeContext({viewport:{width:390,height:844},realMedia:true});
     try{
       await openAudiobooks(live.page);
-      await live.page.locator('#audiobookSections').selectOption(sections[1].id);
       await live.page.locator('#audiobookPlay').click();
       await live.page.waitForFunction(()=>document.querySelector('#audiobookAudio')?.readyState>=1,null,{timeout:30000});
-      await live.page.evaluate(()=>{document.querySelector('#audiobookAudio').currentTime=12;});
-      await live.page.waitForFunction(()=>Math.abs(document.querySelector('#audiobookAudio').currentTime-12)<1,null,{timeout:10000});
-      await live.page.locator('#audiobookAudio').evaluate(a=>a.pause());
+      await waitAudiobookAdvancing(live.page);
+      await live.page.locator('#audiobookPlay').click();
+      await live.page.waitForFunction(()=>document.querySelector('#audiobookSeek').getAttribute('aria-disabled')==='false',null,{timeout:15000});
+      const seek=live.page.locator('#audiobookSeek');
+      const track=live.page.locator('.audiobook-seek-track');
+      await track.scrollIntoViewIfNeeded();
+      const rect=await track.boundingBox();
+      await live.page.mouse.click(rect.x+rect.width*.5,rect.y+rect.height/2);
+      let time=await live.page.locator('#audiobookAudio').evaluate(a=>a.currentTime);
+      for(let i=0;i<20&&Math.abs(time-1063)>0.5;i++){
+        await seek.press(time<1063?'ArrowRight':'ArrowLeft');
+        time=await live.page.locator('#audiobookAudio').evaluate(a=>a.currentTime);
+      }
+      await live.page.waitForFunction(()=>Math.abs(document.querySelector('#audiobookAudio').currentTime-1063)<=1&&!document.querySelector('#audiobookAudio').seeking,null,{timeout:15000});
+      await live.page.locator('#audiobookRate').selectOption('1.5');
       const liveSrc=await live.page.locator('#audiobookAudio').evaluate(a=>a.currentSrc);
-      assert.match(liveSrc,/^https:\/\/www\.archive\.org\/download\/zarathustra_0809_librivox\/zarathustra_01_.*\.mp3$/);
+      assert.match(liveSrc,/^https:\/\/www\.archive\.org\/download\/zarathustra_0809_librivox\/zarathustra_00_.*\.mp3$/);
       assert.ok(networkEvidence.some(e=>e.kind==='real-enclosure'&&e.url===liveSrc),'real enclosure was not requested directly by Chrome');
-      assert.ok(Math.abs(await live.page.locator('#audiobookAudio').evaluate(a=>a.currentTime)-12)<1,'live direct stream did not pause near 12 s');
-      console.log('PASS live media smoke: Chrome fetched the actual Archive enclosure directly and paused near 12 s');passed++;
+      assert.ok(Math.abs(await live.page.locator('#audiobookAudio').evaluate(a=>a.currentTime)-1063)<=1,'live direct stream did not seek to 17:43');
+      await live.page.locator('#audiobookPlay').click();
+      await waitAudiobookAdvancing(live.page,1063);
+      await live.page.locator('#audiobookNext').click();
+      await waitAudiobookAdvancing(live.page);
+      assert.equal(await live.page.locator('#audiobookSections').inputValue(),sections[1].id);
+      assert.equal(await live.page.locator('#audiobookAudio').evaluate(a=>a.playbackRate),1.5);
+      console.log('PASS live media smoke: direct Archive prologue, precise 17:43 seek, 1.5× playback and transition to 01');passed++;
     }finally{await live.context.close();contexts.delete(live.context);}
   }
 

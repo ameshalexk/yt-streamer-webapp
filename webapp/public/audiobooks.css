@@ -117,3 +117,93 @@
     flex-wrap: wrap;
   }
 }
+
+/* Transport owns its hit geometry rather than relying on the native range
+   thumb's browser-dependent inset. Vertical panning stays with the page. */
+#audiobookSeek {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 9px;
+  touch-action: pan-y;
+  cursor: pointer;
+  user-select: none;
+}
+#audiobookSeek[aria-disabled="true"] { opacity: .55; cursor: default; }
+#audiobookSeek:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.audiobook-seek-track { position: relative; width: 100%; }
+#audiobookProgress { height: 8px; border-radius: 8px; }
+#audiobookThumb {
+  position: absolute;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--text);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+#audiobookPreview {
+  position: absolute;
+  bottom: 100%;
+  transform: translateX(-50%);
+  z-index: 2;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.audiobook-fine, .audiobook-transport, .audiobook-neighbors {
+  display: grid;
+  gap: 8px;
+  margin-block: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.audiobook-transport { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#audiobooksView .audiobook-neighbors button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  height: auto;
+}
+.audiobook-rate { display: flex; align-items: center; gap: 10px; }
+#audiobookRate {
+  min-height: 44px;
+  min-width: 88px;
+  font: inherit;
+  font-size: max(16px, 1em);
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+/* Keep the floating TeslaMon controls in a separate dock while listening.
+   On narrow screens the full-width transport must not sit under the pet.
+   Existing saved pet coordinates are untouched and apply outside this view. */
+body:has(#layout.mode-audiobooks):has(#teslamonPet:not([hidden])) #app {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: calc(96px + env(safe-area-inset-bottom));
+}
+body:has(#layout.mode-audiobooks) #layout {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+body:has(#layout.mode-audiobooks) #teslamonPet {
+  top: auto !important;
+  left: auto !important;
+  right: max(8px, env(safe-area-inset-right)) !important;
+  bottom: max(4px, env(safe-area-inset-bottom)) !important;
+}
+body:has(#layout.mode-audiobooks) #teslamonPet #tmHandle { display: none; }
