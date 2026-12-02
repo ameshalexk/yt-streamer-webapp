@@ -69,8 +69,9 @@ const server=http.createServer(async(req,res)=>{
   catch{res.writeHead(404);res.end();}
 });
 const chromePath=process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const runRealSource=process.argv.includes('--real-source');
-const transportOnly=process.argv.includes('--transport-only');
+const runRealSource=process.argv.includes('--real-source')||process.argv.includes('--live-only');
+const liveOnly=process.argv.includes('--live-only');
+const transportOnly=liveOnly||process.argv.includes('--transport-only');
 const runResponsive=!transportOnly&&!process.argv.includes('--core-only');
 const browser=await chromium.launch({executablePath:chromePath,headless:true,args:['--no-first-run','--no-default-browser-check','--autoplay-policy=no-user-gesture-required']});
 
@@ -153,8 +154,8 @@ async function makeContext({viewport,ui='classic',persistentDir,failCatalog=fals
       networkEvidence.push({url:requestUrl.href,method:route.request().method(),kind:'direct-enclosure'});
       return route.continue();
     }
-    if(requestUrl.origin==='https://www.archive.org'){
-      networkEvidence.push({url:requestUrl.href,method:route.request().method(),kind:'real-enclosure'});
+    if(realMedia&&requestUrl.protocol==='https:'&&(requestUrl.hostname==='archive.org'||requestUrl.hostname.endsWith('.archive.org'))&&requestUrl.pathname.includes('zarathustra_0809_librivox')){
+      networkEvidence.push({url:requestUrl.href,method:route.request().method(),range:route.request().headers().range,kind:'real-enclosure'});
       return route.continue();
     }
     return route.abort();
@@ -381,6 +382,7 @@ try{
 
   }
 
+  if(!liveOnly){
   // Sprint 2: use real media elements and direct HTTP range fixtures. The
   // 35:29 and 5:20 fixtures match the catalog to make target geometry exact.
   const transport=await makeContext({viewport:{width:320,height:720}});
@@ -570,9 +572,11 @@ try{
     console.log('PASS New UI 320px touch transport: play, pause, skip, speed, chapter navigation');passed++;
   }finally{await modern.context.close();contexts.delete(modern.context);}
 
+  }
+
   if(runRealSource){
     // Live-source smoke is deliberately narrow and opt-in: use the real
-    // enclosure host and pause near 12 s. No proxy route is installed.
+    // enclosure host, seek precisely and continue to 01. No proxy route is installed.
     const live=await makeContext({viewport:{width:390,height:844},realMedia:true});
     try{
       await openAudiobooks(live.page);
@@ -585,11 +589,18 @@ try{
       const track=live.page.locator('.audiobook-seek-track');
       await track.scrollIntoViewIfNeeded();
       const rect=await track.boundingBox();
-      await live.page.mouse.click(rect.x+rect.width*.5,rect.y+rect.height/2);
-      let time=await live.page.locator('#audiobookAudio').evaluate(a=>a.currentTime);
+      const liveState=()=>live.page.locator('#audiobookAudio').evaluate(a=>({time:a.currentTime,duration:a.duration,seeking:a.seeking,paused:a.paused,ready:a.readyState,seekable:Array.from({length:a.seekable.length},(_,i)=>[a.seekable.start(i),a.seekable.end(i)])}));
+      const before=await liveState();
+      console.log('Live initial media state',JSON.stringify(before));
+      await live.page.mouse.click(rect.x+rect.width*1063/before.duration,rect.y+rect.height/2);
+      try{await live.page.waitForFunction(()=>!document.querySelector('#audiobookAudio').seeking,null,{timeout:30000});}catch(error){console.log('Live stalled seek',JSON.stringify(await liveState()),JSON.stringify(networkEvidence.filter(e=>e.kind==='real-enclosure')));throw error;}
+      let time=(await liveState()).time;
+      console.log('Live after coarse seek',JSON.stringify(await liveState()));
       for(let i=0;i<20&&Math.abs(time-1063)>0.5;i++){
         await seek.press(time<1063?'ArrowRight':'ArrowLeft');
-        time=await live.page.locator('#audiobookAudio').evaluate(a=>a.currentTime);
+        await live.page.waitForFunction(()=>!document.querySelector('#audiobookAudio').seeking,null,{timeout:30000});
+        time=(await liveState()).time;
+        console.log('Live fine seek',JSON.stringify(await liveState()));
       }
       await live.page.waitForFunction(()=>Math.abs(document.querySelector('#audiobookAudio').currentTime-1063)<=1&&!document.querySelector('#audiobookAudio').seeking,null,{timeout:15000});
       await live.page.locator('#audiobookRate').selectOption('1.5');
