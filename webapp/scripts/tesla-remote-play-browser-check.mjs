@@ -201,9 +201,13 @@ try {
           }
         });
         const qualities = await page.locator("#quality option").evaluateAll((options) => options.map((option) => option.value));
-        assert.deepEqual([...qualities].sort(), ["1080", "540", "720"], `${device} ${mode} quality options`);
+        assert.deepEqual([...qualities].sort(), ["1080", "540", "720", "720-latency"], `${device} ${mode} quality options`);
         assert.equal(await page.locator("#qualityBefore").inputValue(), "720", `${device} ${mode} default quality`);
         assert.equal(await page.locator("#quality").inputValue(), "720", `${device} ${mode} active-player default quality`);
+        await page.locator("#quality").selectOption("720-latency");
+        assert.equal(await page.locator("#qualityBefore").inputValue(), "720-latency");
+        assert.match(await page.locator('label:has(#quality)').innerText(), /next connection/i);
+        await page.locator("#quality").selectOption("720");
         const fullscreen = page.locator("#fullscreen");
         assert.equal(await fullscreen.evaluate(el => el.closest(".video-stage")?.id), "",
           `${device} ${mode} fullscreen button must be inside the video viewport`);

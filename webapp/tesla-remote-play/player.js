@@ -21,24 +21,22 @@ var Module = {
     window.__chiakiWasmReady = 1;
   },
 };
-const buttonBits = {
-  cross: 1,
-  circle: 2,
-  square: 4,
-  triangle: 8,
-  left: 16,
-  right: 32,
-  up: 64,
-  down: 128,
-  l1: 256,
-  r1: 512,
-  l3: 1024,
-  r3: 2048,
-  options: 4096,
-  share: 8192,
-  touchpad: 16384,
-  ps: 32768,
-};
+// Gamepad standard mapping to Chiaki's button bits.
+const buttonMapping = [
+  [0, 1], [1, 2], [2, 4], [3, 8], [4, 256], [5, 512],
+  [8, 8192], [9, 4096], [10, 1024], [11, 2048],
+  [12, 64], [13, 128], [14, 16], [15, 32], [16, 32768], [17, 16384],
+];
+const VIDEO_PENDING_LIMIT = 6;
+const VIDEO_MAX_AGE_MS = 150;
+const IDR_REQUEST_INTERVAL_MS = 500;
+const pendingVideo = new Map();
+const INPUT_INTERVAL_MS = 16;
+const LATENCY_INPUT_INTERVAL_MS = 8;
+const INPUT_EDGE_LIMIT = 8;
+const INPUT_MAX_AGE_MS = 100;
+const idleInput = [0, 0, 0, 0, 0, 0, 0];
+const controllerLabel = $("controller");
 let api,
   consoleInfo,
   configured = false,
@@ -50,8 +48,13 @@ let api,
   fullscreenHideTimer = null;
 let consolePower = "unknown",
   connectionAttempt = 0;
+let decoderGeneration = 0,
+  checkedVideoConfig,
+  nextIdrAt = 0,
+  idrTimer;
 let decoderSetup,
-  sessionFps = 60;
+  sessionFps = 60,
+  latencyMode = false;
 let videoDecoder,
   audioContext,
   audioNode,
@@ -62,7 +65,15 @@ let videoDecoder,
   audioChannels = 2,
   audioRate = 48000,
   selectedPad = null,
-  lastInput = "";
+  displayedPad = null,
+  lastInput = idleInput,
+  sampledInput = idleInput,
+  pendingNeutral = false,
+  neutralDeadline = 0,
+  inputSuppressed = false,
+  lastInputPollAt = -Infinity,
+  inputTimer;
+const pendingEdges = [];
 let decodedFrames = 0,
   measuredFps = 0,
   firstPictureAt = 0,
@@ -73,6 +84,7 @@ let decodedFrames = 0,
 const QUALITY_PROFILES = {
   540: { resolution: 2, fps: 30, bitrate: 4500 },
   720: { resolution: 3, fps: 60, bitrate: 8000 },
+  "720-latency": { resolution: 3, fps: 60, bitrate: 5500, latency: true },
   1080: { resolution: 4, fps: 60, bitrate: 15000 },
 };
 const hasQualityProfile = (value) => Object.hasOwn(QUALITY_PROFILES, value);
@@ -86,6 +98,72 @@ const returnTargets = new Set([
   "/?mode=browse&ui=new",
 ]);
 const requestedReturn = new URLSearchParams(location.search).get("returnTo");
+// Opt-in, session-local measurements. All times are browser-local and the
+// snapshot contains numbers only. Keep a bounded window for percentiles.
+const metrics = new URLSearchParams(location.search).get("diagnostics") === "1"
+  ? createMetrics()
+  : null;
+function createMetrics() {
+  const measurements = new Map();
+  const arrivals = new Map();
+  const counts = Object.create(null);
+  const limit = 512;
+  let lastDraw, lastPoll, audio;
+  function sample(name, value) {
+    let series = measurements.get(name);
+    if (!series) measurements.set(name, series = { samples: [], count: 0, max: 0 });
+    series.samples[series.count++ % limit] = value;
+    series.max = Math.max(series.max, value);
+  }
+  function count(name) { counts[name] = (counts[name] || 0) + 1; }
+  const diagnostic = {
+    sample, count,
+    discardVideo() { arrivals.clear(); },
+    submit(timestamp, receivedAt, queue) {
+      arrivals.set(timestamp, { receivedAt, submittedAt: performance.now() });
+      if (arrivals.size > limit) arrivals.delete(arrivals.keys().next().value);
+      sample("decodeQueue", queue);
+    },
+    decoded(timestamp, now) {
+      const entry = arrivals.get(timestamp);
+      arrivals.delete(timestamp);
+      if (entry) sample("decodeMs", now - entry.submittedAt);
+      count("decoded");
+      return entry?.receivedAt;
+    },
+    draw(receivedAt, now) {
+      if (receivedAt !== undefined) sample("receiveToDrawMs", now - receivedAt);
+      if (lastDraw !== undefined) {
+        const gap = now - lastDraw;
+        sample("drawGapMs", gap);
+        if (gap > 1000) count("freezesOver1s");
+      }
+      lastDraw = now;
+      count("drawn");
+    },
+    poll(now, interval = 16) {
+      if (lastPoll !== undefined) sample("pollLateMs", Math.max(0, now - lastPoll - interval));
+      lastPoll = now;
+      count("polls");
+    },
+    audio(data) {
+      sample("audioQueueMs", data.queueMs);
+      audio = { emptyFrames: data.emptyFrames, outputFrames: data.outputFrames, outputRate: data.outputRate };
+    },
+  };
+  Object.defineProperty(window, "teslaRemotePlayDiagnostics", {
+    value: () => ({
+      counts: { ...counts },
+      measurements: Object.fromEntries([...measurements].map(([name, series]) => {
+        const sorted = [...series.samples].sort((a, b) => a - b);
+        const p = fraction => Math.round(sorted[Math.ceil(sorted.length * fraction) - 1] * 100) / 100;
+        return [name, { count: series.count, p50: p(.5), p95: p(.95), max: Math.round(series.max * 100) / 100 }];
+      })),
+      ...(audio && { audio }),
+    }),
+  });
+  return diagnostic;
+}
 document.querySelector(".back").href = returnTargets.has(requestedReturn)
   ? requestedReturn
   : "/";
@@ -216,11 +294,11 @@ function annexB(bytes) {
       i++;
       continue;
     }
-    if (start >= 0 && i > start) result.push(bytes.slice(start, i));
+    if (start >= 0 && i > start) result.push(bytes.subarray(start, i));
     start = i + prefix;
     i = start;
   }
-  if (start >= 0 && start < bytes.length) result.push(bytes.slice(start));
+  if (start >= 0 && start < bytes.length) result.push(bytes.subarray(start));
   return result;
 }
 const nalType = (nal) => nal[0] & 31;
@@ -252,85 +330,191 @@ function avcConfig(sps, pps) {
   result.set(pps, i);
   return result;
 }
-async function configureDecoder(sps, pps) {
-  const codec =
-    "avc1." +
-    [sps[1], sps[2], sps[3]]
-      .map((v) => v.toString(16).padStart(2, "0"))
-      .join("");
-  const description = avcConfig(sps, pps);
-  const support = await VideoDecoder.isConfigSupported({
-    codec,
-    description,
-    optimizeForLatency: true,
-  });
-  if (!support.supported) throw new Error("H264 unsupported");
-  videoDecoder = new VideoDecoder({
+function stopKeyframeRequests() {
+  clearTimeout(idrTimer);
+  idrTimer = undefined;
+}
+function retireVideo() {
+  stopKeyframeRequests();
+  decoderGeneration++;
+  if (videoDecoder && videoDecoder.state !== "closed") videoDecoder.close();
+  decoderSetup = undefined;
+  videoDecoder = undefined;
+  haveKeyframe = false;
+  pendingVideo.clear();
+  metrics?.discardVideo();
+}
+function requestKeyframe() {
+  if (!active || stopping || haveKeyframe || idrTimer !== undefined || !api?.requestIdr) return;
+  const now = performance.now();
+  if (now >= nextIdrAt) {
+    nextIdrAt = now + IDR_REQUEST_INTERVAL_MS;
+    metrics?.count("idrRequests");
+    api.requestIdr();
+  }
+  idrTimer = setTimeout(() => {
+    idrTimer = undefined;
+    requestKeyframe();
+  }, Math.max(1, nextIdrAt - now));
+}
+function videoInterrupted(reason, request = true) {
+  retireVideo();
+  metrics?.count(reason);
+  if (request) requestKeyframe();
+}
+function sameNal(left, right) {
+  return left?.length === right.length && right.every((value, index) => value === left[index]);
+}
+function showObservedVideo() {
+  $("observed").textContent =
+    "Observed: H.264 · " + canvas.width + "×" + canvas.height +
+    " · about " + measuredFps + " fps";
+}
+async function configureDecoder(sps, pps, generation) {
+  let config = checkedVideoConfig;
+  if (!config) {
+    const codec = "avc1." + [sps[1], sps[2], sps[3]]
+      .map(value => value.toString(16).padStart(2, "0")).join("");
+    config = { codec, description: avcConfig(sps, pps), optimizeForLatency: true };
+    const support = await VideoDecoder.isConfigSupported(config);
+    if (generation !== decoderGeneration || stopping || !active) return;
+    if (!support.supported) throw Error("H264 unsupported");
+    checkedVideoConfig = config;
+  }
+  const decoder = new VideoDecoder({
     output(frame) {
-      if (
-        canvas.width !== frame.displayWidth ||
-        canvas.height !== frame.displayHeight
-      ) {
-        canvas.width = frame.displayWidth;
-        canvas.height = frame.displayHeight;
-      }
-      context.drawImage(frame, 0, 0, canvas.width, canvas.height);
-      frame.close();
-      decodedFrames++;
-      $("overlay").hidden = true;
-      $("observed").textContent =
-        "Observed: H.264 · " +
-        canvas.width +
-        "×" +
-        canvas.height +
-        " · about " +
-        measuredFps +
-        " fps";
-      if (!firstPictureAt) {
-        firstPictureAt = performance.now();
-        connecting = false;
-        report(
-          "Connected · first picture in " +
-            ((firstPictureAt - sessionStartedAt) / 1000).toFixed(1) +
-            " s",
-        );
+      try {
+        if (generation !== decoderGeneration || stopping || !active) return;
+        const now = latencyMode || metrics ? performance.now() : undefined;
+        const receivedAt = metrics?.decoded(frame.timestamp, now);
+        if (latencyMode) {
+          const arrival = pendingVideo.get(frame.timestamp);
+          pendingVideo.delete(frame.timestamp);
+          if (arrival === undefined) return;
+          if (now - arrival > VIDEO_MAX_AGE_MS) {
+            videoInterrupted("agedOutput");
+            return;
+          }
+        }
+        const resized = canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight;
+        if (resized) {
+          canvas.width = frame.displayWidth;
+          canvas.height = frame.displayHeight;
+        }
+        context.drawImage(frame, 0, 0, canvas.width, canvas.height);
+        metrics?.draw(receivedAt, performance.now());
+        decodedFrames++;
+        if (!firstPictureAt) {
+          $("overlay").hidden = true;
+          showObservedVideo();
+          firstPictureAt = performance.now();
+          connecting = false;
+          report("Connected · first picture in " +
+            ((firstPictureAt - sessionStartedAt) / 1000).toFixed(1) + " s");
+        } else if (resized) showObservedVideo();
+      } finally {
+        frame.close();
       }
     },
     error() {
-      haveKeyframe = false;
-      report("Video decoding interrupted. Disconnect and retry.");
+      if (generation !== decoderGeneration || stopping || !active) return;
+      if (latencyMode) videoInterrupted("decoderErrors");
+      else {
+        haveKeyframe = false;
+        report("Video decoding interrupted. Disconnect and retry.");
+      }
     },
   });
-  videoDecoder.configure({ codec, description, optimizeForLatency: true });
+  try {
+    decoder.configure(config);
+    videoDecoder = decoder;
+  } catch (error) {
+    if (decoder.state !== "closed") decoder.close();
+    throw error;
+  }
 }
 async function onVideo(ptr, size, lost) {
-  if (!active || !size) return;
-  if (lost) haveKeyframe = false;
-  const units = annexB(Module.HEAPU8.slice(ptr, ptr + size));
-  for (const nal of units)
-    if (nalType(nal) === 7 || nalType(nal) === 8)
-      parameterSets.push(nal.slice());
-  parameterSets = parameterSets.slice(-4);
-  const sps = parameterSets.find((nal) => nalType(nal) === 7),
-    pps = parameterSets.find((nal) => nalType(nal) === 8);
-  if (!videoDecoder && sps && pps) {
-    decoderSetup ??= configureDecoder(sps, pps);
-    await decoderSetup;
+  if (!active || stopping || !size) return;
+  const now = latencyMode || metrics ? performance.now() : undefined;
+  if (latencyMode && now - lastInputPollAt >= LATENCY_INPUT_INTERVAL_MS) pollInputAt(now);
+  metrics?.count("videoReceived");
+  if (lost) metrics?.count("lossCallbacks");
+
+  // The port owns this memory. Only the parameter sets and a configuring
+  // callback's access unit need a copy beyond this synchronous callback.
+  const bytes = Module.HEAPU8.subarray(ptr, ptr + size);
+  let units = annexB(bytes);
+  const key = units.some(nal => nalType(nal) === 5);
+  if (lost) {
+    if (latencyMode) videoInterrupted("lossRecovery", !key);
+    else haveKeyframe = false;
   }
-  if (!videoDecoder) return;
-  const vcl = units.filter((nal) => ![7, 8, 9].includes(nalType(nal)));
-  if (!vcl.length) return;
-  const key = vcl.some((nal) => nalType(nal) === 5);
-  if (!key && !haveKeyframe) return;
+
+  for (const nal of units) {
+    const type = nalType(nal);
+    if (type !== 7 && type !== 8) continue;
+    if (sameNal(parameterSets[type], nal)) continue;
+    parameterSets[type] = nal.slice();
+    if (latencyMode && (checkedVideoConfig || decoderSetup)) {
+      checkedVideoConfig = undefined;
+      retireVideo();
+    }
+  }
+  const vcl = units.filter(nal => ![7, 8, 9].includes(nalType(nal)));
+  const hasPicture = vcl.some(nal => nalType(nal) >= 1 && nalType(nal) <= 5);
+  if (latencyMode) {
+    const oldest = pendingVideo.values().next().value;
+    if (videoDecoder && (videoDecoder.decodeQueueSize >= VIDEO_PENDING_LIMIT ||
+        pendingVideo.size >= VIDEO_PENDING_LIMIT || now - oldest > VIDEO_MAX_AGE_MS)) {
+      videoInterrupted("decodeOverload", !key);
+    }
+    if (!key && !haveKeyframe) {
+      if (hasPicture) {
+        metrics?.count("waitingForIdrDrops");
+        if (parameterSets[7] && parameterSets[8]) requestKeyframe();
+      }
+      return;
+    }
+  }
+  if (!videoDecoder && parameterSets[7] && parameterSets[8]) {
+    if (latencyMode && decoderSetup) {
+      metrics?.count("configuringDrops");
+      return;
+    }
+    // WASM releases its buffer once the callback returns to C.
+    units = vcl.map(nal => nal.slice());
+    const generation = decoderGeneration;
+    decoderSetup ??= configureDecoder(parameterSets[7], parameterSets[8], generation);
+    try {
+      await decoderSetup;
+    } finally {
+      if (generation === decoderGeneration) decoderSetup = undefined;
+    }
+    if (generation !== decoderGeneration || stopping || !active) return;
+  } else units = vcl;
+  if (!videoDecoder || !hasPicture || (!key && !haveKeyframe)) return;
   frameTime += Math.round(1e6 / sessionFps);
-  videoDecoder.decode(
-    new EncodedVideoChunk({
+  const timestamp = frameTime;
+  try {
+    const chunk = new EncodedVideoChunk({
       type: key ? "key" : "delta",
-      timestamp: frameTime,
-      data: lengthPrefix(vcl),
-    }),
-  );
-  haveKeyframe ||= key;
+      timestamp,
+      data: lengthPrefix(units),
+    });
+    if (latencyMode) {
+      pendingVideo.set(timestamp, now);
+      metrics?.sample("videoPending", pendingVideo.size);
+    }
+    metrics?.submit(timestamp, now, videoDecoder.decodeQueueSize + 1);
+    videoDecoder.decode(chunk);
+    if (key) {
+      haveKeyframe = true;
+      stopKeyframeRequests();
+    }
+  } catch (error) {
+    if (!latencyMode) throw error;
+    videoInterrupted("decoderErrors");
+  }
 }
 async function ensureAudio() {
   if (audioContext) return audioContext.resume();
@@ -346,10 +530,15 @@ async function ensureAudio() {
     outputChannelCount: [2],
   });
   audioNode.connect(audioGain);
+  if (metrics) {
+    audioNode.port.onmessage = ({ data }) => metrics.audio(data);
+    audioNode.port.postMessage({ diagnostics: true });
+  }
   audioNode.port.postMessage({ sourceRate: audioRate });
 }
 function onAudio(ptr, count) {
   if (!active || !audioNode) return;
+  metrics?.count("audioReceived");
   const pcm = Module.HEAP16.slice(ptr / 2, ptr / 2 + count * audioChannels);
   audioNode.port.postMessage({ pcm, channels: audioChannels }, [pcm.buffer]);
 }
@@ -374,6 +563,9 @@ function bindWasm() {
       "number",
       "number",
     ]),
+    requestIdr: typeof Module._chiaki_wasm_session_request_idr === "function"
+      ? Module.cwrap("chiaki_wasm_session_request_idr", "number", [])
+      : null,
     sessionStop: Module.cwrap("chiaki_wasm_session_stop", null, []),
     sessionSetController: Module.cwrap(
       "chiaki_wasm_session_set_controller",
@@ -410,6 +602,7 @@ function bindWasm() {
     }
     if (type === "quit") {
       neutralInput();
+      retireVideo();
       if (sessionStopListener) sessionStopListener();
       else if (active && !stopping)
         startFreshDocument("PS5 session ended. Use Connect to try again.", true);
@@ -695,7 +888,10 @@ async function connect() {
   $("overlay").hidden = false;
   $("overlay").textContent = "Starting PS5 session…";
   player.scrollIntoView({ behavior: "smooth", block: "center" });
-  haveKeyframe = false;
+  retireVideo();
+  checkedVideoConfig = undefined;
+  nextIdrAt = 0,
+  idrTimer;
   parameterSets = [];
   frameTime = 0;
   firstPictureAt = 0;
@@ -739,6 +935,8 @@ async function connect() {
       ? QUALITY_PROFILES[qualityDuring.value]
       : QUALITY_PROFILES[720];
     sessionFps = profile.fps;
+    latencyMode = profile.latency === true;
+    scheduleInputPolling();
     if (
       api.sessionStart(
         consoleInfo.host,
@@ -771,14 +969,29 @@ async function connect() {
     startFreshDocument(error.message, true);
   }
 }
-function neutralInput() {
-  const neutral = "0,0,0,0,0,0,0";
-  if (active && api?.sessionSetController && lastInput !== neutral) {
-    try {
-      api.sessionSetController(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    } catch {}
+function sameInput(left, right) {
+  return left.every((value, index) => value === right[index]);
+}
+function submitInput(values, polledAt) {
+  if (api.sessionSetController(...values, 0, 0, 0) !== 0) {
+    metrics?.count("inputRejected");
+    return false;
   }
-  lastInput = neutral;
+  lastInput = values;
+  metrics?.count("inputAccepted");
+  if (polledAt !== undefined) metrics?.sample("pollToWasmMs", performance.now() - polledAt);
+  return true;
+}
+function neutralInput() {
+  pendingEdges.length = 0;
+  sampledInput = idleInput;
+  if (!active || !api?.sessionSetController) return;
+  if (!pendingNeutral && sameInput(lastInput, idleInput)) return;
+  if (!pendingNeutral) neutralDeadline = performance.now() + INPUT_MAX_AGE_MS;
+  pendingNeutral = true;
+  try {
+    pendingNeutral = !submitInput(idleInput);
+  } catch {}
 }
 async function disconnect(
   message = "Disconnected. The PS5 remains in its current power state.",
@@ -788,6 +1001,7 @@ async function disconnect(
   const waitingToConnect = connecting && !active;
   neutralInput();
   stopping = true;
+  retireVideo();
   liveDisconnect.disabled = true;
   if (active || connecting) {
     const stopped = new Promise((resolve) => {
@@ -832,58 +1046,100 @@ async function wakeConsole() {
 }
 function selectedGamepad() {
   const pads = navigator.getGamepads?.() || [];
-  if (selectedPad !== null && pads[selectedPad]) return pads[selectedPad];
-  const next = Array.from(pads).find((pad) => pad?.connected);
-  if (next) selectedPad = next.index;
-  return next || null;
+  if (selectedPad !== null && pads[selectedPad]?.connected) return pads[selectedPad];
+  selectedPad = null;
+  for (const pad of pads) {
+    if (!pad?.connected) continue;
+    selectedPad = pad.index;
+    return pad;
+  }
+  return null;
 }
-function pollInput() {
+function scaleAxis(value) {
+  return Math.round(Math.abs(value) < 0.12 ? 0 : Math.max(-1, Math.min(1, value)) * 32767);
+}
+function showController(padName) {
+  if (inputSuppressed) {
+    controllerLabel.textContent = "Controller paused · input was delayed. Release all controls.";
+  } else {
+    controllerLabel.textContent = padName ? "Controller: " + padName.slice(0, 56) : "Controller: waiting";
+  }
+  metrics?.count("controllerLabelWrites");
+}
+function suppressStaleInput() {
+  metrics?.count("inputExpired");
+  inputSuppressed = true;
+  neutralInput();
+  showController(displayedPad);
+}
+function pollInput(startedAt) {
+  if (active) metrics?.poll(startedAt, latencyMode ? LATENCY_INPUT_INTERVAL_MS : INPUT_INTERVAL_MS);
+  const previousPad = selectedPad;
   const pad = selectedGamepad();
-  $("controller").textContent = pad
-    ? "Controller: " + pad.id.slice(0, 56)
-    : "Controller: waiting";
+  if (previousPad !== null && previousPad !== selectedPad) neutralInput();
+  const padName = pad?.id ?? null;
+  if (padName !== displayedPad) {
+    displayedPad = padName;
+    showController(padName);
+  }
   if (!active || stopping || !api?.sessionSetController) return;
-  if (!document.hasFocus() || document.hidden || !pad) {
+  if (!document.hasFocus() || document.hidden || !pad || pendingNeutral) {
     neutralInput();
+    if (pendingNeutral && performance.now() >= neutralDeadline)
+      void disconnect("Controller input could not be released. Connect to start a fresh session.");
     return;
   }
+
   let mask = 0;
-  const mapping = [
-    [0, "cross"],
-    [1, "circle"],
-    [2, "square"],
-    [3, "triangle"],
-    [4, "l1"],
-    [5, "r1"],
-    [8, "share"],
-    [9, "options"],
-    [10, "l3"],
-    [11, "r3"],
-    [12, "up"],
-    [13, "down"],
-    [14, "left"],
-    [15, "right"],
-    [16, "ps"],
-    [17, "touchpad"],
-  ];
-  for (const [index, name] of mapping)
-    if (pad.buttons[index]?.pressed) mask |= buttonBits[name];
-  const axis = (value) =>
-    Math.round(
-      Math.abs(value) < 0.12 ? 0 : Math.max(-1, Math.min(1, value)) * 32767,
-    );
+  for (const [index, bit] of buttonMapping)
+    if (pad.buttons[index]?.pressed) mask |= bit;
   const values = [
     mask,
     Math.round((pad.buttons[6]?.value || 0) * 255),
     Math.round((pad.buttons[7]?.value || 0) * 255),
-    axis(pad.axes[0] || 0),
-    axis(pad.axes[1] || 0),
-    axis(pad.axes[2] || 0),
-    axis(pad.axes[3] || 0),
+    scaleAxis(pad.axes[0] || 0),
+    scaleAxis(pad.axes[1] || 0),
+    scaleAxis(pad.axes[2] || 0),
+    scaleAxis(pad.axes[3] || 0),
   ];
-  const key = values.join(",");
-  if (key !== lastInput && api.sessionSetController(...values, 0, 0, 0) === 0)
-    lastInput = key;
+  if (inputSuppressed) {
+    if (sameInput(values, idleInput)) {
+      inputSuppressed = false;
+      showController(displayedPad);
+    }
+    return;
+  }
+  // Chiaki has its own finite feedback history. Send successful polls directly
+  // and retain sampled buttons and trigger on/off edges only if WASM rejects.
+  const edge = mask !== sampledInput[0] ||
+    Boolean(values[1]) !== Boolean(sampledInput[1]) ||
+    Boolean(values[2]) !== Boolean(sampledInput[2]);
+  sampledInput = values;
+  if (pendingEdges.length) {
+    const oldest = pendingEdges[0];
+    if (startedAt - oldest.at > INPUT_MAX_AGE_MS) {
+      suppressStaleInput();
+      return;
+    }
+    // Replay the sampled button and trigger edge with the current stick state.
+    const edgeWithFreshSticks = [...oldest.values.slice(0, 3), ...values.slice(3)];
+    if (submitInput(edgeWithFreshSticks, metrics ? startedAt : undefined)) {
+      pendingEdges.shift();
+      metrics?.sample("inputEdgeWaitMs", startedAt - oldest.at);
+    }
+    if (edge) {
+      if (pendingEdges.length >= INPUT_EDGE_LIMIT) suppressStaleInput();
+      else pendingEdges.push({ values, at: startedAt });
+    }
+    return;
+  }
+  if (!sameInput(values, lastInput) && !submitInput(values, metrics ? startedAt : undefined) && edge) {
+    pendingEdges.push({ values, at: startedAt });
+  }
+}
+function pollInputAt(now) {
+  lastInputPollAt = now;
+  pollInput(now);
 }
 window.addEventListener("gamepadconnected", (event) => {
   selectedPad = event.gamepad.index;
@@ -900,6 +1156,7 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", () => {
   neutralInput();
+  retireVideo();
   if (active)
     try {
       api?.sessionStop();
@@ -918,12 +1175,23 @@ audioToggle.addEventListener("click", () => {
   audioToggle.textContent = muted ? "Enable audio" : "Mute audio";
   audioToggle.setAttribute("aria-pressed", String(muted));
 });
-setInterval(pollInput, 16);
+function scheduleInputPolling() {
+  clearInterval(inputTimer);
+  const interval = latencyMode ? LATENCY_INPUT_INTERVAL_MS : INPUT_INTERVAL_MS;
+  inputTimer = setInterval(() => {
+    const now = performance.now();
+    // Avoid duplicating a poll just performed by a video callback.
+    if (!latencyMode || now - lastInputPollAt >= interval / 2) pollInputAt(now);
+  }, interval);
+}
+scheduleInputPolling();
 setInterval(() => {
   measuredFps = decodedFrames;
   decodedFrames = 0;
+  if (active && firstPictureAt) showObservedVideo();
   if (active && !stopping && api && api.netReady() !== 1) {
     neutralInput();
+    retireVideo();
     stopping = true;
     active = false;
     connecting = false;
