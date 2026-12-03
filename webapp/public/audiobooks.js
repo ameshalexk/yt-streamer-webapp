@@ -889,7 +889,7 @@ function yieldPlayback({capture=false}={}) {
   const wasPending = !!pendingPlay;
   finishPlay("cancelled");
   stopSaveTimer();
-  clearStall();
+  if (requestedSeek === null) clearStall();
   audio.pause();
   if (wasPending) {
     resetSource();
@@ -1022,7 +1022,8 @@ audio.addEventListener("pause", () => {
   clockBaseline = null;
   clockConfirmed = false;
   stopSaveTimer();
-  clearStall();
+  // A pending seek still needs its own recovery deadline after a pause.
+  if (requestedSeek === null) clearStall();
   checkpoint();
   finishPlay("cancelled");
   showPlayAction("Play");

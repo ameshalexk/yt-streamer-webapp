@@ -431,6 +431,14 @@ try{
     await page.locator('#audiobookShowLibrary').click();
     await page.locator('#audiobookFilter').fill('nothing matches');
     assert.equal(await page.locator('#audiobookLibraryStatus').textContent(),'No audiobooks match your filter.');
+    const namedSecond=await page.evaluate(()=>window.YTStreamerAudiobooks.voice('Resume playing the Ada Example audiobook'));
+    assert.equal(namedSecond.status,'playing');
+    assert.equal(namedSecond.editionId,secondEdition.id);
+    assert.equal(namedSecond.sectionId,secondSections[0].id);
+    await page.evaluate(()=>window.YTStreamerAudiobooks.pauseForVoice());
+    const recentSecond=await page.evaluate(()=>window.YTStreamerAudiobooks.voice('Continue my audiobook'));
+    assert.equal(recentSecond.status,'playing');
+    assert.equal(recentSecond.editionId,secondEdition.id);
     console.log('PASS AB-27: author filter, honest empty state, silent book details, paused player reveal, Continue matches generic voice');passed++;
   }finally{await libraryCtx.context.close();contexts.delete(libraryCtx.context);}
   mediaRequests.length=0;
