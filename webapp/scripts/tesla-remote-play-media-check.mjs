@@ -412,7 +412,12 @@ try {
     "Explicit Retry did not restore the authenticated relay");
   await page.locator("#liveDisconnect").click();
   await see(() => !feature.active, "The retried session did not release the relay");
-  for (const profile of ["1080", "720"]) {
+  const expectedProfiles = {
+    "1080": [1, 4, 60, 0, 15000],
+    "720": [1, 3, 60, 0, 8000],
+    "720-latency": [1, 3, 60, 0, 5500],
+  };
+  for (const [profile, expected] of Object.entries(expectedProfiles)) {
     await page.goto(`${origin}${playerPath}`);
     await page.locator("#qualityBefore").selectOption(profile);
     await page.evaluate(async () => {
@@ -434,15 +439,20 @@ try {
       `${profile}p did not establish its Chiaki session`);
     await see(() => page.evaluate(() => window.sessionStartCalls.length > 0),
       `${profile}p did not call the pinned Chiaki session start function`);
-    const expected = profile === "1080" ? [1, 4, 60, 0, 15000] : [1, 3, 60, 0, 8000];
     assert.deepEqual(await page.evaluate(() => window.sessionStartCalls.at(-1).slice(3)), expected,
       `${profile}p60 must request its Chiaki resolution preset, frame rate, codec and bitrate`);
     await page.evaluate(() => Module.onEvent("connected", 0, ""));
+    if (profile === "720") {
+      await page.locator("#quality").selectOption("720-latency");
+      assert.equal(await page.locator("#qualityBefore").inputValue(), "720-latency");
+      assert.equal(await page.evaluate(() => window.sessionStartCalls.length), 1,
+        "Changing quality during playback must not restart the session");
+    }
     await page.locator("#liveDisconnect").click();
     await see(() => !feature.active, `${profile}p disconnect did not release the authenticated relay`);
   }
   assert.deepEqual(errors, []);
-  console.log(`PASS pinned WASM registration probe, fixture registration storage, explicit Wake, requested 1080p60/15Mbps, 720p60/8Mbps, 540p30/4.5Mbps profiles, controller focus/removal neutral state, H.264 320×180 decode, AudioWorklet peak ${peak.toFixed(3)}, disconnect, transport loss, and explicit retry.`);
+  console.log(`PASS pinned WASM registration probe, fixture registration storage, explicit Wake, requested 1080p60/15Mbps, 720p60/8Mbps, 720p60/5.5Mbps low latency, 540p30/4.5Mbps profiles, controller focus/removal neutral state, H.264 320×180 decode, AudioWorklet peak ${peak.toFixed(3)}, disconnect, transport loss, and explicit retry.`);
 } finally {
   await browser?.close();
   feature.close(server);

@@ -81,6 +81,7 @@ let decodedFrames = 0,
 const QUALITY_PROFILES = {
   540: { resolution: 2, fps: 30, bitrate: 4500 },
   720: { resolution: 3, fps: 60, bitrate: 8000 },
+  "720-latency": { resolution: 3, fps: 60, bitrate: 5500, latency: true },
   1080: { resolution: 4, fps: 60, bitrate: 15000 },
 };
 const hasQualityProfile = (value) => Object.hasOwn(QUALITY_PROFILES, value);
@@ -916,6 +917,7 @@ async function connect() {
       ? QUALITY_PROFILES[qualityDuring.value]
       : QUALITY_PROFILES[720];
     sessionFps = profile.fps;
+    latencyMode = profile.latency === true;
     if (
       api.sessionStart(
         consoleInfo.host,
