@@ -50,6 +50,18 @@ class ChiakiPackageCheck(unittest.TestCase):
         self.assertFalse(any(name.startswith("chiaki-ng-web/wasm/www/") for name in names))
         self.assertFalse(any(name.lower().endswith((".key", ".pem", ".sqlite", ".db")) for name in names))
 
+    def test_microphone_bindings_have_corresponding_source_patch(self) -> None:
+        relative = "build-patches/chiaki-web-microphone.patch"
+        manifest = json.loads((PACKAGE / "SOURCE-MANIFEST.json").read_text())
+        tracked_patch = Path(__file__).parents[1] / "scripts/chiaki-web-microphone.patch"
+        with tarfile.open(PACKAGE / manifest["source_bundle"]["file"], "r:gz") as archive:
+            bundled_patch = archive.extractfile("chiaki-ng-web/" + relative).read()
+        self.assertEqual(bundled_patch, tracked_patch.read_bytes())
+        self.assertEqual(hashlib.sha256(bundled_patch).hexdigest(), manifest["source_bundle"]["patches"][relative])
+        runtime_js = (PACKAGE / "chiaki.js").read_text()
+        for operation in ("enable", "status", "write"):
+            self.assertIn(f"_chiaki_wasm_session_mic_{operation}", runtime_js)
+
     def test_license_and_offer_material_exists(self) -> None:
         for name in (
             "AGPL_SOURCE_OFFER.md",

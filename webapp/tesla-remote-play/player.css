@@ -236,6 +236,22 @@ canvas {
   touch-action: manipulation;
 }
 .fullscreen-glyph { font-size: 30px; line-height: 1; }
+.stage-mic-live {
+  position: absolute;
+  top: calc(12px + var(--safe-top));
+  right: calc(12px + var(--safe-right));
+  z-index: 5;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: #ff9696;
+  background: rgb(0 0 0 / 80%);
+  pointer-events: none;
+}
+.stage-mic-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.stage-mic { right: calc(68px + var(--safe-right)); }
+.stage-mic[hidden] { display: none; }
+.stage-mic[aria-pressed="true"] { color: #ff9696; }
+.stage-mic[aria-pressed="true"] .mic-off-mark { display: none; }
 .video-stage.fullscreen-controls-idle .stage-fullscreen:not(:focus-visible) {
   opacity: 0;
   pointer-events: none;

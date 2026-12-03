@@ -82,8 +82,10 @@ def main() -> None:
     parser.add_argument("--dependencies", required=True, type=Path)
     parser.add_argument("--emscripten-root", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--mic-patch", type=Path, help="Exact applied browser microphone patch")
     args = parser.parse_args()
 
+    mic_patch = args.mic_patch.read_bytes() if args.mic_patch else None
     checkout = args.checkout.resolve()
     output = args.output.resolve()
     build_output = args.build_output.resolve()
@@ -126,6 +128,11 @@ def main() -> None:
         patch_info.size = len(PATCH)
         patch_info.mtime = 0
         archive.addfile(patch_info, io.BytesIO(PATCH))
+        if mic_patch is not None:
+            patch_info = tarfile.TarInfo("chiaki-ng-web/build-patches/chiaki-web-microphone.patch")
+            patch_info.size = len(mic_patch)
+            patch_info.mtime = 0
+            archive.addfile(patch_info, io.BytesIO(mic_patch))
         recipe = (
             "# Corresponding source build notes\n\n"
             f"Chiaki-NG Web Edition revision: {REVISION}\n"
@@ -139,6 +146,9 @@ def main() -> None:
             "The build invocation used CHIAKI_ENABLE_WASM=ON, PYTHON_EXECUTABLE, PROTOC, "
             "and CMAKE_BUILD_TYPE=Release.\n"
             "Node.js 26.9.0 serves the resulting wasm/chiaki.js and wasm/chiaki.wasm.\n"
+            + ("Apply build-patches/chiaki-web-microphone.patch with patch -p1 from the extracted source root.\n"
+               "Use -DCMAKE_C_FLAGS=-fmacro-prefix-map=<absolute-source>/external/opus=chiaki-ng-web/external/opus "
+               "to normalize compiler diagnostic paths.\n" if mic_patch else "")
         ).encode()
         recipe_info = tarfile.TarInfo("chiaki-ng-web/CORRESPONDING-SOURCE-BUILD.md")
         recipe_info.size = len(recipe)
@@ -184,6 +194,11 @@ def main() -> None:
             "target": "chiaki-wasm",
         },
     }
+    if mic_patch is not None:
+        manifest["source_bundle"]["patches"] = {
+            "build-patches/chiaki-web-microphone.patch": hashlib.sha256(mic_patch).hexdigest(),
+        }
+        manifest["source_bundle"]["includes"] += " Includes the applied browser microphone patch."
     for name in ("chiaki.js", "chiaki.wasm"):
         manifest["artifacts"][name] = {
             "sha256": sha256(output / name),

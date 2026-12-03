@@ -298,6 +298,7 @@ export function mountTeslaRemotePlay(app, {
   player.get("/player.js", asset("player.js", "text/javascript"));
   player.get("/player.css", asset("player.css", "text/css"));
   player.get("/audio-worklet.js", asset("audio-worklet.js", "text/javascript"));
+  player.get("/mic-worklet.js", asset("mic-worklet.js", "text/javascript"));
   player.get("/chiaki.js", asset(`${UPSTREAM}/chiaki.js`, "text/javascript"));
   player.get("/chiaki.wasm", asset(`${UPSTREAM}/chiaki.wasm`, "application/wasm"));
   player.get("/source", (_req, res) => {

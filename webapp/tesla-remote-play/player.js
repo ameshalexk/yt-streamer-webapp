@@ -9,6 +9,105 @@ const audioToggle = $("audioToggle");
 const qualityBefore = $("qualityBefore");
 const qualityDuring = $("quality");
 const fullscreenButton = $("fullscreen");
+const micToggle = $("micToggle");
+let micCaptureRequest = null, micSession = null, micConnected = false;
+function renderMic(detail) {
+  if (!micToggle) return;
+  const live = micSession?.nativeOn === true;
+  micToggle.setAttribute("aria-pressed", String(live));
+  micToggle.title = live ? "Mute microphone" : micSession ? "Cancel microphone setup" : "Turn on microphone";
+  const badge = $("micLive");
+  if (badge) badge.hidden = !live;
+  const status = $("micStatus");
+  if (status && detail) status.textContent = detail;
+}
+function disposeMic(session) {
+  if (!session) return;
+  if (session.node) {
+    session.node.port.onmessage = null;
+    session.node.port.close();
+  }
+  try { session.source?.disconnect(); session.node?.disconnect(); } catch {}
+  for (const track of session.stream?.getTracks() ?? []) track.stop();
+  void session.context?.close().catch(() => {});
+  if (session.nativeRequested) { try { api?.micSetEnabled(0); } catch {} }
+}
+function stopMic(detail = "Microphone off") {
+  const previous = micSession;
+  micSession = null;
+  disposeMic(previous);
+  renderMic(detail);
+}
+function micAvailable() {
+  return micConnected && !stopping && api?.micSetEnabled && api?.micStatus && api?.micWritePcm &&
+    micCaptureRequest && navigator.mediaDevices?.getUserMedia;
+}
+function refreshMic() {
+  if (micToggle) micToggle.hidden = !micAvailable();
+}
+async function toggleMic() {
+  if (micSession) return stopMic();
+  if (!micAvailable()) return;
+  const current = { nativeOn: false };
+  micSession = current;
+  renderMic("Waiting for microphone permission");
+  try {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    current.context = new Context({ sampleRate: 48000, latencyHint: "interactive" });
+    if (current.context.sampleRate !== 48000) throw Error("unsupported microphone rate");
+    const ready = Promise.all([
+      current.context.resume(),
+      current.context.audioWorklet.addModule("mic-worklet.js"),
+    ]);
+    // Handle an early worklet error even while a permission prompt is open.
+    void ready.catch(() => { if (micSession === current) stopMic("Microphone unavailable"); });
+    const stream = await micCaptureRequest(navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices));
+    if (micSession !== current) {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    current.stream = stream;
+    const tracks = stream.getAudioTracks();
+    if (!tracks.some(track => track.readyState === "live")) throw Error("no microphone track");
+    for (const track of tracks)
+      track.addEventListener("ended", () => {
+        if (micSession === current) stopMic("Microphone disconnected");
+      }, { once: true });
+    await ready;
+    if (micSession !== current || !micAvailable()) return;
+    current.source = current.context.createMediaStreamSource(stream);
+    current.node = new AudioWorkletNode(current.context, "remote-play-mic");
+    if (api.micSetEnabled(1) !== 0) throw Error("PS5 microphone unavailable");
+    current.nativeRequested = true;
+    const deadline = performance.now() + 1500;
+    for (;;) {
+      if (micSession !== current) return;
+      const status = api.micStatus();
+      if (status === 2) break;
+      if (status !== 1 || performance.now() >= deadline) throw Error("PS5 microphone unavailable");
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    current.nativeOn = true;
+    current.node.port.onmessage = ({ data }) => {
+      if (micSession !== current || !micAvailable()) return;
+      try {
+        if (!(data instanceof Int16Array) || data.length !== 480 ||
+            api.micWritePcm(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), data.length) !== 0) {
+          stopMic("Microphone stopped: PS5 audio connection unavailable");
+          return;
+        }
+        current.node.port.postMessage("ready");
+      } catch { stopMic("Microphone stopped"); }
+    };
+    current.source.connect(current.node);
+    current.node.connect(current.context.destination);
+    current.node.port.postMessage("ready");
+    renderMic("Microphone on");
+  } catch {
+    if (micSession === current) stopMic("Could not start microphone. Check browser permissions and try again.");
+  }
+}
+micToggle?.addEventListener("click", () => void toggleMic());
 const videoStage = document.querySelector(".video-stage");
 const player = $("player");
 const canvas = $("screen");
@@ -187,12 +286,14 @@ function showFullscreenControl() {
   fullscreenHideTimer = null;
   videoStage.classList.remove("fullscreen-controls-idle");
   fullscreenButton.inert = false;
+  if (micToggle) micToggle.inert = false;
   if (isVideoFullscreen()) {
     fullscreenHideTimer = setTimeout(() => {
       fullscreenHideTimer = null;
       if (!isVideoFullscreen()) return;
       videoStage.classList.add("fullscreen-controls-idle");
       fullscreenButton.inert = true;
+      if (micToggle) micToggle.inert = true;
     }, 5000);
   }
 }
@@ -584,6 +685,17 @@ function bindWasm() {
       ],
     ),
   };
+  if (typeof Module._chiaki_wasm_session_mic_enable === "function" &&
+      typeof Module._chiaki_wasm_session_mic_write === "function" &&
+      typeof Module._chiaki_wasm_session_mic_status === "function") {
+    api.micSetEnabled = Module.cwrap("chiaki_wasm_session_mic_enable", "number", ["number"]);
+    api.micStatus = Module.cwrap("chiaki_wasm_session_mic_status", "number", []);
+    api.micWritePcm = Module.cwrap("chiaki_wasm_session_mic_write", "number", ["array", "number"]);
+    void import("/teslamon-capture.js").then(({ requestTeslaMicrophone }) => {
+      micCaptureRequest = requestTeslaMicrophone;
+      refreshMic();
+    }).catch(() => {});
+  }
   Module.onLog = () => {};
   Module.onVideo = (ptr, size, lost) =>
     void onVideo(ptr, size, lost).catch(failure);
@@ -595,12 +707,17 @@ function bindWasm() {
   Module.onAudio = onAudio;
   Module.onEvent = (type) => {
     if (type === "connected") {
+      micConnected = true;
+      refreshMic();
       active = true;
       connecting = false;
       report("Connected · waiting for first picture");
       $("overlay").textContent = "Waiting for first picture…";
     }
     if (type === "quit") {
+      micConnected = false;
+      stopMic();
+      refreshMic();
       neutralInput();
       retireVideo();
       if (sessionStopListener) sessionStopListener();
@@ -643,6 +760,8 @@ function bindWasm() {
   };
 }
 function startFreshDocument(message, failed = false) {
+  micConnected = false;
+  stopMic();
   if (message) sessionStorage.setItem("tesla-remote-play-message", message);
   if (failed) sessionStorage.setItem("tesla-remote-play-failed", "1");
   location.replace(location.pathname + location.search);
@@ -998,6 +1117,9 @@ async function disconnect(
 ) {
   if (stopping) return;
   connectionAttempt++;
+  micConnected = false;
+  stopMic();
+  refreshMic();
   const waitingToConnect = connecting && !active;
   neutralInput();
   stopping = true;
@@ -1152,9 +1274,14 @@ window.addEventListener("gamepaddisconnected", (event) => {
 });
 window.addEventListener("blur", neutralInput);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) neutralInput();
+  if (document.hidden) {
+    stopMic();
+    neutralInput();
+  }
 });
 window.addEventListener("pagehide", () => {
+  micConnected = false;
+  stopMic();
   neutralInput();
   retireVideo();
   if (active)
