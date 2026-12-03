@@ -1,6 +1,6 @@
 import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261118-voice-playback1';
 import {interpretTeslaMon} from './teslamon-intent.js';
-import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=4';
+import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=5';
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
 import {parseTeslaMonVideoUrl} from './teslamon-video-url.js?v=20261105-universal1';
 import {createTeslaMonAura} from './teslamon-aura.js?v=20261118-aura-hold1';
@@ -859,7 +859,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       target===selected&&(!voice||epoch===micEpoch)&&
       (!voice||owner===null||owner===voiceOwner)&&(!document.hidden)&&(opened||allowClosed);
     try{
-      if(voice&&!videoOnly&&(window.YTStreamerAudiobooks?.matchesVoice(request)||isTeslaMonAudiobookResumeCommand(request))){
+      if(voice&&!videoOnly&&(isTeslaMonAudiobookResumeCommand(request)||await window.YTStreamerAudiobooks?.matchesVoice(request))){
         if(!current())return false;
         if(input.value.trim()===request)input.value='';
         auraStage('acting','Resolving audiobook · loading chapter…',{entry});

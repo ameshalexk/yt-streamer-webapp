@@ -1,0 +1,326 @@
+[
+  {
+    "ui": "classic",
+    "viewport": "320x568",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 296,
+      "minHeight": 99,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "new",
+    "viewport": "320x568",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 272,
+      "minHeight": 101,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "classic",
+    "viewport": "375x812",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 351,
+      "minHeight": 99,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "new",
+    "viewport": "375x812",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 327,
+      "minHeight": 101,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "classic",
+    "viewport": "390x844",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 366,
+      "minHeight": 99,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "new",
+    "viewport": "390x844",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 342,
+      "minHeight": 101,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "classic",
+    "viewport": "430x932",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 406,
+      "minHeight": 99,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "new",
+    "viewport": "430x932",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 382,
+      "minHeight": 101,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "classic",
+    "viewport": "iPad 1024x1366",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 648,
+      "minHeight": 102,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "new",
+    "viewport": "iPad 1024x1366",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 648,
+      "minHeight": 104,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "classic",
+    "viewport": "iPad landscape 1366x1024",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 648,
+      "minHeight": 102,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "new",
+    "viewport": "iPad landscape 1366x1024",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 648,
+      "minHeight": 104,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "classic",
+    "viewport": "mobile landscape 844x390",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 578,
+      "minHeight": 99,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "new",
+    "viewport": "mobile landscape 844x390",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 578,
+      "minHeight": 101,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "classic",
+    "viewport": "desktop 1440x900",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 648,
+      "minHeight": 102,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "new",
+    "viewport": "desktop 1440x900",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 648,
+      "minHeight": 104,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "classic",
+    "viewport": "Tesla wide 1920x720",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 648,
+      "minHeight": 102,
+      "clipped": 0,
+      "active": 1
+    }
+  },
+  {
+    "ui": "new",
+    "viewport": "Tesla wide 1920x720",
+    "chapterRows": {
+      "count": 81,
+      "groups": [
+        "Prologue",
+        "Part I",
+        "Part II",
+        "Part III",
+        "Part IV"
+      ],
+      "minWidth": 648,
+      "minHeight": 104,
+      "clipped": 0,
+      "active": 1
+    }
+  }
+]

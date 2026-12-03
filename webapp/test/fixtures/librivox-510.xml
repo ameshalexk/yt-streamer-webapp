@@ -1,0 +1,652 @@
+<?xml version="1.0" ?><rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:media="http://search.yahoo.com/mrss/" xmlns:creativeCommons="http://backend.userland.com/creativeCommonsRssModule" xmlns:atom="http://www.w3.org/2005/Atom" version="2.0">
+<channel>
+  <title><![CDATA[Tale of Two Cities, A by Charles Dickens (1812 - 1870)]]></title>
+  <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+  <atom:link rel="self" href="https://librivox.org/rss/510" />
+  <description><![CDATA[A Tale of Two Cities (1859) is a historical novel by Charles Dickens; it is moreover a moral novel strongly concerned with themes of guilt, shame, redemption and patriotism.<br /><br />The plot centers on the years leading up to French Revolution and culminates in the Jacobin Reign of Terror. It tells the story of two men, Charles Darnay and Sydney Carton, who look very alike but are entirely different in character.(Summary from Wikipedia)]]></description>
+  <!--<genre>project element=Genre</genre>-->
+  <language><![CDATA[en]]></language>
+  <itunes:type>serial</itunes:type>
+  <itunes:author>LibriVox</itunes:author>
+  <itunes:summary><![CDATA[A Tale of Two Cities (1859) is a historical novel by Charles Dickens; it is moreover a moral novel strongly concerned with themes of guilt, shame, redemption and patriotism.<br /><br />The plot centers on the years leading up to French Revolution and culminates in the Jacobin Reign of Terror. It tells the story of two men, Charles Darnay and Sydney Carton, who look very alike but are entirely different in character.(Summary from Wikipedia)]]></itunes:summary>
+  <itunes:owner>
+    <itunes:name>LibriVox</itunes:name>
+    <itunes:email>info@librivox.org</itunes:email>
+  </itunes:owner>
+  <itunes:category text="Arts">
+    <itunes:category text="Literature" />
+  </itunes:category>
+  <itunes:image href="https://archive.org/download/tale_two_cities_librivox/Tale_Two_Cities_1106.jpg" />  <!-- file loop -->
+    <item>
+    <title><![CDATA[I.I: The Period ]]></title>
+    <itunes:episode><![CDATA[1]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_01_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:06:49]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_01_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[I.II: The Mail ]]></title>
+    <itunes:episode><![CDATA[2]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_02_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:14:53]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_02_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[I.III: The Night Shadows ]]></title>
+    <itunes:episode><![CDATA[3]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_03_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:12:07]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_03_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[I.IV: The Preparation ]]></title>
+    <itunes:episode><![CDATA[4]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_04_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:29:57]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_04_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[I.V: The Wineshop ]]></title>
+    <itunes:episode><![CDATA[5]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_05_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:26:23]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_05_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[I.VI: The Shoemaker ]]></title>
+    <itunes:episode><![CDATA[6]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_06_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:23:42]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_06_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.I: Five Years Later ]]></title>
+    <itunes:episode><![CDATA[7]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_07_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:14:19]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_07_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.II: A Sight ]]></title>
+    <itunes:episode><![CDATA[8]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_08_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:17:55]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_08_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.III: A Disappointment ]]></title>
+    <itunes:episode><![CDATA[9]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_09_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:36:14]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_09_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.IV: Congratulatory ]]></title>
+    <itunes:episode><![CDATA[10]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_10_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:17:33]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_10_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.V: The Jackal ]]></title>
+    <itunes:episode><![CDATA[11]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_11_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:14:30]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_11_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.VI: Hundreds of People ]]></title>
+    <itunes:episode><![CDATA[12]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_12_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:26:20]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_12_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.VII: Monseigneur in Town ]]></title>
+    <itunes:episode><![CDATA[13]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_13_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:22:40]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_13_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.VIII: Monseigneur in the Country ]]></title>
+    <itunes:episode><![CDATA[14]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_14_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:13:37]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_14_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.IX: The Gorgon's Head ]]></title>
+    <itunes:episode><![CDATA[15]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_15_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:27:44]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_15_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.X: Two Promises ]]></title>
+    <itunes:episode><![CDATA[16]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_16_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:21:07]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_16_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XI: A Companion Picture ]]></title>
+    <itunes:episode><![CDATA[17]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_17_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:53]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_17_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XII: The Fellow of Delicacy ]]></title>
+    <itunes:episode><![CDATA[18]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_18_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:14:46]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_18_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XIII: The Fellow of no Delicacy ]]></title>
+    <itunes:episode><![CDATA[19]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_19_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:18:18]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_19_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XIV: The Honest Tradesman ]]></title>
+    <itunes:episode><![CDATA[20]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_20_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:24:56]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_20_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XV: Knitting ]]></title>
+    <itunes:episode><![CDATA[21]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_21_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:26:16]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_21_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XVI: Still Knitting ]]></title>
+    <itunes:episode><![CDATA[22]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_22_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:30:34]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_22_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XVII: One Night ]]></title>
+    <itunes:episode><![CDATA[23]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_23_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:11:53]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_23_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XVIII: Nine Days ]]></title>
+    <itunes:episode><![CDATA[24]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_24_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:16:57]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_24_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XIX: An Opinion ]]></title>
+    <itunes:episode><![CDATA[25]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_25_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:21:09]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_25_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XX: A Plea ]]></title>
+    <itunes:episode><![CDATA[26]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_26_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:07:25]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_26_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XXI: Echoing Footsteps ]]></title>
+    <itunes:episode><![CDATA[27]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_27_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:26:18]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_27_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XXII: The Sea Still Rises ]]></title>
+    <itunes:episode><![CDATA[28]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_28_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:13:01]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_28_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XXIII: Fire Rises ]]></title>
+    <itunes:episode><![CDATA[29]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_29_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:19:51]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_29_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[II.XXIV: Drawn to the Loadstone Rock ]]></title>
+    <itunes:episode><![CDATA[30]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_30_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:30:00]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_30_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.I: In Secret ]]></title>
+    <itunes:episode><![CDATA[31]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_31_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:26:31]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_31_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.II: The Grindstone ]]></title>
+    <itunes:episode><![CDATA[32]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_32_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:14:44]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_32_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.III: The Shadow ]]></title>
+    <itunes:episode><![CDATA[33]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_33_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:12:44]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_33_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.IV: Calm in Storm ]]></title>
+    <itunes:episode><![CDATA[34]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_34_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:15:02]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_34_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.V: The Woodsawyer ]]></title>
+    <itunes:episode><![CDATA[35]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_35_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:16:43]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_35_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.VI: Triumph ]]></title>
+    <itunes:episode><![CDATA[36]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_36_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:17:29]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_36_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.VII: A Knock at the Door ]]></title>
+    <itunes:episode><![CDATA[37]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_37_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:11:45]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_37_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.VIII: A Hand at Cards ]]></title>
+    <itunes:episode><![CDATA[38]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_38_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:30:26]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_38_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.IX: The Game Made ]]></title>
+    <itunes:episode><![CDATA[39]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_39_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:27:45]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_39_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.X: The Substance of the Shadow ]]></title>
+    <itunes:episode><![CDATA[40]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_40_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:35:49]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_40_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.XI: Dusk ]]></title>
+    <itunes:episode><![CDATA[41]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_41_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:09:15]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_41_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.XII: Darkness ]]></title>
+    <itunes:episode><![CDATA[42]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_42_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:19:30]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_42_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.XIII: Fiftytwo ]]></title>
+    <itunes:episode><![CDATA[43]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_43_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:23:52]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_43_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.XIV: The Knitting Done ]]></title>
+    <itunes:episode><![CDATA[44]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_44_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:28:16]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_44_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <item>
+    <title><![CDATA[III.XV: The Footsteps Die Out For Ever ]]></title>
+    <itunes:episode><![CDATA[45]]></itunes:episode>
+    <!--<reader>file element=reader</reader> -->
+    <link><![CDATA[https://librivox.org/a-tale-of-two-cities-by-charles-dickens/]]></link>
+            <enclosure url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_45_dickens_64kb.mp3" length="0" type="audio/mpeg" />
+  <itunes:explicit>No</itunes:explicit>
+  <itunes:block>No</itunes:block>
+  <itunes:duration>
+    <![CDATA[00:14:37]]>
+  </itunes:duration>
+  <!--<pubDate>file element=rss.pubDate</pubDate>-->
+  <media:content url="https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_45_dickens_64kb.mp3" type="audio/mpeg" />
+ </item>
+    <!-- end file loop -->
+</channel>
+</rss>

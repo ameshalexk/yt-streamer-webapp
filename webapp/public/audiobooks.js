@@ -1,11 +1,11 @@
-import { knownDuration, mergeIntervals, chapterGroups, restoreProgress, chapterRecord, timeSummary, rowProgress } from "./audiobook-progress.js";
-import { SEED_EDITION, createAudiobookVoiceRouter } from "./teslamon-audiobook-command.js?v=4";
+import { knownDuration, mergeIntervals, chapterGroups, restoreProgress, chapterRecord, reconcileChapterProgress, timeSummary, rowProgress } from "./audiobook-progress.js?v=5";
+import { SEED_EDITION, createAudiobookVoiceRouter, normalizeAudiobookText, resolveAudiobookRequest } from "./teslamon-audiobook-command.js?v=5";
 import { readAudiobookRecency, recordAudiobookPlay, observedAudiobookAdvance } from "./audiobook-recency.js";
-const EDITION_URL = "/api/audiobooks/editions/nietzsche-zarathustra";
-const BOOKMARK_KEY = "ytStreamerAudiobookBookmark";
-const PROGRESS_KEY = "ytStreamerAudiobookProgressV2";
+import { createAudiobookProgressStore } from "./audiobook-storage.js?v=5";
+const EDITIONS_URL = "/api/audiobooks/editions";
 const SAVE_INTERVAL_MS = 4000;
 const START_TIMEOUT_MS = 20000;
+const STALL_TIMEOUT_MS = 12000;
 const byId = (id) => document.getElementById(id);
 const setText = (el,value) => { if(el.textContent!==value) el.textContent=value; };
 
@@ -16,6 +16,18 @@ const status = byId("audiobookStatus");
 const retry = byId("audiobookRetry");
 const heading = byId("audiobooksHeading");
 const editionView = byId("audiobookEdition");
+const library = byId("audiobookLibrary");
+const libraryHeading = byId("audiobookLibraryHeading");
+const libraryStatus = byId("audiobookLibraryStatus");
+const libraryPlayer = byId("audiobookLibraryPlayer");
+const libraryFilter = byId("audiobookFilter");
+const showLibraryButton = byId("audiobookShowLibrary");
+const bookList = byId("audiobookBooks");
+const bookDetails = byId("audiobookBookDetails");
+const seekLimit = byId("audiobookSeekLimit");
+const recovery = byId("audiobookRecovery");
+const startOver = byId("audiobookStartOver");
+const unavailableChapterMessage = "Your saved chapter is unavailable. Choose another chapter below. Your saved position is kept.";
 const player = byId("audiobookPlayer");
 const chapter = byId("audiobookChapter");
 const progress = byId("audiobookProgress");
@@ -31,9 +43,11 @@ const nextButton = byId("audiobookNext");
 const rateSelect = byId("audiobookRate");
 const RATE_KEY = "ytStreamerAudiobookRate";
 const RATES = [0.75, 1, 1.25, 1.5, 2];
+const progressStore = createAudiobookProgressStore();
+const profileStorage = progressStore.getStorage();
 let rate = 1;
 try {
-  const saved = Number(localStorage.getItem(RATE_KEY));
+  const saved = Number(profileStorage.getItem(RATE_KEY));
   if (RATES.includes(saved)) rate = saved;
 } catch {}
 rateSelect.value = String(rate);
@@ -48,12 +62,25 @@ const stepButtons = [
 ];
 
 let catalog;
-let catalogRequest;
+let editions = [SEED_EDITION];
+let registryReady = false;
+let registryRequest;
+const editionRequests = new Map();
+let metadataRetry;
+let browsedEdition;
+let missingBookmark = false;
+let viewRevision = 0;
 let section;
 let position = 0;
 let duration = 0;
 let loadedSection;
+let loadedUrl;
 let hasMetadata = false;
+let restoreOffset = null;
+let restoreSeekIssued = false;
+let requestedSeek = null;
+let stallTimer;
+let playbackFailed = false;
 let intent = 0;
 let pendingPlay;
 let blockedTarget;
@@ -64,15 +91,16 @@ let voiceStartup;
 let voiceRouter;
 let saveTimer;
 let openView = false;
-let lastSaved;
 let bookProgress;
-let lastProgressJSON;
 const chapterRows = new Map();
 const chapterList = byId("audiobookChapterList");
 const rowsContainer = byId("audiobookChapterRows");
 
-function readLocal(key) {
-  try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+function updateStorageStatus() {
+  const storageStatus = byId("audiobookStorageStatus");
+  const { sessionOnly, message } = progressStore.getStatus();
+  storageStatus.hidden = !sessionOnly;
+  setText(storageStatus, message || "");
 }
 function recordCurrent(current = position) {
   if (!bookProgress || !section) return;
@@ -87,6 +115,15 @@ function recordCurrent(current = position) {
   bookProgress.chapters[section.id] = { position: Math.max(0,current), finished: old.finished,
     intervals: mergeIntervals(intervals,duration) };
 }
+function claimProgress() {
+  const { claimedAt, previousOwner } = progressStore.claimPlayback();
+  if (previousOwner && previousOwner !== progressStore.sessionId) {
+    const { modern, legacy } = progressStore.read(catalog);
+    reconcileChapterProgress(bookProgress, restoreProgress(catalog, modern, legacy));
+    for (const item of catalog.sections) renderRow(item);
+  }
+  return claimedAt;
+}
 function renderRow(item, current) {
   const ui = chapterRows.get(item.id);
   if (!ui) return;
@@ -98,7 +135,7 @@ function renderRow(item, current) {
   if(!active) ui.button.removeAttribute("aria-current");
   if(active) ui.button.setAttribute("aria-current","true");
   ui.button.classList.toggle("is-current",active);
-  setText(ui.state,(active?"Current · ":"")+label);
+  setText(ui.state,(active?"Current · ":"")+(item.enclosureUrl ? label : "Unavailable from LibriVox"));
   setText(ui.times,formatTime(snapshot.position)+" / "+formatTime(len)+" · "+(percent===null?"—":Math.round(percent)+"%"));
   ui.bar.max=100;
   if(percent===null) ui.bar.removeAttribute("value"); else ui.bar.value=percent;
@@ -116,6 +153,7 @@ function buildChapterList() {
     for(const item of group.sections) {
       const button=document.createElement("button");
       button.type="button"; button.className="audiobook-row"; button.dataset.sectionId=item.id;
+      button.disabled = !item.enclosureUrl;
       const title=document.createElement("span"); title.className="audiobook-row-title"; title.textContent=item.number+" · "+item.title;
       const state=document.createElement("span"); state.className="audiobook-row-state";
       const times=document.createElement("span"); times.className="audiobook-row-times";
@@ -139,9 +177,18 @@ function renderSummary(current) {
   renderRow(section,current);
 }
 function chooseChapter(item, focus=false) {
+  if (!item.enclosureUrl) return;
   if (blockedTarget || pendingPlay || voiceStartup) yieldPlayback();
   voiceRouter?.clearChoice();
-  if(item!==section) { intent++; checkpoint(); selectSection(item); saveBookmark(); }
+  if (item !== section || missingBookmark) {
+    intent++;
+    checkpoint();
+    claimProgress();
+    missingBookmark = false;
+    selectSection(item);
+    showPlayAction(position > 0 ? "Resume" : "Play");
+    saveBookmark();
+  }
   revealPlayer();
   if(focus) chapter.focus({preventScroll:true});
 }
@@ -161,8 +208,20 @@ function formatTime(seconds, hours = false) {
 
 function canSeek() {
   return isActiveSource() && Number.isFinite(duration) && duration > 0 &&
-    audio.seekable.length > 0 && audio.seekable.start(0) <= 0.1 &&
-    audio.seekable.end(audio.seekable.length - 1) >= duration - 0.1;
+    audio.seekable.length === 1 && audio.seekable.start(0) <= 0.1 &&
+    audio.seekable.end(0) >= duration - 0.1;
+}
+
+function seekableAt(target) {
+  for (let i = 0; i < audio.seekable.length; i++) {
+    if (audio.seekable.start(i) <= target + 0.05 && audio.seekable.end(i) >= target - 0.05) return true;
+  }
+  return false;
+}
+
+function renderSeekLimit() {
+  seekLimit.hidden = !isActiveSource() || !knownDuration(duration) || canSeek();
+  setText(seekLimit, "The source does not currently support seeking across this chapter.");
 }
 
 function clampTime(value) {
@@ -188,12 +247,19 @@ function renderTime(current = position) {
   seek.setAttribute("aria-disabled", String(!enabled));
   for (const [button] of stepButtons) button.disabled = !enabled;
   renderSummary(current);
+  renderSeekLimit();
+}
+
+function neighbor(delta) {
+  const index = catalog.sections.indexOf(section);
+  for (let i = index + delta; i >= 0 && i < catalog.sections.length; i += delta) {
+    if (catalog.sections[i].enclosureUrl) return catalog.sections[i];
+  }
 }
 
 function renderNeighbors() {
-  const index = catalog.sections.indexOf(section);
   for (const [button, delta, label] of [[previous, -1, "Previous"], [nextButton, 1, "Next"]]) {
-    const target = catalog.sections[index + delta];
+    const target = neighbor(delta);
     button.disabled = !target;
     button.textContent = target ? `${label}: ${target.title}` : label;
     button.title = target?.title || "";
@@ -235,13 +301,16 @@ function pointerTarget(x) {
 function commitSeek(value) {
   if (!canSeek()) return;
   const target = clampTime(value);
+  if (!audio.seeking && Math.abs(audio.currentTime - target) < 0.001) return;
+  // Record ownership at the gesture, before a late seek completion can run.
+  claimProgress();
   blockedTarget = undefined;
   finished = false;
   endedHandled = false;
-  position = target;
+  requestedSeek = target;
   audio.currentTime = target;
-  renderTime();
-  saveBookmark();
+  renderTime(target);
+  scheduleStall();
 }
 
 function stepBy(delta) {
@@ -252,12 +321,14 @@ function stepBy(delta) {
 }
 
 function navigate(delta) {
-  const target = catalog.sections[catalog.sections.indexOf(section) + delta];
+  const target = neighbor(delta);
   if (!target) return;
   const playing = wantPlaying;
   voiceRouter?.clearChoice();
   intent++;
   checkpoint();
+  claimProgress();
+  missingBookmark = false;
   selectSection(target);
   saveBookmark();
   if (playing) void startPlayback();
@@ -319,29 +390,25 @@ rateSelect.addEventListener("change", () => {
   if (!RATES.includes(selected)) return;
   rate = selected;
   applyRate();
-  try { localStorage.setItem(RATE_KEY, String(rate)); } catch {}
+  profileStorage.setItem(RATE_KEY, String(rate));
+  updateStorageStatus();
   renderSummary(isActiveSource() ? audio.currentTime : position);
 });
 
 function saveBookmark() {
-  if(!section || !bookProgress) return;
+  if (!section || !bookProgress || missingBookmark) return;
   recordCurrent(position);
   bookProgress.activeSectionId=section.id;
   bookProgress.bookFinished=finished;
   const bookmark = { version: 1, editionId: catalog.edition.id, sectionId: section.id, position, ...(finished ? { finished: true } : {}) };
   bookProgress.legacyMirror=bookmark;
-  try {
-    const encoded=JSON.stringify(bookProgress);
-    if(encoded!==lastProgressJSON){localStorage.setItem(PROGRESS_KEY,encoded);lastProgressJSON=encoded;}
-    if(lastSaved?.sectionId!==section.id || lastSaved.position!==position || !!lastSaved.finished!==finished){
-      localStorage.setItem(BOOKMARK_KEY, JSON.stringify(bookmark));lastSaved=bookmark;
-    }
-  } catch {}
+  progressStore.save({ modern: bookProgress, legacy: bookmark });
+  updateStorageStatus();
   renderSummary(position);
 }
 
 function isSelectedResource() {
-  return loadedSection && loadedSection === section && audio.currentSrc === section.enclosureUrl;
+  return loadedSection && loadedSection === section && audio.currentSrc === loadedUrl;
 }
 
 function isActiveSource() {
@@ -349,7 +416,8 @@ function isActiveSource() {
 }
 
 function checkpoint() {
-  if (!isActiveSource() || audio.seeking || !Number.isFinite(audio.currentTime)) return;
+  if (!isActiveSource() || audio.error || audio.seeking || restoreOffset !== null || requestedSeek !== null ||
+      !Number.isFinite(audio.currentTime)) return;
   position = audio.currentTime;
   renderTime();
   saveBookmark();
@@ -372,16 +440,22 @@ function finishPlay(result) {
 function showPlayAction(text = "Play") {
   playAction.textContent = text;
   playAction.hidden = false;
+  playAction.disabled = missingBookmark || !section?.enclosureUrl;
   audio.hidden = true;
 }
 
 function resetSource() {
   stopSaveTimer();
+  clearStall();
   // Invalidate the old source before load() aborts its pending media events.
   hasMetadata = false;
   clockBaseline = null;
   clockConfirmed = false;
+  restoreOffset = null;
+  restoreSeekIssued = false;
+  requestedSeek = null;
   loadedSection = undefined;
+  loadedUrl = undefined;
   audio.pause();
   audio.removeAttribute("src");
   audio.load();
@@ -391,6 +465,9 @@ function selectSection(next, offset = chapterRecord(bookProgress,next.id).positi
   const old=section;
   cancelGesture();
   wantPlaying = false;
+  playbackFailed = false;
+  recovery.hidden = true;
+  startOver.hidden = true;
   blockedTarget = undefined;
   clockBaseline = null;
   clockConfirmed = false;
@@ -414,67 +491,241 @@ function selectSection(next, offset = chapterRecord(bookProgress,next.id).positi
 }
 
 function revealPlayer() {
+  showPlayer();
   player.scrollIntoView({ block: "start", inline: "nearest" });
 }
 
-function loadCatalog() {
-  if (catalog) return Promise.resolve(true);
-  if (catalogRequest) return catalogRequest;
-  retry.hidden = true;
-  status.textContent = "Loading audiobook…";
-  catalogRequest = (async () => {
+function loadRegistry() {
+  if (registryReady) return Promise.resolve(true);
+  if (registryRequest) return registryRequest;
+  registryRequest = (async () => {
     try {
-      const response = await fetch(EDITION_URL, { cache: "no-store" });
-      if (!response.ok) throw new Error("Audiobook metadata unavailable");
-      const data = await response.json();
-      if (!data.edition?.id || !data.sections?.length) throw new Error("Audiobook has no chapters");
-      catalog = data;
-      heading.textContent = catalog.edition.title;
-      byId("audiobookAuthor").textContent = catalog.edition.author;
-      const bookmark = readLocal(BOOKMARK_KEY);
-      lastSaved = bookmark;
-      bookProgress = restoreProgress(catalog,readLocal(PROGRESS_KEY),bookmark);
-      buildChapterList();
-      const saved = catalog.sections.find((item) => item.id === bookProgress.activeSectionId);
-      selectSection(saved || catalog.sections[0]);
-      for(const item of catalog.sections) renderRow(item);
-      if (saved && bookProgress.bookFinished && saved === catalog.sections.at(-1)) {
-        finished = true;
-        status.textContent = "Book finished";
-        showPlayAction("Replay book");
-      }
-      seek.before(status);
-      player.prepend(heading, byId("audiobookAuthor"));
-      editionView.hidden = false;
+      const response = await fetch(EDITIONS_URL, { cache: "no-store" });
+      const data = response.ok ? await response.json() : null;
+      if (!Array.isArray(data?.editions) || !data.editions.length) return false;
+      editions = data.editions;
+      registryReady = true;
       return true;
     } catch {
-      status.textContent = "Couldn’t load audiobook chapters from LibriVox.";
-      retry.hidden = false;
       return false;
     } finally {
-      catalogRequest = undefined;
+      registryRequest = undefined;
     }
   })();
-  return catalogRequest;
+  return registryRequest;
+}
+
+function fetchEdition(id, refresh) {
+  if (editionRequests.has(id)) return editionRequests.get(id);
+  const key = id === SEED_EDITION.id ? "nietzsche-zarathustra" : id;
+  const request = (async () => {
+    try {
+      const response = await fetch(EDITIONS_URL + "/" + encodeURIComponent(key) + (refresh ? "?refresh=1" : ""),
+        { cache: "no-store" });
+      if (!response.ok) throw new Error("Edition unavailable");
+      const data = await response.json();
+      if (data.edition?.id !== id || !data.sections?.length) throw new Error("Edition has no chapters");
+      return data;
+    } finally {
+      editionRequests.delete(id);
+    }
+  })();
+  editionRequests.set(id, request);
+  return request;
+}
+
+function showPlayer() {
+  library.hidden = true;
+  editionView.hidden = !catalog;
+  showLibraryButton.hidden = false;
+  status.after(retry);
+}
+
+function applyEdition(data) {
+  // Stop the old resource before changing the catalog used by bookmarks.
+  if (loadedSection) resetSource();
+  catalog = data;
+  section = undefined;
+  heading.textContent = catalog.edition.title;
+  byId("audiobookAuthor").textContent = catalog.edition.author;
+  const { modern, legacy: bookmark } = progressStore.read(catalog);
+  bookProgress = restoreProgress(catalog, modern, bookmark);
+  const saved = catalog.sections.find(item => item.id === bookProgress.activeSectionId && item.enclosureUrl);
+  const fallback = catalog.sections.find(item => item.enclosureUrl) || catalog.sections[0];
+  missingBookmark = !!bookProgress.unavailableSectionId || (!saved && !!(modern?.activeSectionId || bookmark?.sectionId));
+  buildChapterList();
+  selectSection(saved || fallback);
+  for (const item of catalog.sections) renderRow(item);
+  if (missingBookmark) {
+    status.textContent = unavailableChapterMessage;
+    showPlayAction("Choose a chapter");
+    recovery.hidden = false;
+  } else if (!fallback.enclosureUrl) {
+    status.textContent = "LibriVox has no playable chapters for this edition.";
+    recovery.hidden = false;
+  } else if (saved && bookProgress.bookFinished && saved === catalog.sections.at(-1)) {
+    finished = true;
+    status.textContent = "Book finished";
+    showPlayAction("Replay book");
+  }
+  seek.before(status);
+  player.prepend(heading, byId("audiobookAuthor"));
+  player.append(showLibraryButton);
+  updateStorageStatus();
+  showPlayer();
+}
+
+async function loadEdition(id, { refresh = false, current = () => true } = {}) {
+  if (catalog?.edition.id === id && !refresh) return current();
+  const expected = intent;
+  const view = viewRevision;
+  retry.hidden = true;
+  const inLibrary = !library.hidden;
+  const notice = inLibrary ? libraryStatus : status;
+  notice.textContent = "Loading audiobook…";
+  try {
+    const data = await fetchEdition(id, refresh);
+    if (!openView || intent !== expected || viewRevision !== view || !current()) return false;
+    checkpoint();
+    if (inLibrary) libraryStatus.textContent = "";
+    applyEdition(data);
+    return true;
+  } catch {
+    if (!openView || intent !== expected || viewRevision !== view || !current()) return false;
+    notice.textContent = "Couldn’t load audiobook chapters from LibriVox.";
+    metadataRetry = () => loadEdition(id, { refresh, current: () => !inLibrary || browsedEdition?.id === id });
+    retry.hidden = false;
+    return false;
+  }
 }
 
 function open() {
   shell.open();
   openView = true;
-  return loadCatalog();
+  void loadRegistry();
+  if (catalog) {
+    showPlayer();
+    return Promise.resolve(true);
+  }
+  return loadEdition(SEED_EDITION.id);
 }
 
-function failPlayback() {
+function renderBooks() {
+  const filter = normalizeAudiobookText(libraryFilter.value);
+  const results = editions.filter(edition => normalizeAudiobookText(edition.title).includes(filter) ||
+    normalizeAudiobookText(edition.author).includes(filter));
+  bookList.replaceChildren();
+  for (const edition of results) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "audiobook-card";
+    button.dataset.editionId = edition.id;
+    const title = document.createElement("span");
+    title.className = "audiobook-row-title";
+    title.textContent = edition.title;
+    const author = document.createElement("span");
+    author.className = "audiobook-reader";
+    author.textContent = edition.author;
+    button.append(title, author);
+    button.addEventListener("click", () => {
+      intent++;
+      retry.hidden = true;
+      browsedEdition = edition;
+      bookDetails.hidden = false;
+      byId("audiobookBookTitle").textContent = edition.title;
+      byId("audiobookBookAuthor").textContent = edition.author;
+      byId("audiobookBookTitle").focus();
+    });
+    bookList.append(button);
+  }
+  libraryStatus.textContent = results.length ? "" : "No audiobooks match your filter.";
+}
+
+async function showLibrary() {
+  if (library.hidden) viewRevision++;
+  library.hidden = false;
+  editionView.hidden = true;
+  showLibraryButton.hidden = true;
+  if (!catalog) status.textContent = "";
+  libraryPlayer.hidden = !catalog;
+  libraryStatus.after(retry);
+  retry.hidden = true;
+  libraryHeading.focus();
+  renderBooks();
+  if (!await loadRegistry() && openView && !library.hidden) {
+    libraryStatus.textContent = "Couldn’t load the full audiobook library.";
+    metadataRetry = showLibrary;
+    retry.hidden = false;
+  } else if (openView && !library.hidden) {
+    renderBooks();
+  }
+}
+
+libraryFilter.addEventListener("input", () => {
+  browsedEdition = undefined;
+  bookDetails.hidden = true;
+  renderBooks();
+});
+showLibraryButton.addEventListener("click", () => void showLibrary());
+libraryPlayer.addEventListener("click", () => {
+  viewRevision++;
+  showPlayer();
+  revealPlayer();
+  chapter.focus({ preventScroll: true });
+});
+byId("audiobookOpenBook").addEventListener("click", async () => {
+  const selected = browsedEdition;
+  if (!selected) return;
+  if (catalog?.edition.id !== selected.id) {
+    yieldPlayback();
+    if (!await loadEdition(selected.id, { current: () => browsedEdition === selected && !library.hidden })) return;
+  }
+  showPlayer();
+  revealPlayer();
+  chapter.focus({ preventScroll: true });
+});
+byId("audiobookContinue").addEventListener("click", () => {
+  const choice = resolveAudiobookRequest({ kind: "generic" }, editions, voiceProgress);
+  if (choice.status !== "resolved") {
+    libraryStatus.textContent = choice.message;
+    return;
+  }
+  void resumeVoiceEdition(choice.edition.id, { replay: choice.replay });
+});
+
+function failPlayback({ unsupportedSeek = false } = {}) {
+  if (!loadedSection) return;
   wantPlaying = false;
   blockedTarget = undefined;
   cancelGesture();
-  checkpoint();
+  // No checkpoint here: an interrupted seek or a demuxer error may reset the clock.
+  if (clockConfirmed) saveBookmark();
   finishPlay("error");
   resetSource();
   audio.currentTime = position;
-  status.textContent = "Playback failed · "+section.number+" · "+section.title+". Retry required.";
+  playbackFailed = true;
+  status.textContent = unsupportedSeek ?
+    "The source could not seek to this position. Retry or start the chapter from the beginning." :
+    "Playback failed · "+section.number+" · "+section.title+". Retry required.";
+  recovery.hidden = false;
+  startOver.hidden = !unsupportedSeek;
   showPlayAction("Retry chapter");
   renderTime();
+}
+
+function clearStall() {
+  clearTimeout(stallTimer);
+  stallTimer = undefined;
+}
+
+function scheduleStall() {
+  if (stallTimer || !loadedSection) return;
+  stallTimer = setTimeout(() => {
+    stallTimer = undefined;
+    if (wantPlaying || requestedSeek !== null) {
+      failPlayback({ unsupportedSeek: restoreOffset !== null && hasMetadata && !seekableAt(restoreOffset) });
+    }
+  }, STALL_TIMEOUT_MS);
 }
 
 function selectedTarget() {
@@ -482,11 +733,19 @@ function selectedTarget() {
     editionId: catalog.edition.id, title: catalog.edition.title,
     sectionId: section.id, chapter: section.number+" · "+section.title, position, rate };
 }
+function mediaUrl(enclosure) {
+  const url = new URL(enclosure);
+  // Moonshine's isolated page needs CORS on each media redirect. Archive.org
+  // serves the same published path with CORS after its initial www redirect.
+  if (globalThis.crossOriginIsolated && url.hostname === "www.archive.org") url.hostname = "archive.org";
+  return url.href;
+}
 function validVoice(context) {
   return !document.hidden && !context?.signal?.aborted && context?.isCurrent?.() !== false;
 }
-function startPlayback(context) {
+function startPlayback(context, { automatic = false } = {}) {
   if (context && !validVoice(context)) return Promise.resolve({status:"cancelled"});
+  if (missingBookmark || !section?.enclosureUrl) return Promise.resolve({ status: "error" });
   if (pendingPlay) return pendingPlay.result;
   if (context && blockedTarget?.sectionId === section.id)
     return Promise.resolve({status:"blocked", ...blockedTarget});
@@ -495,10 +754,12 @@ function startPlayback(context) {
   shell.claimPlayback();
   blockedTarget = undefined;
   if (finished) {
-    selectSection(catalog.sections[0],0);
+    selectSection(catalog.sections.find(item => item.enclosureUrl),0);
     saveBookmark();
   }
   wantPlaying = true;
+  playbackFailed = false;
+  recovery.hidden = true;
   clockConfirmed = false;
   clockBaseline = null;
   endedHandled = false;
@@ -510,15 +771,23 @@ function startPlayback(context) {
     saveBookmark();
   }
   const alreadyStarted = isActiveSource() && !audio.paused;
-  const attempt = { target: selectedTarget(), context, signal: context?.signal };
+  const attempt = { target: selectedTarget(), context, signal: context?.signal, automatic };
   attempt.result = new Promise((resolve) => { attempt.resolve = resolve; });
   pendingPlay = attempt;
   attempt.abort = () => { if (pendingPlay === attempt) yieldPlayback(); };
   attempt.signal?.addEventListener("abort",attempt.abort,{once:true});
-  attempt.timer = setTimeout(() => { if (pendingPlay === attempt) failPlayback(); }, START_TIMEOUT_MS);
+  attempt.timer = setTimeout(() => {
+    if (pendingPlay === attempt) {
+      failPlayback({ unsupportedSeek: restoreOffset !== null && hasMetadata && !seekableAt(restoreOffset) });
+    }
+  }, START_TIMEOUT_MS);
   if (loadedSection !== section) {
     loadedSection = section;
-    audio.src = section.enclosureUrl;
+    loadedUrl = mediaUrl(section.enclosureUrl);
+    restoreOffset = position > 0 ? position : null;
+    restoreSeekIssued = false;
+    if (globalThis.crossOriginIsolated) audio.crossOrigin = "anonymous";
+    audio.src = loadedUrl;
     audio.currentTime = position;
   }
   applyRate();
@@ -557,31 +826,41 @@ function resume() {
 }
 
 function voiceProgress(id) {
-  const recent = readAudiobookRecency(localStorage)[id];
-  const modern = bookProgress?.editionId === id ? bookProgress : readLocal(PROGRESS_KEY);
-  const legacy = readLocal(BOOKMARK_KEY);
-  return {...recent, bookFinished: modern?.editionId === id && modern?.version === 2 ?
-    !!modern.bookFinished : legacy?.editionId === id && legacy.finished && legacy.sectionId === id+"-80"};
+  const recent = readAudiobookRecency(profileStorage)[id];
+  const { modern, legacy } = progressStore.peek(id);
+  return {...recent, bookFinished: modern?.version === 2 ?
+    !!modern.bookFinished : legacy?.finished && legacy.sectionId === id+"-80"};
 }
 async function resumeVoiceEdition(id,context) {
-  if (id !== SEED_EDITION.id || !validVoice(context)) return {status:"cancelled"};
-  if (voiceStartup) return voiceStartup.result;
-  if (!context.replay && blockedTarget) return {status:"blocked",...blockedTarget};
-  if (!context.replay && clockConfirmed && Date.now()-lastClockAdvance<2500 && isActiveSource() && !audio.paused && !audio.seeking && wantPlaying)
-    return {status:"already-playing",...selectedTarget()};
+  if (!validVoice(context)) return {status:"cancelled"};
+  if (voiceStartup?.id === id) return voiceStartup.result;
+  if (catalog?.edition.id !== id || context.replay) yieldPlayback();
+  shell.open();
+  openView = true;
+  if (!context.replay && blockedTarget?.editionId === id) {
+    revealPlayer();
+    return {status:"blocked",...blockedTarget};
+  }
   const expected = intent;
-  shell.claimPlayback();
-  const request = {result:null};
+  const request = { id, result: null };
   voiceStartup = request;
   request.result = (async () => {
-    const ready = open();
-    if (!await ready) return {status:"error"};
+    const ready = catalog?.edition.id === id || await loadEdition(id, { current: () => validVoice(context) });
     if (!openView || intent !== expected || !validVoice(context)) return {status:"cancelled"};
-    if (catalog.edition.id !== id) return {status:"error"};
+    if (!ready) return {status:"error"};
     if (context.replay) {
+      const first = catalog.sections.find(item => item.enclosureUrl);
+      if (!first) return { status: "error" };
       checkpoint();
-      selectSection(catalog.sections[0],0);
-      saveBookmark();
+      missingBookmark = false;
+      selectSection(first,0);
+    } else if (!wantPlaying) {
+      const { modern, legacy } = progressStore.read(catalog);
+      const latest = restoreProgress(catalog, modern, legacy);
+      if ((modern || legacy) && (latest.activeSectionId !== section.id ||
+          Math.abs(chapterRecord(latest, section.id).position - position) > 0.5)) {
+        applyEdition(catalog);
+      }
     }
     revealPlayer();
     return startPlayback(context);
@@ -590,7 +869,7 @@ async function resumeVoiceEdition(id,context) {
   finally { if (voiceStartup === request) voiceStartup = undefined; }
 }
 voiceRouter = createAudiobookVoiceRouter({
-  editions:()=>[SEED_EDITION], progress:voiceProgress, resume:resumeVoiceEdition
+  editions:()=>editions, progress:voiceProgress, resume:resumeVoiceEdition
 });
 
 function yieldPlayback({capture=false}={}) {
@@ -610,6 +889,7 @@ function yieldPlayback({capture=false}={}) {
   const wasPending = !!pendingPlay;
   finishPlay("cancelled");
   stopSaveTimer();
+  clearStall();
   audio.pause();
   if (wasPending) {
     resetSource();
@@ -624,12 +904,25 @@ function close() {
   yieldPlayback();
 }
 
+function restorePosition() {
+  if (restoreOffset === null || audio.seeking || !seekableAt(restoreOffset)) return;
+  if (Math.abs(audio.currentTime - restoreOffset) <= 0.5) {
+    restoreOffset = null;
+    clearStall();
+    if (!audio.paused) clockBaseline = audio.currentTime;
+  } else if (!restoreSeekIssued) {
+    restoreSeekIssued = true;
+    audio.currentTime = restoreOffset;
+  }
+}
+
 audio.addEventListener("loadedmetadata", () => {
   if (!isSelectedResource() || audio.readyState < 1) return;
   if (Number.isFinite(audio.duration) && audio.duration > 0) duration = audio.duration;
   position = clampTime(position);
-  if (Math.abs(audio.currentTime - position) > 0.05) audio.currentTime = position;
+  if (restoreOffset !== null) restoreOffset = position;
   hasMetadata = true;
+  restorePosition();
   applyRate();
   renderTime();
 });
@@ -651,29 +944,53 @@ audio.addEventListener("playing", () => {
 });
 
 audio.addEventListener("waiting", () => {
-  if (isActiveSource() && !audio.paused && audio.readyState < 3) status.textContent = "Buffering…";
+  if (!isSelectedResource() || (!wantPlaying && requestedSeek === null) || audio.readyState >= 3) return;
+  status.textContent = "Buffering…";
+  scheduleStall();
+});
+
+audio.addEventListener("stalled", () => {
+  if (!isSelectedResource() || (!wantPlaying && requestedSeek === null)) return;
+  // A stalled background fetch is harmless while buffered playback advances.
+  if (audio.readyState < 3 || audio.seeking || restoreOffset !== null) {
+    status.textContent = "Connection stalled · waiting for audio…";
+    scheduleStall();
+  }
 });
 
 audio.addEventListener("timeupdate", () => {
   if (!isActiveSource()) return;
+  if (restoreOffset !== null) {
+    restorePosition();
+    if (restoreOffset !== null) return;
+  }
   if (Number.isFinite(audio.currentTime)) {
     // Reflect native scrubbing immediately, but persist only committed seeks.
     const current = audio.currentTime;
-    recordCurrent(current);
+    if (!audio.seeking && requestedSeek === null) {
+      if (clockConfirmed) position = current;
+      recordCurrent(current);
+    }
     renderTime(current);
   }
-  if (!wantPlaying || audio.paused || audio.seeking) return;
+  if (!wantPlaying || audio.paused || audio.seeking || requestedSeek !== null) return;
   if (pendingPlay?.context && !validVoice(pendingPlay.context)) { yieldPlayback(); return; }
   if (observedAudiobookAdvance({baseline:clockBaseline,current:audio.currentTime,
     paused:audio.paused,seeking:audio.seeking,played:audio.played})) {
     lastClockAdvance = Date.now();
+    clearStall();
     if (!clockConfirmed) {
       clockConfirmed = true;
-      recordAudiobookPlay(localStorage,catalog.edition.id,section.id,rate);
+      // Auto-advance keeps the previous session's fence. It must not acquire
+      // ownership from a different tab that the listener started meanwhile.
+      if (!pendingPlay?.automatic) {
+        const playedAt = claimProgress();
+        recordAudiobookPlay(profileStorage,catalog.edition.id,section.id,rate,playedAt);
+      }
       position = audio.currentTime;
       saveBookmark();
     }
-    status.textContent = "Playing";
+    setText(status, "Playing");
     finishPlay("playing");
   }
   clockBaseline = audio.currentTime;
@@ -685,16 +1002,27 @@ audio.addEventListener("seeking", () => {
 
 audio.addEventListener("seeked", () => {
   if (!isActiveSource() || audio.seeking) return;
+  if (restoreOffset !== null) {
+    restorePosition();
+    if (restoreOffset !== null) return;
+  }
+  if (requestedSeek !== null && Math.abs(audio.currentTime - requestedSeek) > 1) {
+    failPlayback({ unsupportedSeek: true });
+    return;
+  }
+  requestedSeek = null;
+  clearStall();
   checkpoint();
   if (!audio.paused) clockBaseline = audio.currentTime;
 });
 
 audio.addEventListener("pause", () => {
-  if (!isActiveSource() || !audio.paused || audio.ended) return;
+  if (!isActiveSource() || !audio.paused || audio.ended || audio.error || playbackFailed) return;
   wantPlaying = false;
   clockBaseline = null;
   clockConfirmed = false;
   stopSaveTimer();
+  clearStall();
   checkpoint();
   finishPlay("cancelled");
   showPlayAction("Play");
@@ -717,12 +1045,12 @@ audio.addEventListener("ended", () => {
     status.textContent = "Chapter finished";
     return;
   }
-  const next = catalog.sections[catalog.sections.indexOf(section) + 1];
+  const next = neighbor(1);
   if (next) {
     intent++;
     selectSection(next);
     saveBookmark();
-    void startPlayback();
+    void startPlayback(undefined, { automatic: true });
   } else {
     finished = true;
     saveBookmark();
@@ -742,7 +1070,9 @@ audio.addEventListener("durationchange", () => {
 });
 for (const event of ["progress", "canplay"]) {
   audio.addEventListener(event, () => {
-    if (isActiveSource()) renderTime(audio.currentTime);
+    if (!isActiveSource()) return;
+    if (restoreOffset !== null) restorePosition();
+    renderTime(restoreOffset ?? audio.currentTime);
   });
 }
 audio.addEventListener("error", () => {
@@ -750,7 +1080,16 @@ audio.addEventListener("error", () => {
 });
 
 back.addEventListener("click", () => shell.back());
-retry.addEventListener("click", () => void loadCatalog());
+retry.addEventListener("click", () => void metadataRetry?.());
+byId("audiobookRefresh").addEventListener("click", () => {
+  yieldPlayback();
+  void loadEdition(catalog.edition.id, { refresh: true });
+});
+startOver.addEventListener("click", () => {
+  position = 0;
+  audio.currentTime = 0;
+  void startPlayback();
+});
 playAction.addEventListener("click", () => {
   if (wantPlaying) {
     yieldPlayback();
@@ -772,8 +1111,15 @@ document.addEventListener("visibilitychange", () => {
 window.YTStreamerAudiobooks = {
   open, resume, close, yieldPlayback,
   pauseForVoice:()=>yieldPlayback({capture:true}),
-  matchesVoice:text=>voiceRouter.matches(text),
+  async matchesVoice(text) {
+    if (voiceRouter.matches(text)) return true;
+    await loadRegistry();
+    return voiceRouter.matches(text);
+  },
   clearVoiceChoice:()=>voiceRouter.clearChoice(),
-  voice:(text,context)=>voiceRouter.run(text,context),
+  async voice(text, context) {
+    await loadRegistry();
+    return voiceRouter.run(text, context);
+  },
   active:()=>openView && !!section,
 };

@@ -23,7 +23,7 @@ import * as browserRenderer from "./lib/browser-renderer.js";
 import * as realChromeRenderer from "./lib/real-chrome-renderer.js";
 import * as browserAudioCapture from "./lib/browser-audio-capture.js";
 import * as catalog from "./lib/catalog.js";
-import { createAudiobookCatalog, createAudiobookCatalogHandler } from "./lib/audiobook-catalog.js";
+import { createAudiobookCatalog, createAudiobookCatalogHandler, createAudiobookCatalogSummaryHandler } from "./lib/audiobook-catalog.js";
 import { archiveVideoUrl, createRetroTvSource } from "./lib/retro-tv-source.js";
 import * as processedLibrary from "./lib/processed-library.js";
 import * as preparedCache from "./lib/prepared-cache.js";
@@ -411,7 +411,9 @@ const asyncH = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((err) =
   if (!res.headersSent) res.status(err.status || 500).json({ error: err.message });
 });
 
-app.get("/api/audiobooks/editions/nietzsche-zarathustra", createAudiobookCatalogHandler(audiobookCatalog));
+app.get("/api/audiobooks/editions", createAudiobookCatalogSummaryHandler(audiobookCatalog));
+app.get("/api/audiobooks/editions/nietzsche-zarathustra", createAudiobookCatalogHandler(audiobookCatalog, "librivox-509"));
+app.get("/api/audiobooks/editions/:editionId", createAudiobookCatalogHandler(audiobookCatalog));
 
 function firstForwardedValue(value) {
   return String(value || "").split(",")[0].trim();

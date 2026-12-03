@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <title>A Tale of Two Cities by Charles Dickens</title>
+    <link>https://librivox.org/510</link>
+    <language>en</language>
+    <item>
+      <title><![CDATA[I.I: The Period]]></title>
+      <itunes:episode>1</itunes:episode>
+      <itunes:duration>00:06:49</itunes:duration>
+      <reader>Michael Sirois</reader>
+      <enclosure url="https://archive.org/download/example/chapter01.mp3" type="audio/mpeg" />
+    </item>
+    <item>
+      <title>Chapter 2</title>
+      <itunes:episode>2</itunes:episode>
+      <enclosure url="https://archive.org/download/example/chapter02.zip" type="application/zip" />
+      <enclosure url="javascript:alert(1)" type="audio/mpeg" />
+    </item>
+  </channel>
+</rss>

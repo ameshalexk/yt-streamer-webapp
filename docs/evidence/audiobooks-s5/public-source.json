@@ -1,0 +1,257 @@
+{
+  "default player": {
+    "catalog": [
+      {
+        "path": "/api/audiobooks/editions",
+        "status": 200
+      },
+      {
+        "path": "/api/audiobooks/editions/nietzsche-zarathustra",
+        "status": 200
+      },
+      {
+        "path": "/api/audiobooks/editions/librivox-510",
+        "status": 200
+      }
+    ],
+    "prologue": {
+      "position": 0.221436,
+      "rate": 1,
+      "duration": 2129.449433
+    },
+    "seek": {
+      "position": 1065.024534,
+      "rate": 1.5,
+      "duration": 2129.449433
+    },
+    "chapter": {
+      "position": 0.269399,
+      "rate": 1.5,
+      "duration": 320.8878
+    },
+    "second": {
+      "position": 0.284516,
+      "rate": 1.5,
+      "duration": 409.756372
+    },
+    "media": [
+      {
+        "host": "www.archive.org",
+        "path": "/download/zarathustra_0809_librivox/zarathustra_00_nietzsche_common_64kb.mp3",
+        "status": 302,
+        "range": "bytes=0-"
+      },
+      {
+        "host": "archive.org",
+        "path": "/download/zarathustra_0809_librivox/zarathustra_00_nietzsche_common_64kb.mp3",
+        "status": 302,
+        "range": "bytes=0-",
+        "redirects": "https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_00_nietzsche_common_64kb.mp3"
+      },
+      {
+        "host": "dn710306.ca.archive.org",
+        "path": "/0/items/zarathustra_0809_librivox/zarathustra_00_nietzsche_common_64kb.mp3",
+        "status": 206,
+        "range": "bytes=0-",
+        "redirects": "https://archive.org/download/zarathustra_0809_librivox/zarathustra_00_nietzsche_common_64kb.mp3",
+        "contentRange": "bytes 0-17036715/17036716"
+      },
+      {
+        "host": "dn710306.ca.archive.org",
+        "path": "/0/items/zarathustra_0809_librivox/zarathustra_00_nietzsche_common_64kb.mp3",
+        "status": 206,
+        "range": "bytes=8486912-",
+        "contentRange": "bytes 8486912-17036715/17036716"
+      },
+      {
+        "host": "www.archive.org",
+        "path": "/download/zarathustra_0809_librivox/zarathustra_01_nietzsche_common_64kb.mp3",
+        "status": 302,
+        "range": "bytes=0-"
+      },
+      {
+        "host": "archive.org",
+        "path": "/download/zarathustra_0809_librivox/zarathustra_01_nietzsche_common_64kb.mp3",
+        "status": 302,
+        "range": "bytes=0-",
+        "redirects": "https://www.archive.org/download/zarathustra_0809_librivox/zarathustra_01_nietzsche_common_64kb.mp3"
+      },
+      {
+        "host": "dn601704.us.archive.org",
+        "path": "/0/items/zarathustra_0809_librivox/zarathustra_01_nietzsche_common_64kb.mp3",
+        "status": 206,
+        "range": "bytes=0-",
+        "redirects": "https://archive.org/download/zarathustra_0809_librivox/zarathustra_01_nietzsche_common_64kb.mp3",
+        "contentRange": "bytes 0-2568223/2568224"
+      },
+      {
+        "host": "www.archive.org",
+        "path": "/download/tale_two_cities_librivox/tale_of_two_cities_01_dickens_64kb.mp3",
+        "status": 302,
+        "range": "bytes=0-"
+      },
+      {
+        "host": "archive.org",
+        "path": "/download/tale_two_cities_librivox/tale_of_two_cities_01_dickens_64kb.mp3",
+        "status": 302,
+        "range": "bytes=0-",
+        "redirects": "https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_01_dickens_64kb.mp3"
+      },
+      {
+        "host": "dn720706.ca.archive.org",
+        "path": "/0/items/tale_two_cities_librivox/tale_of_two_cities_01_dickens_64kb.mp3",
+        "status": 206,
+        "range": "bytes=0-",
+        "redirects": "https://archive.org/download/tale_two_cities_librivox/tale_of_two_cities_01_dickens_64kb.mp3",
+        "contentRange": "bytes 0-3279015/3279016"
+      }
+    ],
+    "before": {
+      "data": [
+        "apne-background-check-state.json",
+        "cyberdash-dash",
+        "prepared-cache",
+        "prepared-tmp"
+      ],
+      "library": [],
+      "icloud": []
+    },
+    "after": {
+      "data": [
+        "apne-background-check-state.json",
+        "cyberdash-dash",
+        "prepared-cache",
+        "prepared-tmp",
+        "processed-library",
+        "processed-tmp",
+        "store.json"
+      ],
+      "library": [],
+      "icloud": []
+    },
+    "activeJobs": 0,
+    "activeStreams": 0,
+    "sourceChecks": {
+      "CacheStorageEntries": 0,
+      "serviceWorkerRegistrations": 0,
+      "applicationMediaFilesAdded": 0
+    }
+  },
+  "Moonshine isolated player": {
+    "catalog": [
+      {
+        "path": "/api/audiobooks/editions",
+        "status": 200
+      },
+      {
+        "path": "/api/audiobooks/editions/nietzsche-zarathustra",
+        "status": 200
+      },
+      {
+        "path": "/api/audiobooks/editions/librivox-510",
+        "status": 200
+      }
+    ],
+    "prologue": {
+      "position": 0.226415,
+      "rate": 1,
+      "duration": 2129.449433
+    },
+    "seek": {
+      "position": 1065.018455,
+      "rate": 1.5,
+      "duration": 2129.449433
+    },
+    "chapter": {
+      "position": 0.359092,
+      "rate": 1.5,
+      "duration": 320.8878
+    },
+    "second": {
+      "position": 0.397246,
+      "rate": 1.5,
+      "duration": 409.756372
+    },
+    "media": [
+      {
+        "host": "archive.org",
+        "path": "/download/zarathustra_0809_librivox/zarathustra_00_nietzsche_common_64kb.mp3",
+        "status": 302,
+        "range": "bytes=0-"
+      },
+      {
+        "host": "dn710306.ca.archive.org",
+        "path": "/0/items/zarathustra_0809_librivox/zarathustra_00_nietzsche_common_64kb.mp3",
+        "status": 206,
+        "range": "bytes=0-",
+        "redirects": "https://archive.org/download/zarathustra_0809_librivox/zarathustra_00_nietzsche_common_64kb.mp3",
+        "contentRange": "bytes 0-17036715/17036716"
+      },
+      {
+        "host": "dn710306.ca.archive.org",
+        "path": "/0/items/zarathustra_0809_librivox/zarathustra_00_nietzsche_common_64kb.mp3",
+        "status": 206,
+        "range": "bytes=8486912-",
+        "contentRange": "bytes 8486912-17036715/17036716"
+      },
+      {
+        "host": "archive.org",
+        "path": "/download/zarathustra_0809_librivox/zarathustra_01_nietzsche_common_64kb.mp3",
+        "status": 302,
+        "range": "bytes=0-"
+      },
+      {
+        "host": "dn710306.ca.archive.org",
+        "path": "/0/items/zarathustra_0809_librivox/zarathustra_01_nietzsche_common_64kb.mp3",
+        "status": 206,
+        "range": "bytes=0-",
+        "redirects": "https://archive.org/download/zarathustra_0809_librivox/zarathustra_01_nietzsche_common_64kb.mp3",
+        "contentRange": "bytes 0-2568223/2568224"
+      },
+      {
+        "host": "archive.org",
+        "path": "/download/tale_two_cities_librivox/tale_of_two_cities_01_dickens_64kb.mp3",
+        "status": 302,
+        "range": "bytes=0-"
+      },
+      {
+        "host": "dn720706.ca.archive.org",
+        "path": "/0/items/tale_two_cities_librivox/tale_of_two_cities_01_dickens_64kb.mp3",
+        "status": 206,
+        "range": "bytes=0-",
+        "redirects": "https://archive.org/download/tale_two_cities_librivox/tale_of_two_cities_01_dickens_64kb.mp3",
+        "contentRange": "bytes 0-3279015/3279016"
+      }
+    ],
+    "before": {
+      "data": [
+        "apne-background-check-state.json",
+        "cyberdash-dash",
+        "prepared-cache",
+        "prepared-tmp"
+      ],
+      "library": [],
+      "icloud": []
+    },
+    "after": {
+      "data": [
+        "apne-background-check-state.json",
+        "cyberdash-dash",
+        "prepared-cache",
+        "prepared-tmp",
+        "processed-library",
+        "processed-tmp",
+        "store.json"
+      ],
+      "library": [],
+      "icloud": []
+    },
+    "activeJobs": 0,
+    "activeStreams": 0,
+    "sourceChecks": {
+      "CacheStorageEntries": 0,
+      "serviceWorkerRegistrations": 0,
+      "applicationMediaFilesAdded": 0
+    }
+  }
+}
