@@ -27,6 +27,10 @@ const buttonMapping = [
   [8, 8192], [9, 4096], [10, 1024], [11, 2048],
   [12, 64], [13, 128], [14, 16], [15, 32], [16, 32768], [17, 16384],
 ];
+const VIDEO_PENDING_LIMIT = 6;
+const VIDEO_MAX_AGE_MS = 150;
+const IDR_REQUEST_INTERVAL_MS = 500;
+const pendingVideo = new Map();
 const INPUT_INTERVAL_MS = 16;
 const INPUT_EDGE_LIMIT = 8;
 const INPUT_MAX_AGE_MS = 100;
@@ -43,6 +47,9 @@ let api,
   fullscreenHideTimer = null;
 let consolePower = "unknown",
   connectionAttempt = 0;
+let decoderGeneration = 0,
+  checkedVideoConfig,
+  nextIdrAt = 0;
 let decoderSetup,
   sessionFps = 60,
   latencyMode = false;
@@ -107,6 +114,7 @@ function createMetrics() {
   function count(name) { counts[name] = (counts[name] || 0) + 1; }
   const diagnostic = {
     sample, count,
+    discardVideo() { arrivals.clear(); },
     submit(timestamp, receivedAt, queue) {
       arrivals.set(timestamp, { receivedAt, submittedAt: performance.now() });
       if (arrivals.size > limit) arrivals.delete(arrivals.keys().next().value);
@@ -282,11 +290,11 @@ function annexB(bytes) {
       i++;
       continue;
     }
-    if (start >= 0 && i > start) result.push(bytes.slice(start, i));
+    if (start >= 0 && i > start) result.push(bytes.subarray(start, i));
     start = i + prefix;
     i = start;
   }
-  if (start >= 0 && start < bytes.length) result.push(bytes.slice(start));
+  if (start >= 0 && start < bytes.length) result.push(bytes.subarray(start));
   return result;
 }
 const nalType = (nal) => nal[0] & 31;
@@ -318,95 +326,177 @@ function avcConfig(sps, pps) {
   result.set(pps, i);
   return result;
 }
-async function configureDecoder(sps, pps) {
-  const codec =
-    "avc1." +
-    [sps[1], sps[2], sps[3]]
-      .map((v) => v.toString(16).padStart(2, "0"))
-      .join("");
-  const description = avcConfig(sps, pps);
-  const support = await VideoDecoder.isConfigSupported({
-    codec,
-    description,
-    optimizeForLatency: true,
-  });
-  if (!support.supported) throw new Error("H264 unsupported");
-  videoDecoder = new VideoDecoder({
+function retireVideo() {
+  decoderGeneration++;
+  if (videoDecoder && videoDecoder.state !== "closed") videoDecoder.close();
+  decoderSetup = undefined;
+  videoDecoder = undefined;
+  haveKeyframe = false;
+  pendingVideo.clear();
+  metrics?.discardVideo();
+}
+function requestKeyframe() {
+  const now = performance.now();
+  if (now < nextIdrAt || !api?.requestIdr) return;
+  nextIdrAt = now + IDR_REQUEST_INTERVAL_MS;
+  metrics?.count("idrRequests");
+  api.requestIdr();
+}
+function videoInterrupted(reason, request = true) {
+  retireVideo();
+  metrics?.count(reason);
+  if (request) requestKeyframe();
+}
+function sameNal(left, right) {
+  return left?.length === right.length && right.every((value, index) => value === left[index]);
+}
+function showObservedVideo() {
+  $("observed").textContent =
+    "Observed: H.264 · " + canvas.width + "×" + canvas.height +
+    " · about " + measuredFps + " fps";
+}
+async function configureDecoder(sps, pps, generation) {
+  let config = checkedVideoConfig;
+  if (!config) {
+    const codec = "avc1." + [sps[1], sps[2], sps[3]]
+      .map(value => value.toString(16).padStart(2, "0")).join("");
+    config = { codec, description: avcConfig(sps, pps), optimizeForLatency: true };
+    const support = await VideoDecoder.isConfigSupported(config);
+    if (generation !== decoderGeneration || stopping || !active) return;
+    if (!support.supported) throw Error("H264 unsupported");
+    checkedVideoConfig = config;
+  }
+  const decoder = new VideoDecoder({
     output(frame) {
-      const receivedAt = metrics?.decoded(frame.timestamp, performance.now());
-      if (
-        canvas.width !== frame.displayWidth ||
-        canvas.height !== frame.displayHeight
-      ) {
-        canvas.width = frame.displayWidth;
-        canvas.height = frame.displayHeight;
-      }
-      context.drawImage(frame, 0, 0, canvas.width, canvas.height);
-      frame.close();
-      metrics?.draw(receivedAt, performance.now());
-      decodedFrames++;
-      $("overlay").hidden = true;
-      $("observed").textContent =
-        "Observed: H.264 · " +
-        canvas.width +
-        "×" +
-        canvas.height +
-        " · about " +
-        measuredFps +
-        " fps";
-      if (!firstPictureAt) {
-        firstPictureAt = performance.now();
-        connecting = false;
-        report(
-          "Connected · first picture in " +
-            ((firstPictureAt - sessionStartedAt) / 1000).toFixed(1) +
-            " s",
-        );
+      try {
+        if (generation !== decoderGeneration || stopping || !active) return;
+        const now = latencyMode || metrics ? performance.now() : undefined;
+        const receivedAt = metrics?.decoded(frame.timestamp, now);
+        if (latencyMode) {
+          const arrival = pendingVideo.get(frame.timestamp);
+          pendingVideo.delete(frame.timestamp);
+          if (arrival === undefined) return;
+          if (now - arrival > VIDEO_MAX_AGE_MS) {
+            videoInterrupted("agedOutput");
+            return;
+          }
+        }
+        const resized = canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight;
+        if (resized) {
+          canvas.width = frame.displayWidth;
+          canvas.height = frame.displayHeight;
+        }
+        context.drawImage(frame, 0, 0, canvas.width, canvas.height);
+        metrics?.draw(receivedAt, performance.now());
+        decodedFrames++;
+        if (!firstPictureAt) {
+          $("overlay").hidden = true;
+          showObservedVideo();
+          firstPictureAt = performance.now();
+          connecting = false;
+          report("Connected · first picture in " +
+            ((firstPictureAt - sessionStartedAt) / 1000).toFixed(1) + " s");
+        } else if (resized) showObservedVideo();
+      } finally {
+        frame.close();
       }
     },
     error() {
-      haveKeyframe = false;
-      report("Video decoding interrupted. Disconnect and retry.");
+      if (generation !== decoderGeneration || stopping || !active) return;
+      if (latencyMode) videoInterrupted("decoderErrors");
+      else {
+        haveKeyframe = false;
+        report("Video decoding interrupted. Disconnect and retry.");
+      }
     },
   });
-  videoDecoder.configure({ codec, description, optimizeForLatency: true });
+  try {
+    decoder.configure(config);
+    videoDecoder = decoder;
+  } catch (error) {
+    if (decoder.state !== "closed") decoder.close();
+    throw error;
+  }
 }
 async function onVideo(ptr, size, lost) {
-  if (!active || !size) return;
+  if (!active || stopping || !size) return;
   const now = latencyMode || metrics ? performance.now() : undefined;
   if (latencyMode && nextInputAt <= now) pollInputOnDeadline();
-  const receivedAt = now;
   metrics?.count("videoReceived");
+  if (lost) metrics?.count("lossCallbacks");
+
+  // The port owns this memory. Only the parameter sets and a configuring
+  // callback's access unit need a copy beyond this synchronous callback.
+  const bytes = Module.HEAPU8.subarray(ptr, ptr + size);
+  let units = annexB(bytes);
+  const key = units.some(nal => nalType(nal) === 5);
   if (lost) {
-    metrics?.count("lossCallbacks");
-    haveKeyframe = false;
+    if (latencyMode) videoInterrupted("lossRecovery", !key);
+    else haveKeyframe = false;
   }
-  const units = annexB(Module.HEAPU8.slice(ptr, ptr + size));
-  for (const nal of units)
-    if (nalType(nal) === 7 || nalType(nal) === 8)
-      parameterSets.push(nal.slice());
-  parameterSets = parameterSets.slice(-4);
-  const sps = parameterSets.find((nal) => nalType(nal) === 7),
-    pps = parameterSets.find((nal) => nalType(nal) === 8);
-  if (!videoDecoder && sps && pps) {
-    decoderSetup ??= configureDecoder(sps, pps);
-    await decoderSetup;
+
+  for (const nal of units) {
+    const type = nalType(nal);
+    if (type !== 7 && type !== 8) continue;
+    if (sameNal(parameterSets[type], nal)) continue;
+    parameterSets[type] = nal.slice();
+    if (latencyMode && checkedVideoConfig) {
+      checkedVideoConfig = undefined;
+      retireVideo();
+    }
   }
-  if (!videoDecoder) return;
-  const vcl = units.filter((nal) => ![7, 8, 9].includes(nalType(nal)));
-  if (!vcl.length) return;
-  const key = vcl.some((nal) => nalType(nal) === 5);
-  if (!key && !haveKeyframe) return;
+  const vcl = units.filter(nal => ![7, 8, 9].includes(nalType(nal)));
+  const hasPicture = vcl.some(nal => nalType(nal) >= 1 && nalType(nal) <= 5);
+  if (latencyMode) {
+    const oldest = pendingVideo.values().next().value;
+    if (videoDecoder && (videoDecoder.decodeQueueSize >= VIDEO_PENDING_LIMIT ||
+        pendingVideo.size >= VIDEO_PENDING_LIMIT || now - oldest > VIDEO_MAX_AGE_MS)) {
+      videoInterrupted("decodeOverload", !key);
+    }
+    if (!key && !haveKeyframe) {
+      if (hasPicture) {
+        metrics?.count("waitingForIdrDrops");
+        if (parameterSets[7] && parameterSets[8]) requestKeyframe();
+      }
+      return;
+    }
+  }
+  if (!videoDecoder && parameterSets[7] && parameterSets[8]) {
+    if (latencyMode && decoderSetup) {
+      metrics?.count("configuringDrops");
+      return;
+    }
+    // WASM releases its buffer once the callback returns to C.
+    units = vcl.map(nal => nal.slice());
+    const generation = decoderGeneration;
+    decoderSetup ??= configureDecoder(parameterSets[7], parameterSets[8], generation);
+    try {
+      await decoderSetup;
+    } finally {
+      if (generation === decoderGeneration) decoderSetup = undefined;
+    }
+    if (generation !== decoderGeneration || stopping || !active) return;
+  } else units = vcl;
+  if (!videoDecoder || !hasPicture || (!key && !haveKeyframe)) return;
   frameTime += Math.round(1e6 / sessionFps);
-  metrics?.submit(frameTime, receivedAt, videoDecoder.decodeQueueSize + 1);
-  videoDecoder.decode(
-    new EncodedVideoChunk({
+  const timestamp = frameTime;
+  try {
+    const chunk = new EncodedVideoChunk({
       type: key ? "key" : "delta",
-      timestamp: frameTime,
-      data: lengthPrefix(vcl),
-    }),
-  );
-  haveKeyframe ||= key;
+      timestamp,
+      data: lengthPrefix(units),
+    });
+    if (latencyMode) {
+      pendingVideo.set(timestamp, now);
+      metrics?.sample("videoPending", pendingVideo.size);
+    }
+    metrics?.submit(timestamp, now, videoDecoder.decodeQueueSize + 1);
+    videoDecoder.decode(chunk);
+    haveKeyframe ||= key;
+  } catch (error) {
+    if (!latencyMode) throw error;
+    videoInterrupted("decoderErrors");
+  }
 }
 async function ensureAudio() {
   if (audioContext) return audioContext.resume();
@@ -455,6 +545,9 @@ function bindWasm() {
       "number",
       "number",
     ]),
+    requestIdr: typeof Module._chiaki_wasm_session_request_idr === "function"
+      ? Module.cwrap("chiaki_wasm_session_request_idr", "number", [])
+      : null,
     sessionStop: Module.cwrap("chiaki_wasm_session_stop", null, []),
     sessionSetController: Module.cwrap(
       "chiaki_wasm_session_set_controller",
@@ -491,6 +584,7 @@ function bindWasm() {
     }
     if (type === "quit") {
       neutralInput();
+      retireVideo();
       if (sessionStopListener) sessionStopListener();
       else if (active && !stopping)
         startFreshDocument("PS5 session ended. Use Connect to try again.", true);
@@ -776,7 +870,9 @@ async function connect() {
   $("overlay").hidden = false;
   $("overlay").textContent = "Starting PS5 session…";
   player.scrollIntoView({ behavior: "smooth", block: "center" });
-  haveKeyframe = false;
+  retireVideo();
+  checkedVideoConfig = undefined;
+  nextIdrAt = 0;
   parameterSets = [];
   frameTime = 0;
   firstPictureAt = 0;
@@ -883,6 +979,7 @@ async function disconnect(
   const waitingToConnect = connecting && !active;
   neutralInput();
   stopping = true;
+  retireVideo();
   liveDisconnect.disabled = true;
   if (active || connecting) {
     const stopped = new Promise((resolve) => {
@@ -1014,6 +1111,7 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", () => {
   neutralInput();
+  retireVideo();
   if (active)
     try {
       api?.sessionStop();
@@ -1036,8 +1134,10 @@ pollInputOnDeadline();
 setInterval(() => {
   measuredFps = decodedFrames;
   decodedFrames = 0;
+  if (active && firstPictureAt) showObservedVideo();
   if (active && !stopping && api && api.netReady() !== 1) {
     neutralInput();
+    retireVideo();
     stopping = true;
     active = false;
     connecting = false;
