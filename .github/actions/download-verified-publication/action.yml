@@ -1,0 +1,24 @@
+name: Download verified publication
+description: Extract one verified artifact by ID into the publication directory
+inputs:
+  artifact-id:
+    description: ID returned by the verified artifact upload
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Require one exact artifact ID
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+      run: |
+        if [[ ! $ARTIFACT_ID =~ ^[1-9][0-9]*$ ]]; then
+          echo 'Expected one verified artifact ID.' >&2
+          exit 1
+        fi
+    - uses: actions/download-artifact@v4
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        path: dist
+        # ID downloads otherwise extract under dist/<artifact name>, even for one ID.
+        merge-multiple: true

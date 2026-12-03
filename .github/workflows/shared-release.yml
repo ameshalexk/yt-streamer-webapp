@@ -243,10 +243,44 @@ jobs:
           EXPECTED_ARCH: ${{ matrix.arch == 'amd64' && 'x86_64' || 'aarch64' }}
       - name: Exercise container health, source revision, and persistence
         run: python3 scripts/check-container.py --image yt-streamer-ci --manifest dist/manifest.json
+  publication-layout:
+    name: Verified publication artifact layout
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Create a tiny publication fixture
+        run: |
+          mkdir "$RUNNER_TEMP/publication-fixture"
+          cd "$RUNNER_TEMP/publication-fixture"
+          printf '{"revision":"%s"}\n' "$GITHUB_SHA" > manifest.json
+          printf 'synthetic bundle\n' > bundle.txt
+          sha256sum bundle.txt > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        id: transfer
+        with:
+          name: publication-layout-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/publication-fixture/*
+          if-no-files-found: error
+          retention-days: 1
+      - uses: ./.github/actions/download-verified-publication
+        with:
+          artifact-id: ${{ steps.transfer.outputs.artifact-id }}
+      - name: Verify files at the publication root
+        working-directory: dist
+        run: |
+          cmp manifest.json "$RUNNER_TEMP/publication-fixture/manifest.json"
+          cmp SHA256SUMS "$RUNNER_TEMP/publication-fixture/SHA256SUMS"
+          sha256sum --check --strict SHA256SUMS
   release-gate:
     name: Both platforms passed
     if: always() && github.event_name != 'workflow_dispatch'
-    needs: [regression, bundles, container]
+    needs: [regression, bundles, container, publication-layout]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every platform and artifact
@@ -254,7 +288,10 @@ jobs:
           REGRESSION: ${{ needs.regression.result }}
           BUNDLES: ${{ needs.bundles.result }}
           CONTAINER: ${{ needs.container.result }}
-        run: test "$REGRESSION" = success && test "$BUNDLES" = success && test "$CONTAINER" = success
+          PUBLICATION_LAYOUT: ${{ needs.publication-layout.result }}
+        run: |
+          test "$REGRESSION" = success && test "$BUNDLES" = success &&
+            test "$CONTAINER" = success && test "$PUBLICATION_LAYOUT" = success
   verify-publication:
     name: Verify trusted main push artifacts
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && github.repository == 'ameshalexk/yt-streamer-webapp'
@@ -297,10 +334,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/download-verified-publication
         with:
-          artifact-ids: ${{ needs.verify-publication.outputs.artifact-id }}
-          path: dist
+          artifact-id: ${{ needs.verify-publication.outputs.artifact-id }}
       - name: Create SHA-addressed release
         env:
           GH_TOKEN: ${{ github.token }}
