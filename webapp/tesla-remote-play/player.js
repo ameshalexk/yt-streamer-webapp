@@ -32,6 +32,7 @@ const VIDEO_MAX_AGE_MS = 150;
 const IDR_REQUEST_INTERVAL_MS = 500;
 const pendingVideo = new Map();
 const INPUT_INTERVAL_MS = 16;
+const LATENCY_INPUT_INTERVAL_MS = 8;
 const INPUT_EDGE_LIMIT = 8;
 const INPUT_MAX_AGE_MS = 100;
 const idleInput = [0, 0, 0, 0, 0, 0, 0];
@@ -70,7 +71,8 @@ let videoDecoder,
   pendingNeutral = false,
   neutralDeadline = 0,
   inputSuppressed = false,
-  lastInputPollAt = -Infinity;
+  lastInputPollAt = -Infinity,
+  inputTimer;
 const pendingEdges = [];
 let decodedFrames = 0,
   measuredFps = 0,
@@ -434,7 +436,7 @@ async function configureDecoder(sps, pps, generation) {
 async function onVideo(ptr, size, lost) {
   if (!active || stopping || !size) return;
   const now = latencyMode || metrics ? performance.now() : undefined;
-  if (latencyMode && now - lastInputPollAt >= INPUT_INTERVAL_MS) pollInputAt(now);
+  if (latencyMode && now - lastInputPollAt >= LATENCY_INPUT_INTERVAL_MS) pollInputAt(now);
   metrics?.count("videoReceived");
   if (lost) metrics?.count("lossCallbacks");
 
@@ -934,6 +936,7 @@ async function connect() {
       : QUALITY_PROFILES[720];
     sessionFps = profile.fps;
     latencyMode = profile.latency === true;
+    scheduleInputPolling();
     if (
       api.sessionStart(
         consoleInfo.host,
@@ -1070,7 +1073,7 @@ function suppressStaleInput() {
   showController(displayedPad);
 }
 function pollInput(startedAt) {
-  if (active) metrics?.poll(startedAt);
+  if (active) metrics?.poll(startedAt, latencyMode ? LATENCY_INPUT_INTERVAL_MS : INPUT_INTERVAL_MS);
   const previousPad = selectedPad;
   const pad = selectedGamepad();
   if (previousPad !== null && previousPad !== selectedPad) neutralInput();
@@ -1172,11 +1175,16 @@ audioToggle.addEventListener("click", () => {
   audioToggle.textContent = muted ? "Enable audio" : "Mute audio";
   audioToggle.setAttribute("aria-pressed", String(muted));
 });
-setInterval(() => {
-  const now = performance.now();
-  // Avoid duplicating a poll just performed by a video callback.
-  if (!latencyMode || now - lastInputPollAt >= INPUT_INTERVAL_MS / 2) pollInputAt(now);
-}, INPUT_INTERVAL_MS);
+function scheduleInputPolling() {
+  clearInterval(inputTimer);
+  const interval = latencyMode ? LATENCY_INPUT_INTERVAL_MS : INPUT_INTERVAL_MS;
+  inputTimer = setInterval(() => {
+    const now = performance.now();
+    // Avoid duplicating a poll just performed by a video callback.
+    if (!latencyMode || now - lastInputPollAt >= interval / 2) pollInputAt(now);
+  }, interval);
+}
+scheduleInputPolling();
 setInterval(() => {
   measuredFps = decodedFrames;
   decodedFrames = 0;
