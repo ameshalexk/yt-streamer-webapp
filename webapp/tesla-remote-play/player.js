@@ -49,7 +49,8 @@ let consolePower = "unknown",
   connectionAttempt = 0;
 let decoderGeneration = 0,
   checkedVideoConfig,
-  nextIdrAt = 0;
+  nextIdrAt = 0,
+  idrTimer;
 let decoderSetup,
   sessionFps = 60,
   latencyMode = false;
@@ -67,9 +68,9 @@ let videoDecoder,
   lastInput = idleInput,
   sampledInput = idleInput,
   pendingNeutral = false,
+  neutralDeadline = 0,
   inputSuppressed = false,
-  inputTimer,
-  nextInputAt = 0;
+  lastInputPollAt = -Infinity;
 const pendingEdges = [];
 let decodedFrames = 0,
   measuredFps = 0,
@@ -327,7 +328,12 @@ function avcConfig(sps, pps) {
   result.set(pps, i);
   return result;
 }
+function stopKeyframeRequests() {
+  clearTimeout(idrTimer);
+  idrTimer = undefined;
+}
 function retireVideo() {
+  stopKeyframeRequests();
   decoderGeneration++;
   if (videoDecoder && videoDecoder.state !== "closed") videoDecoder.close();
   decoderSetup = undefined;
@@ -337,11 +343,17 @@ function retireVideo() {
   metrics?.discardVideo();
 }
 function requestKeyframe() {
+  if (!active || stopping || haveKeyframe || idrTimer !== undefined || !api?.requestIdr) return;
   const now = performance.now();
-  if (now < nextIdrAt || !api?.requestIdr) return;
-  nextIdrAt = now + IDR_REQUEST_INTERVAL_MS;
-  metrics?.count("idrRequests");
-  api.requestIdr();
+  if (now >= nextIdrAt) {
+    nextIdrAt = now + IDR_REQUEST_INTERVAL_MS;
+    metrics?.count("idrRequests");
+    api.requestIdr();
+  }
+  idrTimer = setTimeout(() => {
+    idrTimer = undefined;
+    requestKeyframe();
+  }, Math.max(1, nextIdrAt - now));
 }
 function videoInterrupted(reason, request = true) {
   retireVideo();
@@ -422,7 +434,7 @@ async function configureDecoder(sps, pps, generation) {
 async function onVideo(ptr, size, lost) {
   if (!active || stopping || !size) return;
   const now = latencyMode || metrics ? performance.now() : undefined;
-  if (latencyMode && nextInputAt <= now) pollInputOnDeadline();
+  if (latencyMode && now - lastInputPollAt >= INPUT_INTERVAL_MS) pollInputAt(now);
   metrics?.count("videoReceived");
   if (lost) metrics?.count("lossCallbacks");
 
@@ -441,7 +453,7 @@ async function onVideo(ptr, size, lost) {
     if (type !== 7 && type !== 8) continue;
     if (sameNal(parameterSets[type], nal)) continue;
     parameterSets[type] = nal.slice();
-    if (latencyMode && checkedVideoConfig) {
+    if (latencyMode && (checkedVideoConfig || decoderSetup)) {
       checkedVideoConfig = undefined;
       retireVideo();
     }
@@ -493,7 +505,10 @@ async function onVideo(ptr, size, lost) {
     }
     metrics?.submit(timestamp, now, videoDecoder.decodeQueueSize + 1);
     videoDecoder.decode(chunk);
-    haveKeyframe ||= key;
+    if (key) {
+      haveKeyframe = true;
+      stopKeyframeRequests();
+    }
   } catch (error) {
     if (!latencyMode) throw error;
     videoInterrupted("decoderErrors");
@@ -873,7 +888,8 @@ async function connect() {
   player.scrollIntoView({ behavior: "smooth", block: "center" });
   retireVideo();
   checkedVideoConfig = undefined;
-  nextIdrAt = 0;
+  nextIdrAt = 0,
+  idrTimer;
   parameterSets = [];
   frameTime = 0;
   firstPictureAt = 0;
@@ -968,6 +984,7 @@ function neutralInput() {
   sampledInput = idleInput;
   if (!active || !api?.sessionSetController) return;
   if (!pendingNeutral && sameInput(lastInput, idleInput)) return;
+  if (!pendingNeutral) neutralDeadline = performance.now() + INPUT_MAX_AGE_MS;
   pendingNeutral = true;
   try {
     pendingNeutral = !submitInput(idleInput);
@@ -1038,18 +1055,35 @@ function selectedGamepad() {
 function scaleAxis(value) {
   return Math.round(Math.abs(value) < 0.12 ? 0 : Math.max(-1, Math.min(1, value)) * 32767);
 }
+function showController(padName) {
+  if (inputSuppressed) {
+    controllerLabel.textContent = "Controller paused · input was delayed. Release all controls.";
+  } else {
+    controllerLabel.textContent = padName ? "Controller: " + padName.slice(0, 56) : "Controller: waiting";
+  }
+  metrics?.count("controllerLabelWrites");
+}
+function suppressStaleInput() {
+  metrics?.count("inputExpired");
+  inputSuppressed = true;
+  neutralInput();
+  showController(displayedPad);
+}
 function pollInput(startedAt) {
   if (active) metrics?.poll(startedAt);
+  const previousPad = selectedPad;
   const pad = selectedGamepad();
+  if (previousPad !== null && previousPad !== selectedPad) neutralInput();
   const padName = pad?.id ?? null;
   if (padName !== displayedPad) {
     displayedPad = padName;
-    controllerLabel.textContent = padName ? "Controller: " + padName.slice(0, 56) : "Controller: waiting";
-    metrics?.count("controllerLabelWrites");
+    showController(padName);
   }
   if (!active || stopping || !api?.sessionSetController) return;
   if (!document.hasFocus() || document.hidden || !pad || pendingNeutral) {
     neutralInput();
+    if (pendingNeutral && performance.now() >= neutralDeadline)
+      void disconnect("Controller input could not be released. Connect to start a fresh session.");
     return;
   }
 
@@ -1066,7 +1100,10 @@ function pollInput(startedAt) {
     scaleAxis(pad.axes[3] || 0),
   ];
   if (inputSuppressed) {
-    if (sameInput(values, idleInput)) inputSuppressed = false;
+    if (sameInput(values, idleInput)) {
+      inputSuppressed = false;
+      showController(displayedPad);
+    }
     return;
   }
   // Chiaki has its own finite feedback history. Send successful polls directly
@@ -1075,27 +1112,30 @@ function pollInput(startedAt) {
     Boolean(values[1]) !== Boolean(sampledInput[1]) ||
     Boolean(values[2]) !== Boolean(sampledInput[2]);
   sampledInput = values;
-  if (pendingEdges.length >= INPUT_EDGE_LIMIT ||
-      startedAt - pendingEdges[0]?.at > INPUT_MAX_AGE_MS) {
-    metrics?.count("inputExpired");
-    inputSuppressed = true;
-    neutralInput();
-    return;
-  }
-  if (edge && pendingEdges.length) pendingEdges.push({ values, at: startedAt });
   if (pendingEdges.length) {
-    if (submitInput(pendingEdges[0].values, metrics ? startedAt : undefined)) pendingEdges.shift();
+    const oldest = pendingEdges[0];
+    if (startedAt - oldest.at > INPUT_MAX_AGE_MS) {
+      suppressStaleInput();
+      return;
+    }
+    // Replay the sampled button and trigger edge with the current stick state.
+    const edgeWithFreshSticks = [...oldest.values.slice(0, 3), ...values.slice(3)];
+    if (submitInput(edgeWithFreshSticks, metrics ? startedAt : undefined)) {
+      pendingEdges.shift();
+      metrics?.sample("inputEdgeWaitMs", startedAt - oldest.at);
+    }
+    if (edge) {
+      if (pendingEdges.length >= INPUT_EDGE_LIMIT) suppressStaleInput();
+      else pendingEdges.push({ values, at: startedAt });
+    }
     return;
   }
   if (!sameInput(values, lastInput) && !submitInput(values, metrics ? startedAt : undefined) && edge) {
     pendingEdges.push({ values, at: startedAt });
   }
 }
-function pollInputOnDeadline() {
-  clearTimeout(inputTimer);
-  const now = performance.now();
-  nextInputAt = now + INPUT_INTERVAL_MS;
-  inputTimer = setTimeout(pollInputOnDeadline, INPUT_INTERVAL_MS);
+function pollInputAt(now) {
+  lastInputPollAt = now;
   pollInput(now);
 }
 window.addEventListener("gamepadconnected", (event) => {
@@ -1132,7 +1172,11 @@ audioToggle.addEventListener("click", () => {
   audioToggle.textContent = muted ? "Enable audio" : "Mute audio";
   audioToggle.setAttribute("aria-pressed", String(muted));
 });
-pollInputOnDeadline();
+setInterval(() => {
+  const now = performance.now();
+  // Avoid duplicating a poll just performed by a video callback.
+  if (!latencyMode || now - lastInputPollAt >= INPUT_INTERVAL_MS / 2) pollInputAt(now);
+}, INPUT_INTERVAL_MS);
 setInterval(() => {
   measuredFps = decodedFrames;
   decodedFrames = 0;
