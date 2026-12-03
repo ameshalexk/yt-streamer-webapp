@@ -1,0 +1,274 @@
+--- a/lib/include/chiaki/session.h
++++ b/lib/include/chiaki/session.h
+@@ -246,6 +246,8 @@
+ 
+ 	ChiakiEventCallback event_cb;
+ 	void *event_cb_user;
++	/* Optional: release outbound media before the Takion transport closes. */
++	void (*stream_closing_cb)(void);
+ 	ChiakiVideoSampleCallback video_sample_cb;
+ 	void *video_sample_cb_user;
+ 	ChiakiAudioSink audio_sink;
+--- a/lib/src/ctrl.c
++++ b/lib/src/ctrl.c
+@@ -728,7 +728,7 @@
+ {
+ 	CHIAKI_LOGV(ctrl->session->log, "Ctrl sending microphone connect message");
+ 	uint8_t connect[2] = {0x00, 0x00};
+-	ChiakiErrorCode err = ctrl_message_send(ctrl, CTRL_MESSAGE_TYPE_MIC_CONNECT, connect, 0x2);
++	ChiakiErrorCode err = chiaki_ctrl_send_message(ctrl, CTRL_MESSAGE_TYPE_MIC_CONNECT, connect, 0x2);
+ 
+ 	if(err != CHIAKI_ERR_SUCCESS)
+ 	{
+@@ -744,7 +744,7 @@
+ 	uint8_t toggle[0x4] = {0, 1, 1, 89};
+ 	if(muted)
+ 		toggle[2] = 0;
+-	ChiakiErrorCode err = ctrl_message_send(ctrl, CTRL_MESSAGE_TYPE_MIC_TOGGLE, toggle, 0x4);
++	ChiakiErrorCode err = chiaki_ctrl_send_message(ctrl, CTRL_MESSAGE_TYPE_MIC_TOGGLE, toggle, 0x4);
+ 
+ 	if(err != CHIAKI_ERR_SUCCESS)
+ 	{
+--- a/lib/src/streamconnection.c
++++ b/lib/src/streamconnection.c
+@@ -357,6 +357,8 @@
+ 
+ close_takion:
+ 	chiaki_mutex_unlock(&stream_connection->state_mutex);
++	if(session->stream_closing_cb)
++		session->stream_closing_cb();
+ 
+ 	chiaki_takion_close(&stream_connection->takion);
+ 	CHIAKI_LOGI(session->log, "StreamConnection closed takion");
+--- a/wasm/CMakeLists.txt
++++ b/wasm/CMakeLists.txt
+@@ -26,6 +26,9 @@
+ 	_chiaki_wasm_session_set_pin
+ 	_chiaki_wasm_session_goto_bed
+ 	_chiaki_wasm_session_go_home
++	_chiaki_wasm_session_mic_enable
++	_chiaki_wasm_session_mic_status
++	_chiaki_wasm_session_mic_write
+ 	_chiaki_wasm_session_request_idr)
+ 
+ string(JOIN "," _CHIAKI_WASM_EXPORTS_JOINED ${_CHIAKI_WASM_EXPORTS})
+--- a/wasm/src/chiaki_wasm.c
++++ b/wasm/src/chiaki_wasm.c
+@@ -7,6 +7,7 @@
+ #include <chiaki/discovery.h>
+ #include <chiaki/log.h>
+ #include <chiaki/opusdecoder.h>
++#include <chiaki/opusencoder.h>
+ #include <chiaki/regist.h>
+ #include <chiaki/session.h>
+ 
+@@ -57,6 +58,185 @@
+ static int g_init_done;
+ static int g_init_started;
+ 
++// Match the upstream desktop client: stereo at 48 kHz, 480 samples
++// per channel. Browser capture is mono; duplicate in the native bridge.
++#define MIC_SAMPLES 480
++static struct {
++	pthread_mutex_t mu;
++	pthread_cond_t cv;
++	pthread_t worker;
++	int started, closing, connected, wanted, pending, status;
++	unsigned generation;
++	int16_t pcm[MIC_SAMPLES];
++} mic = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
++
++static void mic_clear_locked(void)
++{
++	mic.pending = 0;
++	memset(mic.pcm, 0, sizeof(mic.pcm));
++}
++
++static void mic_connection_changed(int connected)
++{
++	pthread_mutex_lock(&mic.mu);
++	mic.connected = connected;
++	if(!connected)
++	{
++		mic.wanted = 0;
++		mic.status = 0;
++		mic.generation++;
++		mic_clear_locked();
++		pthread_cond_signal(&mic.cv);
++	}
++	pthread_mutex_unlock(&mic.mu);
++}
++
++static void mic_clear_history(ChiakiOpusEncoder *encoder)
++{
++	if(!encoder->audio_sender)
++		return;
++	ChiakiAudioSender *sender = encoder->audio_sender;
++	free(sender->framea);
++	free(sender->frameb);
++	sender->framea = sender->frameb = NULL;
++	memset(sender->frame_buf, 0, sender->frame_buf_size);
++	memset(sender->filled_packet_buf, 0, sender->frame_buf_size + 20);
++	if(encoder->opus_frame_buf)
++		memset(encoder->opus_frame_buf, 0, encoder->opus_frame_buf_size);
++}
++
++static void *mic_worker(void *unused)
++{
++	(void)unused;
++	ChiakiOpusEncoder encoder;
++	chiaki_opus_encoder_init(&encoder, &g_state.log);
++	unsigned applied_generation = 0;
++	int server_connected = 0, server_live = 0;
++	pthread_mutex_lock(&mic.mu);
++	while(!mic.closing)
++	{
++		while(!mic.closing && mic.generation == applied_generation && !mic.pending)
++			pthread_cond_wait(&mic.cv, &mic.mu);
++		if(mic.closing)
++			break;
++		if(mic.generation != applied_generation)
++		{
++			applied_generation = mic.generation;
++			int enable = mic.wanted && mic.connected;
++			int connected = mic.connected;
++			pthread_mutex_unlock(&mic.mu);
++			// Never hold the mailbox lock while entering the native network path.
++			// A changed generation must not replay buffered voice from before mute.
++			mic_clear_history(&encoder);
++			if(server_live && connected)
++				chiaki_session_toggle_microphone(&g_state.session, true);
++			server_live = 0;
++			if(enable && !encoder.opus_encoder)
++			{
++				ChiakiAudioHeader header;
++				chiaki_audio_header_set(&header, 2, 16, 48000, MIC_SAMPLES);
++				chiaki_opus_encoder_header(&header, &encoder, &g_state.session);
++			}
++			if(enable && encoder.opus_encoder && !server_connected)
++				server_connected = chiaki_session_connect_microphone(&g_state.session) == CHIAKI_ERR_SUCCESS;
++			if(enable && server_connected)
++				server_live = chiaki_session_toggle_microphone(&g_state.session, false) == CHIAKI_ERR_SUCCESS;
++			pthread_mutex_lock(&mic.mu);
++			if(mic.generation == applied_generation && !mic.closing)
++				mic.status = enable ? (server_live ? 2 : -1) : 0;
++			continue;
++		}
++		int16_t stereo[MIC_SAMPLES * 2];
++		int send = server_live && mic.connected && mic.wanted && mic.status == 2;
++		if(send)
++			for(size_t i = 0; i < MIC_SAMPLES; i++)
++				stereo[2 * i] = stereo[2 * i + 1] = mic.pcm[i];
++		mic_clear_locked();
++		pthread_mutex_unlock(&mic.mu);
++		if(send)
++			chiaki_opus_encoder_frame(stereo, &encoder);
++		memset(stereo, 0, sizeof(stereo));
++		pthread_mutex_lock(&mic.mu);
++	}
++	pthread_mutex_unlock(&mic.mu);
++	chiaki_opus_encoder_fini(&encoder);
++	return NULL;
++}
++
++// Called on the stop worker, never join a pthread from the page.
++static void mic_stop_join(void)
++{
++	pthread_mutex_lock(&mic.mu);
++	mic.closing = 1;
++	mic.connected = mic.wanted = mic.status = 0;
++	mic_clear_locked();
++	pthread_cond_signal(&mic.cv);
++	int started = mic.started;
++	pthread_mutex_unlock(&mic.mu);
++	if(started)
++		pthread_join(mic.worker, NULL);
++	pthread_mutex_lock(&mic.mu);
++	mic.started = mic.closing = 0;
++	mic.generation = 0;
++	pthread_mutex_unlock(&mic.mu);
++}
++
++EMSCRIPTEN_KEEPALIVE
++int chiaki_wasm_session_mic_enable(int enabled)
++{
++	pthread_mutex_lock(&mic.mu);
++	if(enabled && (!mic.connected || mic.closing))
++	{
++		pthread_mutex_unlock(&mic.mu);
++		return -1;
++	}
++	if(enabled && !mic.started)
++	{
++		if(pthread_create(&mic.worker, NULL, mic_worker, NULL) != 0)
++		{
++			pthread_mutex_unlock(&mic.mu);
++			return -1;
++		}
++		mic.started = 1;
++	}
++	mic.wanted = !!enabled;
++	mic.status = enabled ? 1 : 0;
++	mic.generation++;
++	mic_clear_locked();
++	pthread_cond_signal(&mic.cv);
++	pthread_mutex_unlock(&mic.mu);
++	return 0;
++}
++
++EMSCRIPTEN_KEEPALIVE
++int chiaki_wasm_session_mic_status(void)
++{
++	pthread_mutex_lock(&mic.mu);
++	int status = mic.status;
++	pthread_mutex_unlock(&mic.mu);
++	return status;
++}
++
++EMSCRIPTEN_KEEPALIVE
++int chiaki_wasm_session_mic_write(const int16_t *pcm, size_t count)
++{
++	if(!pcm || count != MIC_SAMPLES)
++		return -1;
++	pthread_mutex_lock(&mic.mu);
++	if(!mic.connected || !mic.wanted || mic.closing || mic.status != 2)
++	{
++		pthread_mutex_unlock(&mic.mu);
++		return -1;
++	}
++	// A single latest-frame mailbox: no unbounded latency or replay.
++	memcpy(mic.pcm, pcm, sizeof(mic.pcm));
++	mic.pending = 1;
++	pthread_cond_signal(&mic.cv);
++	pthread_mutex_unlock(&mic.mu);
++	return 0;
++}
++
++
+ static int hex_nibble(char c)
+ {
+ 	if(c >= '0' && c <= '9')
+@@ -141,6 +321,7 @@
+ 	switch(event->type)
+ 	{
+ 		case CHIAKI_EVENT_CONNECTED:
++			mic_connection_changed(1);
+ 			MAIN_THREAD_EM_ASM({
+ 				if(Module.onEvent)
+ 					Module.onEvent("connected", 0, "");
+@@ -160,6 +341,7 @@
+ 			break;
+ 		case CHIAKI_EVENT_QUIT:
+ 		{
++			mic_connection_changed(0);
+ 			const char *detail = event->quit.reason_str;
+ 			if(!detail || !detail[0])
+ 				detail = chiaki_quit_reason_string(event->quit.reason);
+@@ -703,6 +885,7 @@
+ 	}
+ 
+ 	chiaki_session_set_event_cb(&g_state.session, event_cb, &g_state);
++	g_state.session.stream_closing_cb = mic_stop_join;
+ 	chiaki_session_set_video_sample_cb(&g_state.session, video_cb, &g_state);
+ 	chiaki_opus_decoder_set_cb(&g_state.opus, audio_settings_cb, audio_frame_cb, &g_state);
+ 	ChiakiAudioSink sink;

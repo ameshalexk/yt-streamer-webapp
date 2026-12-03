@@ -12,6 +12,13 @@ const MIME_TYPES = [
 const containerType = raw => String(raw || '').split(';')[0].trim().toLowerCase();
 const CONTAINERS = new Set(['audio/webm', 'audio/ogg', 'audio/mp4']);
 
+// Keep capture constraints shared by TeslaMon and live Remote Play.
+export function requestTeslaMicrophone(getUserMedia) {
+  return getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
+}
+
 /**
  * Create an explicitly started, in-memory audio capture lifecycle.
  * Importing this module and creating a controller never requests media.
@@ -142,7 +149,7 @@ export function createTeslaMonCapture({
     state(session, 'requesting');
     if (active !== session) return false;
     let stream;
-    try { stream = await getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+    try { stream = await requestTeslaMicrophone(getUserMedia); }
     catch (error) {
       if (active === session) finish(session, 'error', error);
       return false;
