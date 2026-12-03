@@ -19,8 +19,12 @@ Every pull request and push to main runs **Shared release**:
 3. Both native amd64 and aarch64 HA runners validate that artifact and build
    and exercise their containers, including source revision, configuration,
    FFmpeg fixture generation and persistent-volume survival.
-4. **Both platforms passed** requires all regression jobs, the bundle and both
-   container jobs. An unsuccessful lane blocks the gate.
+4. A short parallel job uploads a synthetic publication artifact, downloads it
+   by exact ID using the same action as publication, and checks the files and
+   bundle checksum directly under `dist/`.
+5. **Both platforms passed** requires all regression jobs, the bundle, both
+   container jobs and the publication layout check. An unsuccessful lane blocks
+   the gate.
 
 Use **Re-run all jobs** for a new complete attempt. Bundle names include the
 commit and run attempt, so a partial rerun cannot substitute a previous attempt's
