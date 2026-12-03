@@ -2,12 +2,17 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import os from 'node:os';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright-core';
 
 const scriptDir=path.dirname(fileURLToPath(import.meta.url));
 const root=path.resolve(scriptDir,'../public');
 const evidenceDir=path.resolve(scriptDir,'../docs/teslamon-puppy-evidence');
+let browser;
+let fixtureChrome;
 await fs.mkdir(evidenceDir,{recursive:true});
 const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png'};
 const server=http.createServer(async(req,res)=>{
@@ -23,14 +28,54 @@ const server=http.createServer(async(req,res)=>{
  try{const body=await fs.readFile(full);res.writeHead(200,{'content-type':mime[path.extname(full)]||'application/octet-stream','cache-control':'no-store'});res.end(body);}
  catch{res.writeHead(404);res.end();}
 });
-await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+await new Promise((resolve,reject)=>{
+ const onError=error=>reject(error);
+ server.once('error',onError);
+ server.listen(0,'127.0.0.1',()=>{server.off('error',onError);resolve();});
+});
 const local='http://127.0.0.1:'+server.address().port;
 const origin='https://stream.ameshalex.com';
-const browser=await chromium.launch({
- executablePath:process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
- headless:true,args:['--no-first-run','--no-default-browser-check']
-});
 const results=[];
+const startFixtureChrome=async()=>{
+ const executablePath=process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+ const userDataDir=await fs.mkdtemp(path.join(os.tmpdir(),'teslamon-live-browser-'));
+ const args=['--headless=new','--no-first-run','--no-default-browser-check','--no-sandbox','--disable-breakpad',
+  '--disable-background-networking','--disable-background-timer-throttling','--disable-renderer-backgrounding',
+  '--remote-debugging-address=127.0.0.1',
+  '--remote-debugging-port=0','--user-data-dir='+userDataDir,'about:blank'];
+ const child=spawn(executablePath,args,{stdio:'ignore'});
+ let exited=false;
+ let startupError;
+ const exitedPromise=new Promise(resolve=>{
+  child.once('error',error=>{startupError=error;exited=true;resolve();});
+  child.once('exit',()=>{exited=true;resolve();});
+ });
+ const cleanup=async()=>{
+  if(!exited){child.kill('SIGTERM');await Promise.race([exitedPromise,delay(1500)]);}
+  if(!exited){child.kill('SIGKILL');await Promise.race([exitedPromise,delay(1500)]);}
+  await fs.rm(userDataDir,{recursive:true,force:true});
+ };
+ try{
+  const deadline=Date.now()+15000;
+  let ready=false;
+  let endpoint;
+  while(Date.now()<deadline&&!exited){
+   try{
+    const activePort=(await fs.readFile(path.join(userDataDir,'DevToolsActivePort'),'utf8')).split('\n')[0];
+    if(/^\d+$/.test(activePort)){
+     const response=await fetch(`http://127.0.0.1:${activePort}/json/version`,{signal:AbortSignal.timeout(500)});
+     if(response.ok){endpoint=`http://127.0.0.1:${activePort}`;ready=true;}
+    }
+   }
+   catch{}
+   if(ready)break;
+   await delay(100);
+  }
+  if(!ready)throw new Error(`Chrome did not expose its fixture CDP endpoint within 15 seconds${exited?' and exited':''}${startupError?`: ${startupError.message}`:''}`);
+  const connectedBrowser=await chromium.connectOverCDP(endpoint,{timeout:12000});
+  return {browser:connectedBrowser,close:cleanup};
+ }catch(error){await cleanup();throw error;}
+};
 const measure=async page=>page.evaluate(()=>{
  const pet=document.querySelector('#teslamonPet');
  const panel=pet.querySelector('#tmPanel');
@@ -50,6 +95,9 @@ const assertContained=(m,label)=>{
 };
 const setup=async(viewport,ui,reducedMotion=false,simulateWake=false,hasTouch=false)=>{
  const ctx=await browser.newContext({viewport,hasTouch,serviceWorkers:'block',reducedMotion:reducedMotion?'reduce':'no-preference'});
+ ctx.setDefaultTimeout(10000);
+ ctx.setDefaultNavigationTimeout(20000);
+ try{
  if(simulateWake)await ctx.addInitScript(()=>{
    // A synthetic live audio track and detector callback test only DOM wiring,
    // not recognition accuracy or real Tesla microphone permissions.
@@ -85,6 +133,7 @@ const setup=async(viewport,ui,reducedMotion=false,simulateWake=false,hasTouch=fa
  assert.ok(sizes.face.width>=44&&sizes.face.height>=44&&sizes.handle.width>=44&&sizes.handle.height>=44,ui+': face/handle touch target under 44px '+JSON.stringify(sizes));
  assert.equal(sizes.svg,1,ui+': vector puppy SVG missing');
  return {ctx,page,unexpected};
+ }catch(error){await ctx.close().catch(()=>{});throw error;}
 };
 const assertPrimaryControls=async(page,label)=>{
  const measurements=await page.locator('#tmPanel').evaluate(panel=>{
@@ -144,6 +193,8 @@ const dragTo=async(page,x,y)=>{
  await page.mouse.down();await page.mouse.move(x,y,{steps:8});await page.mouse.up();
 };
 try{
+ fixtureChrome=await startFixtureChrome();
+ browser=fixtureChrome.browser;
  const scenarios=[];
  for(const [width,height] of [[320,568],[375,812],[390,844],[430,932]])
    for(const ui of ['classic','new'])scenarios.push({width,height,ui});
@@ -320,5 +371,11 @@ try{
  await fs.writeFile(path.join(evidenceDir,'browser-measurements.json'),JSON.stringify(report,null,2)+'\n');
  console.log('PASS',results.length+' scenarios; measurements and screenshots saved to',evidenceDir);
 }finally{
- await browser.close();await new Promise(resolve=>server.close(resolve));
+ try{
+  await browser?.close().catch(()=>{});
+  await fixtureChrome?.close();
+ }finally{
+  server.closeAllConnections();
+  await new Promise(resolve=>server.close(resolve));
+ }
 }

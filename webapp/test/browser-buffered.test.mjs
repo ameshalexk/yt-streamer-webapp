@@ -19,7 +19,7 @@ function jpegFixture() {
       "-f", "image2pipe",
       "-vcodec", "mjpeg",
       "pipe:1",
-    ], { stdio: ["ignore", "pipe", "pipe"] });
+    ], { stdio: ["ignore", "pipe", "pipe"], timeout: 5_000, killSignal: "SIGKILL" });
     const chunks = [];
     let stderr = "";
     child.stdout.on("data", (chunk) => chunks.push(chunk));
@@ -44,8 +44,27 @@ test("headless Chrome re-buffers after uneven delivery and remains bounded", { t
   ]);
   const timers = new Set();
   let streamClosed = false;
+  let gapElapsed = false;
+  let bufferingAfterPlayback = false;
+  let refillStarted = false;
+  let streamResponse;
+  let startRefill;
 
   const server = http.createServer((req, res) => {
+    if (req.url === "/buffered" && req.method === "POST") {
+      bufferingAfterPlayback = true;
+      startRefill?.();
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.url === "/finish-stream" && req.method === "POST" && streamResponse) {
+      streamClosed = true;
+      streamResponse.end();
+      res.writeHead(204);
+      res.end();
+      return;
+    }
     if (req.url === "/buffered-mjpeg.js") {
       res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-store" });
       res.end(script);
@@ -58,7 +77,7 @@ test("headless Chrome re-buffers after uneven delivery and remains bounded", { t
         "X-MJPEG-Boundary": "ffmpeg",
         "X-MJPEG-FPS": "12",
       });
-      let sent = 0;
+      streamResponse = res;
       const schedule = (fn, delay) => {
         const timer = setTimeout(() => {
           timers.delete(timer);
@@ -71,27 +90,40 @@ test("headless Chrome re-buffers after uneven delivery and remains bounded", { t
           if (res.destroyed) return;
           if (count <= 0) return done();
           writePart(res, jpeg);
-          sent += 1;
           count -= 1;
           schedule(send, delayBetween);
         };
         send();
       };
-      // 1.5 s of media quickly, then a deliberate 2.2 s network gap,
-      // followed by enough frames to refill and finish.
+      const refill = () => {
+        if (!gapElapsed || !bufferingAfterPlayback || refillStarted) return;
+        refillStarted = true;
+        // Send faster than playback to exercise queue backpressure. EOF waits
+        // for all 48 received frames and resumed playback before draining.
+        burst(30, 12, () => {});
+      };
+      startRefill = refill;
+      // 1.5 s of media quickly, then a deliberate 2.2 s network gap. Refill
+      // starts only after Chrome confirms playback entered rebuffering.
       burst(18, 8, () => {
-        schedule(() => burst(30, 12, () => {
-          streamClosed = true;
-          res.end();
-        }), 2200);
+        schedule(() => {
+          gapElapsed = true;
+          refill();
+        }, 2200);
       });
-      req.on("close", () => { streamClosed = true; });
+      res.on("close", () => { streamResponse = null; });
       return;
     }
     res.writeHead(200, { "Content-Type": "text/html" });
     res.end(`<!doctype html><canvas id="c"></canvas><script src="/buffered-mjpeg.js"></script><script>
       window.states = [];
       window.done = false;
+      window.finishIfReady = () => {
+        if (window.stats?.receivedFrames >= 48 && window.refillPlaying && !window.finishRequested) {
+          window.finishRequested = true;
+          fetch("/finish-stream", {method: "POST"});
+        }
+      };
       const player = new BufferedMjpeg.BufferedMjpegPlayer({
         url: "/stream",
         canvas: document.querySelector("#c"),
@@ -103,8 +135,24 @@ test("headless Chrome re-buffers after uneven delivery and remains bounded", { t
         rebufferSeconds: 0.5,
         maxQueueSeconds: 2,
         maxQueueBytes: 4 * 1024 * 1024,
-        onState: (state, detail) => { window.states.push({state, detail, at: performance.now()}); },
-        onStats: (stats) => { window.stats = stats; },
+        onState: (state, detail) => {
+          window.states.push({state, detail, at: performance.now()});
+          if (state === "playing") {
+            window.hasPlayed = true;
+            if (window.bufferingReported) {
+              window.refillPlaying = true;
+              window.finishIfReady();
+            }
+          }
+          if (state === "buffering" && window.hasPlayed && !window.bufferingReported) {
+            window.bufferingReported = true;
+            fetch("/buffered", {method: "POST"});
+          }
+        },
+        onStats: (stats) => {
+          window.stats = stats;
+          window.finishIfReady();
+        },
         onError: (error) => { window.error = error.message; window.done = true; },
         onEnded: () => { window.done = true; },
       });
@@ -113,7 +161,14 @@ test("headless Chrome re-buffers after uneven delivery and remains bounded", { t
     </script>`);
   });
 
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve, reject) => {
+    const onError = (error) => reject(error);
+    server.once("error", onError);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", onError);
+      resolve();
+    });
+  });
   const { port } = server.address();
   let browser;
   try {
@@ -139,10 +194,15 @@ test("headless Chrome re-buffers after uneven delivery and remains bounded", { t
     assert.ok(result.stats.maxQueueSeconds <= 2);
     assert.ok(result.stats.maxQueueBytes <= 4 * 1024 * 1024);
     assert.deepEqual(result.canvas, [160, 90]);
+    assert.equal(gapElapsed, true);
+    assert.equal(bufferingAfterPlayback, true);
+    assert.equal(refillStarted, true);
     assert.equal(streamClosed, true);
   } finally {
     for (const timer of timers) clearTimeout(timer);
     await browser?.close().catch(() => {});
+    streamResponse?.destroy();
+    server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
 });
