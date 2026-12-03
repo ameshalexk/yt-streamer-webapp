@@ -1,13 +1,27 @@
 import http from 'node:http';
+import {constants as fsConstants} from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import os from 'node:os';
+import {createInterface} from 'node:readline';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright-core';
 
 const scriptDir=path.dirname(fileURLToPath(import.meta.url));
 const root=path.resolve(scriptDir,'../public');
 const evidenceDir=path.resolve(scriptDir,'../docs/teslamon-puppy-evidence');
+const chromeExecutable=process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+try{
+ await fs.access(chromeExecutable,fsConstants.X_OK);
+ if(!(await fs.stat(chromeExecutable)).isFile())throw new Error('expected an executable file');
+}catch(error){
+ throw new Error(`Cannot use fixture Chrome at ${chromeExecutable}: ${error.message}`,{cause:error});
+}
+let browser;
+let fixtureChrome;
 await fs.mkdir(evidenceDir,{recursive:true});
 const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png'};
 const server=http.createServer(async(req,res)=>{
@@ -23,14 +37,77 @@ const server=http.createServer(async(req,res)=>{
  try{const body=await fs.readFile(full);res.writeHead(200,{'content-type':mime[path.extname(full)]||'application/octet-stream','cache-control':'no-store'});res.end(body);}
  catch{res.writeHead(404);res.end();}
 });
-await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+await new Promise((resolve,reject)=>{
+ const onError=error=>reject(error);
+ server.once('error',onError);
+ server.listen(0,'127.0.0.1',()=>{server.off('error',onError);resolve();});
+});
 const local='http://127.0.0.1:'+server.address().port;
 const origin='https://stream.ameshalex.com';
-const browser=await chromium.launch({
- executablePath:process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
- headless:true,args:['--no-first-run','--no-default-browser-check']
-});
 const results=[];
+const chromeStartupMs=15000;
+const startFixtureChrome=async attempt=>{
+ const userDataDir=await fs.mkdtemp(path.join(os.tmpdir(),'teslamon-live-browser-'));
+ const args=['--headless=new','--no-first-run','--no-default-browser-check','--no-sandbox','--disable-breakpad',
+  '--disable-background-networking','--disable-background-timer-throttling','--disable-renderer-backgrounding',
+  '--password-store=basic','--use-mock-keychain',
+  '--remote-debugging-address=127.0.0.1',
+  '--remote-debugging-port=0','--user-data-dir='+userDataDir,'about:blank'];
+ const started=performance.now();
+ // Keep Chrome in the watchdog's process group, including on a fixture timeout.
+ const child=spawn(chromeExecutable,args,{stdio:['ignore','ignore','pipe']});
+ let stopped;
+ const exited=new Promise(resolve=>{
+  const stop=reason=>{stopped=reason;resolve(reason);};
+  child.once('error',error=>stop(error.message));
+  child.once('exit',(code,signal)=>stop(signal??`exit code ${code}`));
+ });
+ let stderr='';
+ const announcedEndpoint=new Promise(resolve=>{
+  createInterface({input:child.stderr}).on('line',line=>{
+   stderr=(stderr+line+'\n').slice(-4096);
+   const endpoint=line.match(/^DevTools listening on (ws:\/\/127\.0\.0\.1:[0-9]+\/devtools\/browser\/[a-f0-9-]+)$/i)?.[1];
+   if(endpoint)resolve(endpoint);
+  });
+ });
+ const cleanup=async()=>{
+  for(const signal of ['SIGTERM','SIGKILL']){
+   if(stopped)break;
+   child.kill(signal);
+   await Promise.race([exited,delay(1500,undefined,{ref:false})]);
+  }
+  if(!stopped)throw new Error(`Could not stop fixture Chrome (PID ${child.pid})`);
+  child.stderr.destroy();
+  await fs.rm(userDataDir,{recursive:true,force:true,maxRetries:2});
+ };
+ try{
+  const endpoint=await Promise.race([
+   announcedEndpoint,
+   exited.then(()=>null),
+   delay(chromeStartupMs,null,{ref:false})
+  ]);
+  const remaining=Math.floor(chromeStartupMs-(performance.now()-started));
+  if(stopped)throw new Error(`Chrome stopped before CDP was ready (${stopped})`);
+  if(!endpoint||remaining<1)throw new Error('Chrome did not announce its loopback CDP endpoint in time');
+  // The announced WebSocket belongs to this process. Connecting directly also
+  // skips Playwright's proxy-aware HTTP /json/version discovery.
+  const connectedBrowser=await chromium.connectOverCDP(endpoint,{timeout:remaining});
+  console.log(`Fixture Chrome ready on attempt ${attempt} after ${Math.round(performance.now()-started)} ms`);
+  return {browser:connectedBrowser,close:cleanup};
+ }catch(error){
+  const elapsed=Math.round(performance.now()-started);
+  const retryable=!stopped;
+  const startupFailure=new Error(
+   `Fixture Chrome attempt ${attempt} failed after ${elapsed} ms (${chromeExecutable}): ${error.message}\nChrome stderr: ${stderr.trim()||'(empty)'}`,
+   {cause:error}
+  );
+  try{await cleanup();}
+  catch(cleanupError){throw new AggregateError([startupFailure,cleanupError],'Fixture Chrome startup and cleanup failed');}
+  if(attempt!==1||!retryable)throw startupFailure;
+  console.warn(startupFailure.message+'\nRetrying once with a fresh fixture Chrome profile.');
+  return startFixtureChrome(2);
+ }
+};
 const measure=async page=>page.evaluate(()=>{
  const pet=document.querySelector('#teslamonPet');
  const panel=pet.querySelector('#tmPanel');
@@ -50,6 +127,9 @@ const assertContained=(m,label)=>{
 };
 const setup=async(viewport,ui,reducedMotion=false,simulateWake=false,hasTouch=false)=>{
  const ctx=await browser.newContext({viewport,hasTouch,serviceWorkers:'block',reducedMotion:reducedMotion?'reduce':'no-preference'});
+ ctx.setDefaultTimeout(10000);
+ ctx.setDefaultNavigationTimeout(20000);
+ try{
  if(simulateWake)await ctx.addInitScript(()=>{
    // A synthetic live audio track and detector callback test only DOM wiring,
    // not recognition accuracy or real Tesla microphone permissions.
@@ -85,6 +165,7 @@ const setup=async(viewport,ui,reducedMotion=false,simulateWake=false,hasTouch=fa
  assert.ok(sizes.face.width>=44&&sizes.face.height>=44&&sizes.handle.width>=44&&sizes.handle.height>=44,ui+': face/handle touch target under 44px '+JSON.stringify(sizes));
  assert.equal(sizes.svg,1,ui+': vector puppy SVG missing');
  return {ctx,page,unexpected};
+ }catch(error){await ctx.close().catch(()=>{});throw error;}
 };
 const assertPrimaryControls=async(page,label)=>{
  const measurements=await page.locator('#tmPanel').evaluate(panel=>{
@@ -144,6 +225,8 @@ const dragTo=async(page,x,y)=>{
  await page.mouse.down();await page.mouse.move(x,y,{steps:8});await page.mouse.up();
 };
 try{
+ fixtureChrome=await startFixtureChrome(1);
+ browser=fixtureChrome.browser;
  const scenarios=[];
  for(const [width,height] of [[320,568],[375,812],[390,844],[430,932]])
    for(const ui of ['classic','new'])scenarios.push({width,height,ui});
@@ -320,5 +403,11 @@ try{
  await fs.writeFile(path.join(evidenceDir,'browser-measurements.json'),JSON.stringify(report,null,2)+'\n');
  console.log('PASS',results.length+' scenarios; measurements and screenshots saved to',evidenceDir);
 }finally{
- await browser.close();await new Promise(resolve=>server.close(resolve));
+ try{
+  await browser?.close().catch(()=>{});
+  await fixtureChrome?.close();
+ }finally{
+  server.closeAllConnections();
+  await new Promise(resolve=>server.close(resolve));
+ }
 }

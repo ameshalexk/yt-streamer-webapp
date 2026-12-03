@@ -29,7 +29,7 @@
     "test:audio-recovery-browser": "node scripts/audio-recovery-browser-check.mjs",
     "test:jxl-wasm": "node scripts/jxl-wasm-browser-smoke.mjs && node scripts/jxl-wasm-player-stream-smoke.mjs && node scripts/jxl-wasm-mode-browser-check.mjs",
     "test:ai-agent-access-ui": "node scripts/ai-agent-access-reauth-browser-check.mjs",
-    "test:teslamon-live-browser": "node scripts/teslamon-live-browser-check.mjs",
+    "test:teslamon-live-browser": "node scripts/run-process-group-timeout.mjs 390000 scripts/teslamon-live-browser-check.mjs",
     "test:teslamon-aura-browser": "node scripts/teslamon-aura-browser-check.mjs"
   },
   "dependencies": {
