@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import {parseLibriVoxFeed} from "../src/lib/audiobook-catalog.js";
-import {chapterGroups,restoreProgress,mergeIntervals,timeSummary,rowProgress,chapterRecord} from "../public/audiobook-progress.js";
+import {chapterGroups,restoreProgress,mergeIntervals,timeSummary,rowProgress,chapterRecord,reconcileChapterProgress} from "../public/audiobook-progress.js";
 const catalog=parseLibriVoxFeed(await fs.readFile(new URL("./fixtures/librivox-509.xml",import.meta.url),"utf8"));
 const [a,b,c]=catalog.sections;
 test("all sections in publisher order and five exact boundaries",()=>{
@@ -33,6 +33,28 @@ test("legacy migration preserves position without inventing coverage; independen
 test("seek gaps, rewind and repeat are not double counted",()=>{
   assert.deepEqual(mergeIntervals([[0,12],[80,90],[5,15],[85,100],[0,5]],320),[[0,15],[80,100]]);
   assert.deepEqual(mergeIntervals([[0,400],[-1,2],[5,4]],320),[[0,320]]);
+});
+test("a withdrawn chapter retains its position without migrating it to a neighbor", () => {
+  const bookmark={version:1,editionId:catalog.edition.id,sectionId:b.id,position:197};
+  const withoutChapter={...catalog,sections:[c,a]};
+  const withdrawn=restoreProgress(withoutChapter,null,bookmark);
+  assert.equal(withdrawn.unavailableSectionId,b.id);
+  assert.equal(chapterRecord(withdrawn,b.id).position,197);
+  assert.equal(chapterRecord(withdrawn,c.id).position,0);
+  const restored=restoreProgress(catalog,withdrawn,bookmark);
+  assert.equal(restored.activeSectionId,b.id);
+  assert.equal(restored.unavailableSectionId,undefined);
+  assert.equal(chapterRecord(restored,b.id).position,197);
+});
+test("a tab taking ownership preserves other chapters from the previous owner", () => {
+  const local=restoreProgress(catalog,null,null);
+  const latest=restoreProgress(catalog,null,null);
+  local.chapters[a.id]={position:42,finished:false,intervals:[[0,10]]};
+  local.chapters[b.id]={position:12,finished:false,intervals:[[0,12]]};
+  latest.chapters[b.id]={position:180,finished:true,intervals:[[10,20],[170,180]]};
+  reconcileChapterProgress(local,latest);
+  assert.equal(chapterRecord(local,a.id).position,42);
+  assert.deepEqual(chapterRecord(local,b.id),{position:180,finished:true,intervals:[[0,20],[170,180]]});
 });
 test("positional remaining versus observed time and rate, unknown durations",()=>{
   const state=restoreProgress(catalog,null,null);

@@ -10,7 +10,8 @@ export function normalizeAudiobookText(value){
     .replace(/\baudio books?\b/g,'audiobook');
 }
 const aliases=(e,kind)=>[e[kind],...(e[kind+'Aliases']||[])].filter(Boolean).map(normalizeAudiobookText);
-const nameMatches=(name,e)=>aliases(e,'title').includes(name)||aliases(e,'author').includes(name);
+const generalAliases=e=>(e.aliases||[]).map(normalizeAudiobookText);
+const nameMatches=(name,e)=>aliases(e,'title').includes(name)||aliases(e,'author').includes(name)||generalAliases(e).includes(name);
 const choiceNames=(choices)=>choices.map(e=>e.title).join(' or ');
 export function parseAudiobookRequest(text,editions=[SEED_EDITION],choice=null){
   let line=normalizeAudiobookText(text).replace(/^(?:(?:please|go ahead and|can you|could you|would you) )+/,'').replace(/ please$/,'');
@@ -20,7 +21,7 @@ export function parseAudiobookRequest(text,editions=[SEED_EDITION],choice=null){
   if(choice){
     const reply=line.replace(/^(?:play|resume|continue|choose|replay|the) +/,'');
     const ordinal={'one':0,'first':0,'1':0,'two':1,'second':1,'2':1,'three':2,'third':2,'3':2}[reply.replace(/ (?:one|book)$/,'')];
-    const matches=choice.editions.filter(e=>aliases(e,'title').includes(reply));
+    const matches=choice.editions.filter(e=>aliases(e,'title').includes(reply)||generalAliases(e).includes(reply));
     const chosen=Number.isInteger(ordinal)?choice.editions[ordinal]:matches.length===1?matches[0]:
       choice.replay&&choice.editions.length===1&&/^(?:yes|replay|replay it)$/.test(line)?choice.editions[0]:null;
     if(chosen)return {kind:'choice',editionId:chosen.id,replay:choice.replay};
@@ -46,7 +47,7 @@ export function resolveAudiobookRequest(request,editions,progress=()=>null){
   }
   if(request.kind==='named'){
     const titles=editions.filter(e=>aliases(e,'title').includes(request.name));
-    candidates=titles.length?titles:editions.filter(e=>aliases(e,'author').includes(request.name));
+    candidates=titles.length?titles:editions.filter(e=>aliases(e,'author').includes(request.name)||generalAliases(e).includes(request.name));
     if(!candidates.length)return {status:'unknown',message:'No available audiobook matches '+request.name+'.'};
   }
   if(!candidates.length)return {status:'unknown',message:'No audiobooks are available.'};

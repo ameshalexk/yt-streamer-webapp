@@ -26,7 +26,7 @@
   <link rel="stylesheet" href="/ui-switch.css?v=20261008-v3" />
   <script src="/ui-switch.js?v=20261008-v3"></script>
   <link rel="stylesheet" href="/mobile-player-fixes.css?v=20261104-player-idle1" />
-  <link rel="stylesheet" href="/audiobooks.css?v=3" />
+  <link rel="stylesheet" href="/audiobooks.css?v=5" />
   <style>
     .experimental-menu-link { display:flex; align-items:center; min-height:40px; padding:0 18px; border-radius:9px; color:var(--muted); text-decoration:none; font-size:15px; font-weight:800; white-space:nowrap; }
     .experimental-menu-link:hover, .experimental-menu-link:focus-visible { background:var(--panel-2); color:var(--text); }
@@ -858,6 +858,21 @@
         <h1 id="audiobooksHeading" tabindex="-1">Audiobooks</h1>
         <p id="audiobookStatus" role="status"></p>
         <button class="btn" id="audiobookRetry" type="button" hidden>Retry</button>
+        <button class="btn ghost" id="audiobookShowLibrary" type="button">Audiobook library</button>
+        <section id="audiobookLibrary" aria-labelledby="audiobookLibraryHeading" hidden>
+          <h2 id="audiobookLibraryHeading" tabindex="-1">Audiobook library</h2>
+          <button class="btn" id="audiobookContinue" type="button">Continue listening</button>
+          <button class="btn ghost" id="audiobookLibraryPlayer" type="button">Return to player</button>
+          <label for="audiobookFilter">Filter by title or author</label>
+          <input id="audiobookFilter" type="search" autocomplete="off">
+          <p id="audiobookLibraryStatus" role="status"></p>
+          <div id="audiobookBooks"></div>
+          <section id="audiobookBookDetails" aria-labelledby="audiobookBookTitle" hidden>
+            <h3 id="audiobookBookTitle" tabindex="-1"></h3>
+            <p id="audiobookBookAuthor"></p>
+            <button class="btn" id="audiobookOpenBook" type="button">Open chapters</button>
+          </section>
+        </section>
         <div id="audiobookEdition" hidden>
           <p id="audiobookAuthor"></p>
           <section id="audiobookPlayer" aria-labelledby="audiobookChapter">
@@ -874,6 +889,11 @@
               <span id="audiobookElapsed" aria-label="Elapsed time">0:00</span>
               <span id="audiobookDuration" aria-label="Chapter duration">0:00</span>
             </div>
+            <div class="audiobook-transport">
+              <button class="btn" id="audiobookSkipBack" type="button" aria-label="Back 15 seconds" disabled>−15 s</button>
+              <button class="btn" id="audiobookPlay" type="button">Play</button>
+              <button class="btn" id="audiobookSkipForward" type="button" aria-label="Forward 30 seconds" disabled>+30 s</button>
+            </div>
             <dl class="audiobook-summary" id="audiobookSummary">
               <div><dt>Chapter remaining</dt><dd id="audiobookRemaining">—</dd></div>
               <div><dt>Book remaining</dt><dd id="audiobookBookRemaining">—</dd></div>
@@ -883,11 +903,6 @@
             <div class="audiobook-fine">
               <button class="btn" id="audiobookFineBack" type="button" aria-label="Back one second" disabled>−1 s</button>
               <button class="btn" id="audiobookFineForward" type="button" aria-label="Forward one second" disabled>+1 s</button>
-            </div>
-            <div class="audiobook-transport">
-              <button class="btn" id="audiobookSkipBack" type="button" aria-label="Back 15 seconds" disabled>−15 s</button>
-              <button class="btn" id="audiobookPlay" type="button">Play</button>
-              <button class="btn" id="audiobookSkipForward" type="button" aria-label="Forward 30 seconds" disabled>+30 s</button>
             </div>
             <div class="audiobook-neighbors">
               <button class="btn" id="audiobookPrevious" type="button" disabled>Previous</button>
@@ -901,6 +916,12 @@
             </label>
             <audio id="audiobookAudio" aria-label="Audiobook playback" preload="none" hidden></audio>
             <p class="audiobook-quality">Quality · Source MP3 (fixed by publisher)</p>
+            <p id="audiobookSeekLimit" class="audiobook-quality" role="status" hidden></p>
+            <p id="audiobookStorageStatus" class="audiobook-quality" role="status" hidden></p>
+            <div id="audiobookRecovery" class="audiobook-fine" hidden>
+              <button class="btn" id="audiobookRefresh" type="button">Refresh chapters</button>
+              <button class="btn" id="audiobookStartOver" type="button" hidden>Start chapter from beginning</button>
+            </div>
             <button class="btn ghost" id="audiobookBrowseChapters" type="button">Browse chapters</button>
           </section>
           <section id="audiobookChapterList" aria-labelledby="audiobookListHeading">
@@ -935,13 +956,13 @@
   <script src="/playback-diagnostics.js?v=20261105-fast-quality-v3"></script>
   <script src="/tesla-remote-play-nav.js?v=20261119-1"></script>
   <script src="/app.js?v=20261202-audiobooks-s4-repair1"></script>
-  <script type="module" src="/audiobooks.js?v=4"></script>
+  <script type="module" src="/audiobooks.js?v=5"></script>
   <script src="/modern-ui.js?v=20261008-v3"></script>
   <script src="/vlc-cast.js?v=20261011-issue35"></script>
   <script src="/ai-media-agent-adapter.js?v=20261202-audiobooks-s4"></script>
   <script src="/ai-media-agent-dev.js?v=20261021-phase1"></script>
   <script src="/ai-media-agent-trusted-dev.js?v=20261021-phase3-preview"></script>
   <script src="/ai-media-agent-production.js?v=20261025-ai-controls-autohide"></script>
-  <script type="module" src="/teslamon-pet.js?v=20261202-audiobooks-ab25"></script>
+  <script type="module" src="/teslamon-pet.js?v=20261202-audiobooks-s5"></script>
 </body>
 </html>

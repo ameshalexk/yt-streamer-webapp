@@ -26,20 +26,25 @@ export function chapterGroups(sections) {
 }
 export function restoreProgress(catalog, modern, legacy) {
   const editionId=catalog.edition.id;
-  const ids=new Set(catalog.sections.map(s=>s.id));
+  const sections=new Map(catalog.sections.map(section=>[section.id,section]));
+  const validId=id=>typeof id==="string" && id.startsWith(editionId+"-");
   const state={version:2,editionId,activeSectionId:catalog.sections[0].id,chapters:{},historicalUnknown:false,bookFinished:false};
   if(modern?.version===2 && modern.editionId===editionId) {
-    if(ids.has(modern.activeSectionId)) state.activeSectionId=modern.activeSectionId;
+    if(validId(modern.activeSectionId)) state.activeSectionId=modern.activeSectionId;
     state.historicalUnknown=!!modern.historicalUnknown;
     state.bookFinished=!!modern.bookFinished;
-    for(const s of catalog.sections) {
-      const r=modern.chapters?.[s.id];
-      if(r && validPosition(r.position)) state.chapters[s.id]={position:knownDuration(s.durationSeconds)?Math.min(r.position,s.durationSeconds):r.position,finished:!!r.finished,intervals:mergeIntervals(Array.isArray(r.intervals)?r.intervals:[],s.durationSeconds)};
+    // Retain records for withdrawn chapters in case the publisher restores
+    // them. Never bind them to another chapter based on order or title.
+    for(const [id,record] of Object.entries(modern.chapters || {})) {
+      if (!validId(id) || !validPosition(record?.position)) continue;
+      const duration=sections.get(id)?.durationSeconds;
+      state.chapters[id]={position:knownDuration(duration)?Math.min(record.position,duration):record.position,
+        finished:!!record.finished,intervals:mergeIntervals(Array.isArray(record.intervals)?record.intervals:[],duration)};
     }
   }
   // A v1 mirror changed by a rolled-back app wins for its active position.
   const mirror=modern?.legacyMirror;
-  if(legacy?.version===1 && legacy.editionId===editionId && ids.has(legacy.sectionId) && validPosition(legacy.position) &&
+  if(legacy?.version===1 && legacy.editionId===editionId && validId(legacy.sectionId) && validPosition(legacy.position) &&
     (!mirror || mirror.sectionId!==legacy.sectionId || mirror.position!==legacy.position || !!mirror.finished!==!!legacy.finished)) {
     state.activeSectionId=legacy.sectionId;
     const previous=state.chapters[legacy.sectionId];
@@ -47,10 +52,22 @@ export function restoreProgress(catalog, modern, legacy) {
     state.bookFinished=!!legacy.finished && legacy.sectionId===catalog.sections.at(-1).id;
     state.historicalUnknown ||= legacy.position>0 || !!legacy.finished;
   }
+  if (!sections.has(state.activeSectionId)) state.unavailableSectionId=state.activeSectionId;
   return state;
 }
 export function chapterRecord(state,id) {
   return state.chapters[id] || {position:0,finished:false,intervals:[]};
+}
+export function reconcileChapterProgress(state, latest) {
+  for (const [id, saved] of Object.entries(latest.chapters)) {
+    const local = chapterRecord(state, id);
+    state.chapters[id] = {
+      position: saved.position,
+      finished: saved.finished || local.finished,
+      intervals: mergeIntervals([...saved.intervals, ...local.intervals]),
+    };
+  }
+  state.historicalUnknown ||= latest.historicalUnknown;
 }
 export function timeSummary(sections,index,position,duration,state,rate) {
   const remaining=knownDuration(duration)?Math.max(0,duration-position):null;
