@@ -79,7 +79,10 @@ const liveOnly=process.argv.includes('--live-only');
 const s4Only=process.argv.includes('--s4-only');
 const transportOnly=liveOnly||s4Only||process.argv.includes('--transport-only');
 const runResponsive=!transportOnly&&!process.argv.includes('--core-only');
-const browser=await chromium.launch({executablePath:chromePath,headless:true,args:['--no-first-run','--no-default-browser-check','--autoplay-policy=no-user-gesture-required']});
+// The suite exercises native audio and DOM controls. Software rendering avoids
+// the hosted Intel macOS VM's EGL initialization failure on profile startup.
+const chromeArgs=['--no-first-run','--no-default-browser-check','--disable-gpu'];
+const browser=await chromium.launch({executablePath:chromePath,headless:true,args:[...chromeArgs,'--autoplay-policy=no-user-gesture-required']});
 
 // Five minute 8 kHz PCM WAV: sufficiently long for the 03:17 bookmark walk.
 const makeWav=(duration)=>{
@@ -115,10 +118,22 @@ const baseUrl='http://127.0.0.1:'+server.address().port;
 const appOrigin=baseUrl;
 const contexts=new Set();
 const networkEvidence=[];
+async function launchFixtureProfile(dir,options){
+  const launch=()=>chromium.launchPersistentContext(dir,{
+    ...options,executablePath:chromePath,headless:true,timeout:45000,
+    args:[...chromeArgs,'--autoplay-policy=user-gesture-required']
+  });
+  try{return await launch();}
+  catch(error){
+    if(error.name!=='TimeoutError')throw error;
+    console.warn('Disposable Chrome profile startup timed out. Retrying once before running checks.');
+    return launch();
+  }
+}
 async function makeContext({viewport,ui='classic',persistentDir,failCatalog=false,realMedia=false,voice=false,blockFirstPlay=false,customSections=null,libraryMode=false,storageDenied=false,initialBookmark=null}={}){
   const options={viewport,deviceScaleFactor:2,hasTouch:viewport.width<=1024,isMobile:viewport.width<=430,serviceWorkers:'block'};
   const context=persistentDir
-    ?await chromium.launchPersistentContext(persistentDir,{...options,executablePath:chromePath,headless:true,args:['--no-first-run','--no-default-browser-check','--autoplay-policy=user-gesture-required']})
+    ?await launchFixtureProfile(persistentDir,options)
     :await browser.newContext(options);
   contexts.add(context);
   const page=context.pages()[0]||await context.newPage();
