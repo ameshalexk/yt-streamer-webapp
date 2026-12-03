@@ -21,24 +21,17 @@ var Module = {
     window.__chiakiWasmReady = 1;
   },
 };
-const buttonBits = {
-  cross: 1,
-  circle: 2,
-  square: 4,
-  triangle: 8,
-  left: 16,
-  right: 32,
-  up: 64,
-  down: 128,
-  l1: 256,
-  r1: 512,
-  l3: 1024,
-  r3: 2048,
-  options: 4096,
-  share: 8192,
-  touchpad: 16384,
-  ps: 32768,
-};
+// Gamepad standard mapping to Chiaki's button bits.
+const buttonMapping = [
+  [0, 1], [1, 2], [2, 4], [3, 8], [4, 256], [5, 512],
+  [8, 8192], [9, 4096], [10, 1024], [11, 2048],
+  [12, 64], [13, 128], [14, 16], [15, 32], [16, 32768], [17, 16384],
+];
+const INPUT_INTERVAL_MS = 16;
+const INPUT_EDGE_LIMIT = 8;
+const INPUT_MAX_AGE_MS = 100;
+const idleInput = [0, 0, 0, 0, 0, 0, 0];
+const controllerLabel = $("controller");
 let api,
   consoleInfo,
   configured = false,
@@ -51,7 +44,8 @@ let api,
 let consolePower = "unknown",
   connectionAttempt = 0;
 let decoderSetup,
-  sessionFps = 60;
+  sessionFps = 60,
+  latencyMode = false;
 let videoDecoder,
   audioContext,
   audioNode,
@@ -62,7 +56,14 @@ let videoDecoder,
   audioChannels = 2,
   audioRate = 48000,
   selectedPad = null,
-  lastInput = "";
+  displayedPad = null,
+  lastInput = idleInput,
+  sampledInput = idleInput,
+  pendingNeutral = false,
+  inputSuppressed = false,
+  inputTimer,
+  nextInputAt = 0;
+const pendingEdges = [];
 let decodedFrames = 0,
   measuredFps = 0,
   firstPictureAt = 0,
@@ -372,7 +373,9 @@ async function configureDecoder(sps, pps) {
 }
 async function onVideo(ptr, size, lost) {
   if (!active || !size) return;
-  const receivedAt = metrics ? performance.now() : undefined;
+  const now = latencyMode || metrics ? performance.now() : undefined;
+  if (latencyMode && nextInputAt <= now) pollInputOnDeadline();
+  const receivedAt = now;
   metrics?.count("videoReceived");
   if (lost) {
     metrics?.count("lossCallbacks");
@@ -849,14 +852,28 @@ async function connect() {
     startFreshDocument(error.message, true);
   }
 }
-function neutralInput() {
-  const neutral = "0,0,0,0,0,0,0";
-  if (active && api?.sessionSetController && lastInput !== neutral) {
-    try {
-      api.sessionSetController(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    } catch {}
+function sameInput(left, right) {
+  return left.every((value, index) => value === right[index]);
+}
+function submitInput(values, polledAt) {
+  if (api.sessionSetController(...values, 0, 0, 0) !== 0) {
+    metrics?.count("inputRejected");
+    return false;
   }
-  lastInput = neutral;
+  lastInput = values;
+  metrics?.count("inputAccepted");
+  if (polledAt !== undefined) metrics?.sample("pollToWasmMs", performance.now() - polledAt);
+  return true;
+}
+function neutralInput() {
+  pendingEdges.length = 0;
+  sampledInput = idleInput;
+  if (!active || !api?.sessionSetController) return;
+  if (!pendingNeutral && sameInput(lastInput, idleInput)) return;
+  pendingNeutral = true;
+  try {
+    pendingNeutral = !submitInput(idleInput);
+  } catch {}
 }
 async function disconnect(
   message = "Disconnected. The PS5 remains in its current power state.",
@@ -910,63 +927,77 @@ async function wakeConsole() {
 }
 function selectedGamepad() {
   const pads = navigator.getGamepads?.() || [];
-  if (selectedPad !== null && pads[selectedPad]) return pads[selectedPad];
-  const next = Array.from(pads).find((pad) => pad?.connected);
-  if (next) selectedPad = next.index;
-  return next || null;
+  if (selectedPad !== null && pads[selectedPad]?.connected) return pads[selectedPad];
+  selectedPad = null;
+  for (const pad of pads) {
+    if (!pad?.connected) continue;
+    selectedPad = pad.index;
+    return pad;
+  }
+  return null;
 }
-function pollInput() {
-  const startedAt = metrics ? performance.now() : undefined;
+function scaleAxis(value) {
+  return Math.round(Math.abs(value) < 0.12 ? 0 : Math.max(-1, Math.min(1, value)) * 32767);
+}
+function pollInput(startedAt) {
   if (active) metrics?.poll(startedAt);
   const pad = selectedGamepad();
-  $("controller").textContent = pad
-    ? "Controller: " + pad.id.slice(0, 56)
-    : "Controller: waiting";
+  const padName = pad?.id ?? null;
+  if (padName !== displayedPad) {
+    displayedPad = padName;
+    controllerLabel.textContent = padName ? "Controller: " + padName.slice(0, 56) : "Controller: waiting";
+    metrics?.count("controllerLabelWrites");
+  }
   if (!active || stopping || !api?.sessionSetController) return;
-  if (!document.hasFocus() || document.hidden || !pad) {
+  if (!document.hasFocus() || document.hidden || !pad || pendingNeutral) {
     neutralInput();
     return;
   }
+
   let mask = 0;
-  const mapping = [
-    [0, "cross"],
-    [1, "circle"],
-    [2, "square"],
-    [3, "triangle"],
-    [4, "l1"],
-    [5, "r1"],
-    [8, "share"],
-    [9, "options"],
-    [10, "l3"],
-    [11, "r3"],
-    [12, "up"],
-    [13, "down"],
-    [14, "left"],
-    [15, "right"],
-    [16, "ps"],
-    [17, "touchpad"],
-  ];
-  for (const [index, name] of mapping)
-    if (pad.buttons[index]?.pressed) mask |= buttonBits[name];
-  const axis = (value) =>
-    Math.round(
-      Math.abs(value) < 0.12 ? 0 : Math.max(-1, Math.min(1, value)) * 32767,
-    );
+  for (const [index, bit] of buttonMapping)
+    if (pad.buttons[index]?.pressed) mask |= bit;
   const values = [
     mask,
     Math.round((pad.buttons[6]?.value || 0) * 255),
     Math.round((pad.buttons[7]?.value || 0) * 255),
-    axis(pad.axes[0] || 0),
-    axis(pad.axes[1] || 0),
-    axis(pad.axes[2] || 0),
-    axis(pad.axes[3] || 0),
+    scaleAxis(pad.axes[0] || 0),
+    scaleAxis(pad.axes[1] || 0),
+    scaleAxis(pad.axes[2] || 0),
+    scaleAxis(pad.axes[3] || 0),
   ];
-  const key = values.join(",");
-  if (key !== lastInput && api.sessionSetController(...values, 0, 0, 0) === 0) {
-    lastInput = key;
-    metrics?.count("inputAccepted");
-    metrics?.sample("pollToWasmMs", performance.now() - startedAt);
+  if (inputSuppressed) {
+    if (sameInput(values, idleInput)) inputSuppressed = false;
+    return;
   }
+  // Chiaki has its own finite feedback history. Send successful polls directly
+  // and retain sampled buttons and trigger on/off edges only if WASM rejects.
+  const edge = mask !== sampledInput[0] ||
+    Boolean(values[1]) !== Boolean(sampledInput[1]) ||
+    Boolean(values[2]) !== Boolean(sampledInput[2]);
+  sampledInput = values;
+  if (pendingEdges.length >= INPUT_EDGE_LIMIT ||
+      startedAt - pendingEdges[0]?.at > INPUT_MAX_AGE_MS) {
+    metrics?.count("inputExpired");
+    inputSuppressed = true;
+    neutralInput();
+    return;
+  }
+  if (edge && pendingEdges.length) pendingEdges.push({ values, at: startedAt });
+  if (pendingEdges.length) {
+    if (submitInput(pendingEdges[0].values, metrics ? startedAt : undefined)) pendingEdges.shift();
+    return;
+  }
+  if (!sameInput(values, lastInput) && !submitInput(values, metrics ? startedAt : undefined) && edge) {
+    pendingEdges.push({ values, at: startedAt });
+  }
+}
+function pollInputOnDeadline() {
+  clearTimeout(inputTimer);
+  const now = performance.now();
+  nextInputAt = now + INPUT_INTERVAL_MS;
+  inputTimer = setTimeout(pollInputOnDeadline, INPUT_INTERVAL_MS);
+  pollInput(now);
 }
 window.addEventListener("gamepadconnected", (event) => {
   selectedPad = event.gamepad.index;
@@ -1001,7 +1032,7 @@ audioToggle.addEventListener("click", () => {
   audioToggle.textContent = muted ? "Enable audio" : "Mute audio";
   audioToggle.setAttribute("aria-pressed", String(muted));
 });
-setInterval(pollInput, 16);
+pollInputOnDeadline();
 setInterval(() => {
   measuredFps = decodedFrames;
   decodedFrames = 0;
