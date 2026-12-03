@@ -86,6 +86,71 @@ const returnTargets = new Set([
   "/?mode=browse&ui=new",
 ]);
 const requestedReturn = new URLSearchParams(location.search).get("returnTo");
+// Opt-in, session-local measurements. All times are browser-local and the
+// snapshot contains numbers only. Keep a bounded window for percentiles.
+const metrics = new URLSearchParams(location.search).get("diagnostics") === "1"
+  ? createMetrics()
+  : null;
+function createMetrics() {
+  const measurements = new Map();
+  const arrivals = new Map();
+  const counts = Object.create(null);
+  const limit = 512;
+  let lastDraw, lastPoll, audio;
+  function sample(name, value) {
+    let series = measurements.get(name);
+    if (!series) measurements.set(name, series = { samples: [], count: 0, max: 0 });
+    series.samples[series.count++ % limit] = value;
+    series.max = Math.max(series.max, value);
+  }
+  function count(name) { counts[name] = (counts[name] || 0) + 1; }
+  const diagnostic = {
+    sample, count,
+    submit(timestamp, receivedAt, queue) {
+      arrivals.set(timestamp, { receivedAt, submittedAt: performance.now() });
+      if (arrivals.size > limit) arrivals.delete(arrivals.keys().next().value);
+      sample("decodeQueue", queue);
+    },
+    decoded(timestamp, now) {
+      const entry = arrivals.get(timestamp);
+      arrivals.delete(timestamp);
+      if (entry) sample("decodeMs", now - entry.submittedAt);
+      count("decoded");
+      return entry?.receivedAt;
+    },
+    draw(receivedAt, now) {
+      if (receivedAt !== undefined) sample("receiveToDrawMs", now - receivedAt);
+      if (lastDraw !== undefined) {
+        const gap = now - lastDraw;
+        sample("drawGapMs", gap);
+        if (gap > 1000) count("freezesOver1s");
+      }
+      lastDraw = now;
+      count("drawn");
+    },
+    poll(now, interval = 16) {
+      if (lastPoll !== undefined) sample("pollLateMs", Math.max(0, now - lastPoll - interval));
+      lastPoll = now;
+      count("polls");
+    },
+    audio(data) {
+      sample("audioQueueMs", data.queueMs);
+      audio = { emptyFrames: data.emptyFrames, outputFrames: data.outputFrames, outputRate: data.outputRate };
+    },
+  };
+  Object.defineProperty(window, "teslaRemotePlayDiagnostics", {
+    value: () => ({
+      counts: { ...counts },
+      measurements: Object.fromEntries([...measurements].map(([name, series]) => {
+        const sorted = [...series.samples].sort((a, b) => a - b);
+        const p = fraction => Math.round(sorted[Math.ceil(sorted.length * fraction) - 1] * 100) / 100;
+        return [name, { count: series.count, p50: p(.5), p95: p(.95), max: Math.round(series.max * 100) / 100 }];
+      })),
+      ...(audio && { audio }),
+    }),
+  });
+  return diagnostic;
+}
 document.querySelector(".back").href = returnTargets.has(requestedReturn)
   ? requestedReturn
   : "/";
@@ -267,6 +332,7 @@ async function configureDecoder(sps, pps) {
   if (!support.supported) throw new Error("H264 unsupported");
   videoDecoder = new VideoDecoder({
     output(frame) {
+      const receivedAt = metrics?.decoded(frame.timestamp, performance.now());
       if (
         canvas.width !== frame.displayWidth ||
         canvas.height !== frame.displayHeight
@@ -276,6 +342,7 @@ async function configureDecoder(sps, pps) {
       }
       context.drawImage(frame, 0, 0, canvas.width, canvas.height);
       frame.close();
+      metrics?.draw(receivedAt, performance.now());
       decodedFrames++;
       $("overlay").hidden = true;
       $("observed").textContent =
@@ -305,7 +372,12 @@ async function configureDecoder(sps, pps) {
 }
 async function onVideo(ptr, size, lost) {
   if (!active || !size) return;
-  if (lost) haveKeyframe = false;
+  const receivedAt = metrics ? performance.now() : undefined;
+  metrics?.count("videoReceived");
+  if (lost) {
+    metrics?.count("lossCallbacks");
+    haveKeyframe = false;
+  }
   const units = annexB(Module.HEAPU8.slice(ptr, ptr + size));
   for (const nal of units)
     if (nalType(nal) === 7 || nalType(nal) === 8)
@@ -323,6 +395,7 @@ async function onVideo(ptr, size, lost) {
   const key = vcl.some((nal) => nalType(nal) === 5);
   if (!key && !haveKeyframe) return;
   frameTime += Math.round(1e6 / sessionFps);
+  metrics?.submit(frameTime, receivedAt, videoDecoder.decodeQueueSize + 1);
   videoDecoder.decode(
     new EncodedVideoChunk({
       type: key ? "key" : "delta",
@@ -346,10 +419,15 @@ async function ensureAudio() {
     outputChannelCount: [2],
   });
   audioNode.connect(audioGain);
+  if (metrics) {
+    audioNode.port.onmessage = ({ data }) => metrics.audio(data);
+    audioNode.port.postMessage({ diagnostics: true });
+  }
   audioNode.port.postMessage({ sourceRate: audioRate });
 }
 function onAudio(ptr, count) {
   if (!active || !audioNode) return;
+  metrics?.count("audioReceived");
   const pcm = Module.HEAP16.slice(ptr / 2, ptr / 2 + count * audioChannels);
   audioNode.port.postMessage({ pcm, channels: audioChannels }, [pcm.buffer]);
 }
@@ -838,6 +916,8 @@ function selectedGamepad() {
   return next || null;
 }
 function pollInput() {
+  const startedAt = metrics ? performance.now() : undefined;
+  if (active) metrics?.poll(startedAt);
   const pad = selectedGamepad();
   $("controller").textContent = pad
     ? "Controller: " + pad.id.slice(0, 56)
@@ -882,8 +962,11 @@ function pollInput() {
     axis(pad.axes[3] || 0),
   ];
   const key = values.join(",");
-  if (key !== lastInput && api.sessionSetController(...values, 0, 0, 0) === 0)
+  if (key !== lastInput && api.sessionSetController(...values, 0, 0, 0) === 0) {
     lastInput = key;
+    metrics?.count("inputAccepted");
+    metrics?.sample("pollToWasmMs", performance.now() - startedAt);
+  }
 }
 window.addEventListener("gamepadconnected", (event) => {
   selectedPad = event.gamepad.index;

@@ -9,6 +9,7 @@ class ChiakiAudioOutput extends AudioWorkletProcessor {
     this.port.onmessage = ({ data }) => this.receive(data);
   }
   receive(message) {
+    if (message.diagnostics) this.diagnostics = { outputFrames: 0, emptyFrames: 0, nextSample: 0 };
     if (message.clear) {
       this.queue = [];
       this.queueSamples = 0;
@@ -25,6 +26,7 @@ class ChiakiAudioOutput extends AudioWorkletProcessor {
         plane[i] = message.pcm[i * channels + channel] / 32768;
       return plane;
     });
+    if (this.diagnostics) this.diagnostics.started = true;
     this.queue.push(planes);
     this.queueSamples += sampleCount;
     while (this.queue.length > 1 && this.queueSamples > this.maxQueuedSamples) {
@@ -37,9 +39,12 @@ class ChiakiAudioOutput extends AudioWorkletProcessor {
     const output = outputs[0];
     if (!output || !output[0]) return true;
     const increment = this.sourceRate / sampleRate;
+    const stats = this.diagnostics?.started ? this.diagnostics : null;
+    let emptyFrames = 0;
     for (let frame = 0; frame < output[0].length; frame++) {
       const samples = this.queue[0];
       if (!samples) {
+        if (stats) emptyFrames++;
         for (const channel of output) channel[frame] = 0;
         continue;
       }
@@ -56,6 +61,19 @@ class ChiakiAudioOutput extends AudioWorkletProcessor {
         this.queueSamples -= samples[0].length;
         this.sourcePosition -= samples[0].length;
         this.queue.shift();
+      }
+    }
+    if (stats) {
+      stats.outputFrames += output[0].length;
+      stats.emptyFrames += emptyFrames;
+      if (stats.outputFrames >= stats.nextSample) {
+        stats.nextSample = stats.outputFrames + sampleRate / 4;
+        this.port.postMessage({
+          queueMs: Math.max(0, this.queueSamples - this.sourcePosition) * 1000 / this.sourceRate,
+          outputFrames: stats.outputFrames,
+          emptyFrames: stats.emptyFrames,
+          outputRate: sampleRate,
+        });
       }
     }
     return true;

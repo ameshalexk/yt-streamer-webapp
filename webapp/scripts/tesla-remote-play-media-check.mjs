@@ -16,6 +16,8 @@ import { mountTeslaRemotePlay, TESLA_REMOTE_PLAY_SOCKET } from "../src/lib/tesla
 import { chiakiRelayProtocol as wire } from "../src/lib/tesla-remote-play-relay.mjs";
 
 const CHROME = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const benchmark = process.env.TESLA_REMOTE_PLAY_BENCHMARK === "1";
+const playerPath = "/tesla-remote-play/" + (benchmark ? "?diagnostics=1" : "");
 const evidenceDir = process.env.TESLA_REMOTE_PLAY_EVIDENCE_DIR
   ? path.resolve(process.env.TESLA_REMOTE_PLAY_EVIDENCE_DIR) : null;
 const host = "192.168.42.23";
@@ -129,7 +131,7 @@ try {
   });
   const errors = [];
   page.on("pageerror", () => errors.push("unhandled browser error"));
-  await page.goto(`${origin}/tesla-remote-play/`);
+  await page.goto(`${origin}${playerPath}`);
   assert.equal(await page.evaluate(() => crossOriginIsolated), true);
   await page.locator("#pairing summary").click();
   await page.locator("#pin").fill(String(randomInt(10_000_000, 100_000_000)));
@@ -147,7 +149,7 @@ try {
   assert.equal(await page.locator("#accountId").inputValue(), "");
   await see(() => !feature.active, "The pairing socket did not close");
 
-  await page.goto(`${origin}/tesla-remote-play/`);
+  await page.goto(`${origin}${playerPath}`);
   const priorWakeRequests = wakeRequests;
   await page.locator("#wake").click();
   await see(() => wakeRequests === priorWakeRequests + 1,
@@ -159,7 +161,7 @@ try {
   powerState = "standby";
   // Expire one-second server-side power probe cache before reloading.
   await delay(1100);
-  await page.goto(`${origin}/tesla-remote-play/`);
+  await page.goto(`${origin}${playerPath}`);
   await page.locator("#qualityBefore").selectOption("1080");
   await page.getByRole("button", { name: "Wake PS5 and connect" }).waitFor();
   if (evidenceDir) {
@@ -203,7 +205,7 @@ try {
   powerState = "standby";
   // Expire one-second server-side power probe cache before reloading.
   await delay(1100);
-  await page.goto(`${origin}/tesla-remote-play/`);
+  await page.goto(`${origin}${playerPath}`);
   await page.locator("#qualityBefore").selectOption("1080");
   await page.evaluate(async () => {
     await loadRuntime();
@@ -228,7 +230,7 @@ try {
   assert.equal(operations.filter(event => event.type === TYPES.CONNECT && event.port === 9295).length,
     wakeSessionCount, "Cancellation opened a Remote Play session after the user cancelled");
 
-  await page.goto(`${origin}/tesla-remote-play/`);
+  await page.goto(`${origin}${playerPath}`);
   await page.locator("#qualityBefore").selectOption("540");
   await page.evaluate(async () => {
     await loadRuntime();
@@ -284,6 +286,7 @@ try {
   await page.evaluate(() => { window.fixturePads = []; });
   await page.waitForFunction(from => window.fixtureInput.slice(from).some(values => values.every(value => value === 0)), before);
 
+  assert.equal(await page.evaluate(() => typeof window.teslaRemotePlayDiagnostics), benchmark ? "function" : "undefined");
   const footage = videoFixture();
   await page.evaluate(async units => {
     for (const unit of units) {
@@ -334,6 +337,65 @@ try {
     }
   });
   assert.ok(peak > 0.01, "The player AudioWorklet did not output the injected waveform");
+  if (benchmark) {
+    const result = await page.evaluate(async units => {
+      const decoded = units.map(unit => Uint8Array.from(atob(unit), char => char.charCodeAt(0)));
+      const ptr = Module._malloc(Math.max(...decoded.map(unit => unit.length)));
+      const pcm = Module._malloc(3840);
+      const before = window.teslaRemotePlayDiagnostics();
+      const controller = { id: "Fixture", index: 0, connected: true, mapping: "standard",
+        buttons: Array.from({ length: 18 }, () => ({ pressed: false, value: 0 })),
+        axes: [0, 0, 0, 0] };
+      const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+      const push = (index, lost = 0) => {
+        const bytes = decoded[index];
+        Module.HEAPU8.set(bytes, ptr);
+        Module.onVideo(ptr, bytes.length, lost, 0);
+      };
+      window.fixturePads = [controller];
+      const inputStart = window.fixtureInput.length;
+      const startedAt = performance.now();
+      const audio = setInterval(() => Module.onAudio(pcm, 960), 20);
+      try {
+        Module.HEAP16.fill(1000, pcm / 2, pcm / 2 + 1920);
+        for (let round = 0; round < 6; round++) {
+          controller.buttons[0].pressed = true;
+          // A delayed browser task services several ready video callbacks in a burst.
+          for (let index = 0; index < 10; index++) push(index);
+          await wait(34);
+          controller.buttons[0].pressed = false;
+          for (let index = 10; index < 16; index++) {
+            push(index);
+            await wait(17);
+          }
+          if (round === 2) {
+            push(5, 1);
+            push(6);
+            await wait(34);
+          }
+        }
+        // Continue nominal cadence long enough to measure post-burst recovery.
+        for (let index = 0; index < 32; index++) {
+          push(index % 16);
+          await wait(17);
+        }
+        return {
+          before, after: window.teslaRemotePlayDiagnostics(),
+          controllerMasks: window.fixtureInput.slice(inputStart).map(values => values[0]),
+          durationMs: Math.round(performance.now() - startedAt),
+        };
+      } finally {
+        clearInterval(audio);
+        window.fixturePads = [];
+        Module._free(ptr);
+        Module._free(pcm);
+      }
+    }, footage);
+    assert.ok(result.after.counts.drawn > result.before.counts.drawn);
+    assert.ok(result.after.counts.inputAccepted > result.before.counts.inputAccepted);
+    assert.ok(result.after.audio.outputFrames > result.before.audio.outputFrames);
+    console.log(JSON.stringify({ fixture: "tesla-remote-play", ...result }));
+  }
   await page.locator("#liveDisconnect").click();
   await see(() => !feature.active, "Disconnect did not release the authenticated relay");
   priorConnections = connectionCount();
@@ -351,7 +413,7 @@ try {
   await page.locator("#liveDisconnect").click();
   await see(() => !feature.active, "The retried session did not release the relay");
   for (const profile of ["1080", "720"]) {
-    await page.goto(`${origin}/tesla-remote-play/`);
+    await page.goto(`${origin}${playerPath}`);
     await page.locator("#qualityBefore").selectOption(profile);
     await page.evaluate(async () => {
       await loadRuntime();
