@@ -15,6 +15,19 @@
       requestFreshSegment: !fullFile && driftSeconds > Math.max(0, toleranceSeconds),
     };
   }
+  // A browser can advertise buffered data yet clamp a seek to zero (for
+  // example, a non-range MP3 response). Never chase a moving video clock with
+  // an unbounded seek loop. Try once per source, then request a fresh segment.
+  function audioRepairAlignmentAction({ fullFile = false, targetAudioTime = 0,
+    currentAudioTime = 0, targetBuffered = false, seeking = false,
+    seekAttempted = false, freshSegment = false } = {}) {
+    if (seeking) return 'wait';
+    const gap = Math.abs(currentAudioTime - targetAudioTime);
+    if (gap <= 0.15 || (!fullFile && freshSegment && gap <= 0.75)) return 'aligned';
+    if (targetBuffered && !seekAttempted) return 'seek';
+    if (!fullFile && !freshSegment) return 'reload';
+    return 'retry';
+  }
   // Keep retrying the same media with capped backoff. A real, sustained
   // playback recovery resets the delay. Stop/Pause/source changes cancel
   // pending timers, and offline/hidden holds resume on return.
@@ -209,5 +222,5 @@
       return true;
     }
   }
-  root.PlaybackRecovery = { Monitor, audioAlignmentPlan };
+  root.PlaybackRecovery = { Monitor, audioAlignmentPlan, audioRepairAlignmentAction };
 })(typeof window !== 'undefined' ? window : globalThis);

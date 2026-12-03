@@ -10,6 +10,7 @@
       !["127.0.0.1", "localhost"].includes(location.hostname))) return;
 
   const results = new Map();
+  let searchSelectionEpoch = null;
   let lastEvidence = null;
   let lastProgressAt = null;
   let lastPlaybackKey = null;
@@ -106,9 +107,12 @@
       if (query.length < 2 || query.length > 120) return { status: "failed", error: "invalid_query" };
       const limit = Number.isInteger(args.limit) ? Math.min(10, Math.max(1, args.limit)) : 5;
       const latestMkbhd = args.source === "latest_mkbhd";
+      const searchEpoch = typeof mediaSelectionEpoch === "number" ? mediaSelectionEpoch : null;
       const data = await api.get(latestMkbhd
         ? `/api/youtube/latest-channel?channel=mkbhd&limit=${limit}`
         : `/api/youtube/search?q=${encodeURIComponent(query)}&limit=${limit}`);
+      if (searchEpoch !== null && searchEpoch !== mediaSelectionEpoch) return {status:"cancelled"};
+      searchSelectionEpoch = searchEpoch;
       const entries = (data.items || []).slice(0, limit).filter((item) => /^[A-Za-z0-9_-]{11}$/.test(item.id || ""));
       results.clear();
       entries.forEach((item) => results.set(item.id, item));
@@ -120,9 +124,11 @@
     }
     if (action === "play_media") {
       const operationEpoch = voicePauseEpoch;
+      if (searchSelectionEpoch !== null && searchSelectionEpoch !== mediaSelectionEpoch) return {status:"cancelled"};
       const item = results.get(args.media_id);
       if (!item) return { status: "failed", error: "search_and_select_media_id_first" };
-      await streamYoutubeSearchResult(item, [...results.values()]);
+      const selected = await streamYoutubeSearchResult(item, [...results.values()]);
+      if (selected === false) return {status:"cancelled"};
       // A superseding wake may have paused the player while the async play
       // request was still starting. Never allow its late completion to resume.
       if (voicePauseHeld && operationEpoch !== voicePauseEpoch) pausePlayback?.();
