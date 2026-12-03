@@ -6,26 +6,39 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish tested Mac and HA bundles as a GitHub release (main only)
+        description: Publish already-tested Mac and HA bundles for the latest main commit
         type: boolean
         default: false
 permissions:
   contents: read
 concurrency:
-  group: shared-release-${{ github.ref }}
+  group: shared-release-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   regression:
-    name: Regression (${{ matrix.os }})
+    if: github.event_name != 'workflow_dispatch'
+    name: Regression (${{ matrix.os }} / ${{ matrix.suite }})
     strategy:
       fail-fast: false
       matrix:
         # Native Audio Tap uses processRestoreEnabled from the macOS 26 SDK;
         # macOS 15 cannot compile it. Keep macOS 26 coverage on Intel while
         # GitHub hosted Apple Silicon capacity is constrained.
-        os: [ubuntu-24.04, macos-26-intel]
+        include:
+          - os: ubuntu-24.04
+            suite: all
+            timeout: 30
+          - os: macos-26-intel
+            suite: core
+            timeout: 20
+          - os: macos-26-intel
+            suite: teslamon
+            timeout: 15
+          - os: macos-26-intel
+            suite: media
+            timeout: 18
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.timeout }}
     steps:
       - uses: actions/checkout@v4
       - name: Select installed Google Chrome
@@ -41,9 +54,11 @@ jobs:
           cache: npm
           cache-dependency-path: webapp/package-lock.json
       - uses: actions/setup-python@v5
+        if: matrix.suite == 'all' || matrix.suite == 'core'
         with:
           python-version: '3.12'
       - name: Ensure FFmpeg is available
+        if: matrix.suite != 'teslamon'
         run: |
           if command -v ffmpeg >/dev/null 2>&1 && ffmpeg -version >/dev/null 2>&1; then
             echo "Using runner's existing FFmpeg installation"
@@ -58,10 +73,13 @@ jobs:
       - run: npm ci
         working-directory: webapp
       - run: npm run check
+        if: matrix.suite == 'all' || matrix.suite == 'core'
         working-directory: webapp
       - run: npm test
+        if: matrix.suite == 'all' || matrix.suite == 'core'
         working-directory: webapp
       - name: Smart Adaptive quality switch fixture (baseline and candidate)
+        if: matrix.suite == 'all' || matrix.suite == 'core'
         run: |
           git fetch --depth=1 origin dfc719cf50d22c794e700d9e514d2fba546520ca
           # Hosted Linux and macOS Intel Chrome cannot decode the generated
@@ -75,35 +93,45 @@ jobs:
         working-directory: webapp
         timeout-minutes: 3
       - name: TeslaMon same-tab responsive browser smoke
+        if: matrix.suite == 'all' || matrix.suite == 'teslamon'
+        timeout-minutes: 7
         run: npm run test:teslamon-live-browser
         working-directory: webapp
       - name: TeslaMon wake and pause browser regression
+        if: matrix.suite == 'all' || matrix.suite == 'core'
         run: node scripts/teslamon-handsfree-browser-check.mjs
         working-directory: webapp
       - name: TeslaMon wake to voice playback without Codex (Whisper and Moonshine)
+        if: matrix.suite == 'all' || matrix.suite == 'core'
         run: node scripts/teslamon-voice-playback-browser-check.mjs
         working-directory: webapp
       - name: TeslaMon Aura fullscreen and feature flag browser regression
+        if: matrix.suite == 'all' || matrix.suite == 'teslamon'
+        timeout-minutes: 7
         run: npm run test:teslamon-aura-browser
         working-directory: webapp
         env:
           TESLAMON_AURA_SCREENSHOTS: '1'
       - name: Save synthetic Aura UI evidence
+        if: matrix.suite == 'all' || matrix.suite == 'teslamon'
         uses: actions/upload-artifact@v4
         with:
-          name: aura-ui-${{ matrix.os }}
+          name: aura-ui-${{ matrix.os }}-${{ matrix.suite }}-${{ github.run_attempt }}
           path: |
             /tmp/teslamon-aura-*.jpg
             webapp/docs/teslamon-aura-completion-evidence-20261029/layout.json
           if-no-files-found: error
       - name: iPhone player responsive browser regression
+        if: matrix.suite == 'all' || matrix.suite == 'core'
         run: MOBILE_TEST_CHROME="$CHROME_PATH" node scripts/mobile-player-browser-check.mjs
         working-directory: webapp
       - name: Audiobook menu, bookmarks, transport and TeslaMon browser fixtures
+        if: matrix.suite == 'all' || matrix.suite == 'media'
         run: node scripts/audiobook-sprint1-browser-check.mjs
         working-directory: webapp
         timeout-minutes: 7
       - name: Tesla Remote Play source and responsive player fixtures
+        if: matrix.suite == 'all' || matrix.suite == 'core'
         run: |
           python3 test/chiaki-ng-package-check.py
           node scripts/tesla-remote-play-browser-check.mjs
@@ -114,7 +142,7 @@ jobs:
       # tests still cover the complete WASM package, relay and browser UI.
       # Validate actual media decoding separately on an ARM Mac and in Tesla.
       - name: Tesla Remote Play WASM, H.264, audio and controller fixture
-        if: runner.os == 'macOS' && runner.arch != 'X64'
+        if: matrix.suite == 'core' && runner.os == 'macOS' && runner.arch != 'X64'
         run: node scripts/tesla-remote-play-media-check.mjs
         working-directory: webapp
         timeout-minutes: 4
@@ -125,17 +153,19 @@ jobs:
       # pause/visibility paths are unit-tested here and the full decoded audio
       # fixture passed 32/32 on the physical Mac mini before this release.
       - name: Buffered MJPEG transport recovery browser regression (CI)
+        if: matrix.suite == 'all' || matrix.suite == 'media'
         run: MOBILE_TEST_CHROME="$CHROME_PATH" node scripts/mjpeg-audio-coordination-browser-check.mjs --automated --ci-transport
         working-directory: webapp
         timeout-minutes: 8
       - name: Save MJPEG recovery fixture evidence
-        if: always()
+        if: always() && (matrix.suite == 'all' || matrix.suite == 'media')
         uses: actions/upload-artifact@v4
         with:
-          name: mjpeg-audio-recovery-${{ matrix.os }}
+          name: mjpeg-audio-recovery-${{ matrix.os }}-${{ matrix.suite }}-${{ github.run_attempt }}
           path: docs/evidence/mjpeg-audio-coordination-20261104.json
           if-no-files-found: warn
       - name: Playback speed menu responsive browser regression
+        if: matrix.suite == 'all' || matrix.suite == 'core'
         run: MOBILE_TEST_CHROME="$CHROME_PATH" node scripts/playback-speed-menu-browser-check.mjs
         working-directory: webapp
       # GitHub-hosted Ubuntu Chrome can report a closed WebCodecs decoder in
@@ -144,35 +174,40 @@ jobs:
       # retaining UI, Node/FFmpeg and packaging checks on both runners.
       # Run the real-media check on an Apple Silicon Mac before rollout.
       - name: Playback speed real-media Chrome regression (macOS)
-        if: runner.os == 'macOS' && runner.arch != 'X64'
+        if: matrix.suite == 'core' && runner.os == 'macOS' && runner.arch != 'X64'
         run: MOBILE_TEST_CHROME="$CHROME_PATH" node scripts/playback-speed-browser-check.mjs
         working-directory: webapp
       - name: AI Access sign-in UI browser smoke
+        if: matrix.suite == 'all' || matrix.suite == 'core'
         run: npm run test:ai-agent-access-ui
         working-directory: webapp
       - name: Isolated JXL WebAssembly browser smoke (experimental)
+        if: matrix.suite == 'all' || matrix.suite == 'core'
         run: npm run test:jxl-wasm
         working-directory: webapp
       - name: Packaging and release regression tests
+        if: matrix.suite == 'all' || matrix.suite == 'core'
         run: |
           python3 -m unittest discover -s ha-addon/tests -v
           python3 -m unittest discover -s tests -v
       - name: Compile Mac audio helper
-        if: runner.os == 'macOS'
+        if: matrix.suite == 'core' && runner.os == 'macOS'
         run: webapp/scripts/build-audio-tap.sh
   bundles:
-    needs: regression
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python3 scripts/package-release.py --output dist
       - uses: actions/upload-artifact@v4
         with:
-          name: shared-release
+          name: shared-release-${{ github.sha }}-${{ github.run_attempt }}
           path: dist/*
           if-no-files-found: error
   container:
@@ -190,21 +225,27 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: shared-release
+          name: shared-release-${{ github.sha }}-${{ github.run_attempt }}
           path: dist
       - name: Verify and build the exact HA release
         run: |
+          test "$(uname -m)" = "$EXPECTED_ARCH"
           cd dist
+          python3 -c 'import json, os, sys; sys.exit(0 if json.load(open("manifest.json"))["revision"] == os.environ["GITHUB_SHA"] else "Bundle does not match the workflow commit")'
           sha256sum -c SHA256SUMS
           tar -xzf yt-streamer-ha-*.tar.gz
           docker build -t yt-streamer-ci ha-addon
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch == 'amd64' && 'x86_64' || 'aarch64' }}
       - name: Exercise container health, source revision, and persistence
         run: python3 scripts/check-container.py --image yt-streamer-ci --manifest dist/manifest.json
   release-gate:
     name: Both platforms passed
-    if: always()
+    if: always() && github.event_name != 'workflow_dispatch'
     needs: [regression, bundles, container]
     runs-on: ubuntu-24.04
     steps:
@@ -214,21 +255,54 @@ jobs:
           BUNDLES: ${{ needs.bundles.result }}
           CONTAINER: ${{ needs.container.result }}
         run: test "$REGRESSION" = success && test "$BUNDLES" = success && test "$CONTAINER" = success
-  publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
-    needs: release-gate
+  verify-publication:
+    name: Verify trusted main push artifacts
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && github.repository == 'ameshalexk/yt-streamer-webapp'
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.transfer.outputs.artifact-id }}
+      metadata-sha: ${{ steps.seal.outputs.metadata-sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact release from the canonical workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/promote-shared-release.py --revision "$GITHUB_SHA" --output dist
+      - name: Record verified bundle metadata digest
+        id: seal
+        working-directory: dist
+        run: |
+          metadata_sha=$(sha256sum manifest.json SHA256SUMS | sha256sum)
+          echo "metadata-sha=${metadata_sha%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        id: transfer
+        with:
+          name: verified-publication-${{ github.sha }}-${{ github.run_attempt }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: verify-publication
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: shared-release
+          artifact-ids: ${{ needs.verify-publication.outputs.artifact-id }}
           path: dist
-      - name: Publish immutable release
+      - name: Create SHA-addressed release
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          revision=$(python3 -c 'import json; print(json.load(open("dist/manifest.json"))["revision"])')
-          gh release create "shared-$revision" dist/* --target "$revision" --title "YT Streamer $revision" --notes "Mac and HA artifacts built from the same commit. macOS/Linux regression tests and native amd64/aarch64 container checks passed. Deployment is a separate operation; preserve host data and verify both health revisions after rollout."
+          VERIFIED_METADATA_SHA: ${{ needs.verify-publication.outputs.metadata-sha }}
+        run: bash scripts/publish-shared-release.sh dist

@@ -8,15 +8,33 @@ accounts and configuration. A code release does not synchronize their data.
 
 Every pull request and push to main runs **Shared release**:
 
-1. Node 22 syntax and complete regression suites on macOS and Ubuntu, including
-   isolated HTTP/media tests and platform storage/persistence tests.
-2. Home Assistant option/packaging tests and release integrity tests; the Mac
-   native audio helper is compiled on macOS without accessing an audio device.
-3. Mac and HA bundles built from one exact application commit, with checksums,
-   a manifest and embedded `release.json` identifying that commit.
-4. Native amd64 and aarch64 HA container builds, health/revision/configuration,
-   FFmpeg fixture generation and persistent-volume survival checks.
-5. **Both platforms passed** fails if any required job fails or is cancelled.
+1. Ubuntu runs the complete Node 22 and browser suite. Three macOS 26 Intel
+   jobs run in parallel. Core runs Node, packaging, and the shorter browser
+   checks and compiles the native audio helper. TeslaMon runs same-tab and
+   Aura; Media runs audiobooks and buffered MJPEG transport. The existing
+   hardware-dependent H.264 checks still run only on capable macOS ARM runners.
+2. In parallel with regression, the packager builds both bundles from the run's
+   exact commit. It records the revision in the artifact name, manifest,
+   bundle filenames and both embedded `release.json` files.
+3. Both native amd64 and aarch64 HA runners validate that artifact and build
+   and exercise their containers, including source revision, configuration,
+   FFmpeg fixture generation and persistent-volume survival.
+4. **Both platforms passed** requires all regression jobs, the bundle and both
+   container jobs. An unsuccessful lane blocks the gate.
+
+Use **Re-run all jobs** for a new complete attempt. Bundle names include the
+commit and run attempt, so a partial rerun cannot substitute a previous attempt's
+bundle for publication. Evidence artifacts also include the runner, lane and
+attempt. The same-tab npm fixture has a 6.5-minute watchdog and a separate
+7-minute Actions step limit.
+
+The PR #183 baseline was 22m12s end-to-end, with 19m49s on macOS and
+10m13s on Ubuntu. The four moved suites took about 12 minutes in series.
+With balanced Mac lanes and runners available together, budget roughly 11–14
+minutes end-to-end. Compare GitHub queue time, wall time and the sum of Mac
+runner minutes on the first comparable runs. The two extra Mac jobs each
+repeat setup and dependency installation. The dispatch avoids repeating any
+regression, packaging or container jobs.
 
 The HA build defaults retain the last reviewed standalone source pin. The
 release packager replaces both APP_REF pins and the add-on version in generated
@@ -31,10 +49,26 @@ or use:
 gh workflow run shared-release.yml --repo ameshalexk/yt-streamer-webapp --ref main -f publish=true
 ```
 
-After all checks pass, GitHub publishes `shared-<full SHA>` with both bundles,
-`manifest.json` and `SHA256SUMS`. No SSH, HA or OAuth secrets are needed by CI.
-Publishing runs on main only. A tag/release already present is not overwritten.
-For local inspection: `python3 scripts/package-release.py --ref HEAD --output /tmp/yt-release`.
+Wait for **Both platforms passed** on the canonical **push** run for the current
+`main` SHA before dispatching. The dispatch has separate concurrency, does not
+rerun the suites, and fails if the exact push is pending, failed, or missing its
+verified bundle. If main advances, dispatch again for the new head after it
+passes. There is no run ID, artifact name or revision input.
+
+A read-only job checks the canonical workflow and run provenance, then verifies
+the artifact digest, both bundle checksums, the manifest, embedded revisions and
+HA source pins/version. The write job accepts only that job's verified files
+and rechecks their digests and the current head before creating
+`shared-<full SHA>` and publishing both bundles, `manifest.json` and
+`SHA256SUMS`. A tag that already exists blocks publication. If release creation
+fails after the tag is created, review the existing tag and release state before
+any recovery. CI needs no SSH, HA or OAuth secrets and does not deploy.
+GitHub enforces protection against later tag and asset changes when
+[release immutability is enabled](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)
+in repository settings.
+
+For local package inspection, run
+`python3 scripts/package-release.py --ref HEAD --output /tmp/yt-release`.
 Packaging alone does not certify a passing pipeline.
 
 ## Coordinated rollout
