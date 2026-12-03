@@ -558,23 +558,31 @@ try{
   {
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     const page=await context.newPage();await page.addInitScript(fixtureBootstrap);
+    await page.clock.install();
     await page.goto(origin+'/?ui=classic',{waitUntil:'domcontentloaded'});
-    await page.locator('#tmAura').waitFor({state:'visible'});
-    await page.locator('#tmAura').tap({position:{x:90,y:90}});
-    await page.waitForTimeout(50);
-    assert.equal(await page.locator('#tmAura').isVisible(),true,'one short tap leaves Aura open');
+    const aura=page.locator('#tmAura');
+    await aura.waitFor({state:'visible'});
+    // Use native touch input while controlling the interval seen by the handler.
+    await page.clock.pauseAt(await page.evaluate(()=>Date.now()+1000));
+    const bounds=await aura.boundingBox();
+    const tap=()=>page.touchscreen.tap(bounds.x+90,bounds.y+90);
+    await tap();
+    await page.clock.runFor(50);
+    assert.equal(await aura.isVisible(),true,'one short tap leaves Aura open');
     assert.equal(await page.evaluate(()=>window.__fixtureMicRequests),0,'short tap does not request microphone');
     await page.evaluate(()=>document.querySelector('#tmAura').dispatchEvent(new PointerEvent('pointerdown',{
       bubbles:true,pointerId:99,isPrimary:true,pointerType:'touch',button:0,clientX:90,clientY:90})));
-    await page.waitForTimeout(300);
+    await page.clock.runFor(300);
     await page.evaluate(()=>document.querySelector('#tmAura').dispatchEvent(new PointerEvent('pointerup',{
       bubbles:true,pointerId:99,isPrimary:true,pointerType:'touch',button:0,clientX:90,clientY:90})));
-    assert.equal(await page.locator('#tmAura').isVisible(),true,'a second press held past threshold does not dismiss');
+    assert.equal(await aura.isVisible(),true,'a second press held past threshold does not dismiss');
     assert.equal(await page.evaluate(()=>window.__fixtureRecorderStarts),0,'second press begun inside double-tap window does not capture');
-    await page.waitForTimeout(400);
-    await page.locator('#tmAura').tap({position:{x:90,y:90}});
-    await page.locator('#tmAura').tap({position:{x:90,y:90}});
-    await page.locator('#tmAura').waitFor({state:'hidden',timeout:1500});
+    await page.clock.runFor(400);
+    await tap();
+    await page.clock.runFor(50);
+    await tap();
+    await page.clock.resume();
+    await aura.waitFor({state:'hidden',timeout:1500});
     assert.equal(await page.evaluate(()=>window.__fixtureMicRequests),0,'double-tap dismissal remains microphone-free');
     await context.close();
   }

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {generateKeyPairSync,sign,randomBytes,randomUUID} from "node:crypto";
+import {setTimeout as delay} from "node:timers/promises";
 import WebSocket from "ws";
 import {startLocalAgentRelay} from "../scripts/ai-agent-local-relay.mjs";
 import {startLocalRemoteMcpGateway,createPinnedCloudflareJwksProvider} from "../scripts/ai-agent-remote-mcp.mjs";
@@ -148,8 +149,15 @@ test("disconnect invalidates browser grants, stale IDs and unsafe arguments deni
     assert.equal((await call(gateway,token,"request_browser_approval",{device_id,actions:["shell"]})).body.result.isError,true);
     const pending=await call(gateway,token,"request_browser_approval",{device_id,actions:["play_media"]});
     assert.equal(pending.data.status,"pending_browser_approval");
+    const clientClosed=new Promise(resolve=>socket.once("close",resolve));
     socket.terminate();
-    await new Promise(resolve=>socket.once("close",resolve));
+    await clientClosed;
+    // Client close can precede the relay's close handler and approval cleanup.
+    const disconnectDeadline=performance.now()+2000;
+    while(relay.registry.connectionFor("owner",device_id)!==null && performance.now()<disconnectDeadline){
+      await delay(10);
+    }
+    assert.equal(relay.registry.connectionFor("owner",device_id),null,"relay observed the browser disconnect");
     assert.equal((await call(gateway,token,"claim_browser_approval",{request_id:pending.data.request_id})).data.status,"not_found");
     assert.equal((await call(gateway,token,"request_browser_approval",{device_id,actions:["play_media"]})).data.status,"offline");
   }finally{socket?.terminate();await gateway.close();await relay.close();}
