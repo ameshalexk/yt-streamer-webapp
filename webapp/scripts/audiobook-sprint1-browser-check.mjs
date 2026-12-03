@@ -683,7 +683,9 @@ try{
     await a.evaluate(audio=>audio.dispatchEvent(new Event('stalled')));
     assert.match(await page.locator('#audiobookStatus').textContent(),/Connection stalled/);
     await page.waitForFunction(()=>document.querySelector('#audiobookStatus').textContent.includes('Retry required'),null,{timeout:16000});
-    assert.equal((await record()).chapters[sections[1].id].position,confirmed);
+    const afterInterruptedSeek=(await record()).chapters[sections[1].id].position;
+    // Native pause may deliver a final fractional clock tick before the seek.
+    assert.ok(Math.abs(afterInterruptedSeek-confirmed)<0.05,'an interrupted seek replaced the confirmed bookmark');
     await a.evaluate(audio=>{delete audio.currentTime;delete audio.seeking;});
     await play.click();await waitAudiobookAdvancing(page,confirmed);
     assert.ok(Math.abs(await a.evaluate(audio=>audio.currentTime)-confirmed)<2);
