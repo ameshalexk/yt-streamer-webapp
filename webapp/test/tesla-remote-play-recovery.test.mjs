@@ -77,6 +77,8 @@ function fixture({ latency = false } = {}) {
   return { run, configure, advance, picture, document, events, drawn, decoders, requests,
     counters: () => global.window.teslaRemotePlayDiagnostics().counts,
     retry: () => element("retry"),
+    status: () => element("recoveryStatus"),
+    overlay: () => element("overlay"),
     disableRelay: () => { open = false; },
     stops: () => stops,
   };
@@ -91,10 +93,12 @@ for (const profile of ["540", "720", "720-latency", "1080"]) {
     const failed = f.decoders.at(-1);
     failed.callbacks.error(Error("deterministic decoder failure"));
     assert.equal(failed.state, "closed");
+    assert.equal(f.status().hidden, false);
     assert.deepEqual(f.requests, [1050]);
     f.advance(1200);
     await f.configure();
     f.picture(2);
+    assert.equal(f.status().hidden, true);
     f.advance(2000);
     assert.deepEqual(f.drawn, [1, 2]);
     assert.deepEqual(f.requests, [1050]);
@@ -125,6 +129,8 @@ test("silent-picture watchdog is bounded and stays idle without a live foregroun
   assert.deepEqual(f.requests, [6500, 7000, 7500]);
   assert.equal(f.stops(), 1);
   assert.equal(f.retry().hidden, false);
+  assert.equal(f.status().hidden, true);
+  assert.match(f.overlay().textContent, /recovery timed out/i);
   assert.equal(f.counters().videoRecoveryExhausted, 1);
   f.advance(10000);
   assert.deepEqual(f.requests, [6500, 7000, 7500]);

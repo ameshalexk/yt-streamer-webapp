@@ -65,9 +65,11 @@
       <section class="player" id="player" aria-label="PS5 game" hidden>
         <div class="video-stage">
           <canvas id="screen" aria-label="PS5 video"></canvas>
-          <div class="overlay" id="overlay">Connect to start</div>
+          <div class="overlay" id="overlay" role="status">Connect to start</div>
           <span id="micLive" class="stage-mic-live" hidden>Mic on</span>
-          <span id="micStatus" class="stage-mic-status" role="status"></span>
+          <span id="micStatus" class="stage-mic-status stage-notice" role="status" hidden></span>
+          <span id="recoveryStatus" class="stage-recovery-status stage-notice" role="status" hidden>Recovering picture…</span>
+          <button id="retry" class="stage-retry" type="button" hidden>Retry in a fresh session</button>
           <button id="micToggle" class="stage-fullscreen stage-mic" type="button"
             aria-label="Microphone" title="Turn on microphone" aria-pressed="false" hidden>
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none"
@@ -75,6 +77,15 @@
               <rect x="9" y="2" width="6" height="12" rx="3"/>
               <path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M9 22h6"/>
               <path class="mic-off-mark" d="m3 3 18 18"/>
+            </svg>
+          </button>
+          <button id="audioToggle" class="stage-fullscreen stage-audio" type="button"
+            aria-label="Mute game audio" title="Mute game audio" aria-pressed="false">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M3 9h4l5-4v14l-5-4H3z"/>
+              <path class="audio-on-mark" d="M16 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/>
+              <path class="audio-off-mark" d="m16 10 4 4m0-4-4 4"/>
             </svg>
           </button>
           <button id="fullscreen" class="stage-fullscreen" type="button"
@@ -91,8 +102,6 @@
               <option value="1080">1080p · 60 fps</option>
               <option value="540">540p · 30 fps</option>
             </select></label
-          ><button id="audioToggle" aria-pressed="false">Mute audio</button
-          ><button id="retry" hidden>Retry in a fresh session</button
           ><span id="controller">Controller: waiting</span
           ><span id="observed">Observed: —</span>
         </div>

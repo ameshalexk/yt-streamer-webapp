@@ -361,6 +361,23 @@ try {
   await page.waitForFunction(([width, height]) => document.getElementById("screen").width === width &&
     document.getElementById("screen").height === height &&
     document.getElementById("observed").textContent.includes(`${width}×${height}`), [fixtureWidth, fixtureHeight]);
+  if (!baselineRoot) {
+    // Deny capture without using a real microphone. A fullscreen tap is not playback control.
+    await page.evaluate(() => {
+      micCaptureRequest = () => Promise.reject(new DOMException("fixture", "NotAllowedError"));
+      document.querySelector(".video-stage").requestFullscreen = () => Promise.reject(Error("fixture fallback"));
+    });
+    await page.locator("#fullscreen").click();
+    await page.locator("#player.expanded-player").waitFor();
+    const canDraw = await page.evaluate(() => ({ firstPictureAt, active, stopping, decoderGeneration }));
+    await page.locator("#screen").dispatchEvent("pointerdown");
+    assert.deepEqual(await page.evaluate(() => ({ firstPictureAt, active, stopping, decoderGeneration })), canDraw);
+    await page.locator("#micToggle").click();
+    await page.locator("#micStatus").filter({ hasText: "Check browser permissions" }).waitFor();
+    assert.ok(await page.locator("#audioToggle").isVisible());
+    await page.locator("#fullscreen").click();
+    await page.evaluate(() => { delete document.querySelector(".video-stage").requestFullscreen; });
+  }
   if (evidenceDir) {
     await page.setViewportSize({ width: 844, height: 390 });
     await page.evaluate(() => {
@@ -645,8 +662,18 @@ try {
   await page.locator("#connect").click();
   await see(() => connectionCount() > priorConnections,
     "The browser did not create a fresh session after Disconnect");
+  if (!baselineRoot) {
+    await page.locator("#fullscreen").click();
+    await page.locator("#player.expanded-player").waitFor();
+  }
   relaySocket.destroy();
   await page.locator("#retry").waitFor({ state: "visible", timeout: 12000 });
+  if (!baselineRoot) {
+    assert.ok(await page.locator(".video-stage #retry").isVisible());
+    assert.match(await page.locator("#overlay").innerText(), /Connection lost|PS5 session ended/i);
+    assert.ok(await page.locator("#player.expanded-player").isVisible(),
+      "Network loss must keep Retry inside fullscreen");
+  }
   await see(() => !feature.active, "Dropped WebSocket retained the previous lease");
   await page.locator("#retry").click();
   priorConnections = connectionCount();

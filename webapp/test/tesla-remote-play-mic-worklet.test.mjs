@@ -46,8 +46,22 @@ test("drops stale audio while the previous message is outstanding", () => {
 });
 
 test("does not send unclocked audio at an unsupported rate", () => {
-  const { mic, messages } = fixture(44100);
+  const { mic, messages } = fixture(32000);
   mic.port.onmessage({ data: "ready" });
   mic.process([[new Float32Array(480).fill(1)]]);
   assert.equal(messages.length, 0);
+});
+
+test("converts 44.1 kHz to exact 48 kHz frames across render blocks", () => {
+  const { mic, messages } = fixture(44100);
+  mic.process([[new Float32Array([0.5])]]); // Seed the interpolator.
+  for (let i = 0; i < 10; i++) {
+    mic.port.onmessage({ data: "ready" });
+    const first = new Float32Array(128).fill(0.5);
+    const last = new Float32Array(57).fill(0.5);
+    for (let j = 0; j < 3; j++) mic.process([[first]]);
+    mic.process([[last]]);
+  }
+  assert.equal(messages.length, 10);
+  assert.ok(messages.every(frame => frame.length === 480 && frame.every(sample => sample === 16384)));
 });
