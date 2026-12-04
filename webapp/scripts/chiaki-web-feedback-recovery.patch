@@ -1,0 +1,338 @@
+--- a/lib/include/chiaki/feedbacksender.h
++++ b/lib/include/chiaki/feedbacksender.h
+@@ -31,6 +31,9 @@
+ 	size_t history_packet_len;
+ 
+ 	bool should_stop;
++	ChiakiErrorCode history_error;
++	void (*failure_cb)(void *);
++	void *failure_cb_user;
+ 	ChiakiControllerState controller_state_prev;
+ 	ChiakiControllerState controller_state_history_prev;
+ 	ChiakiControllerState controller_state;
+@@ -41,6 +44,9 @@
+ } ChiakiFeedbackSender;
+ 
+ CHIAKI_EXPORT ChiakiErrorCode chiaki_feedback_sender_init(ChiakiFeedbackSender *feedback_sender, ChiakiTakion *takion);
++CHIAKI_EXPORT ChiakiErrorCode chiaki_feedback_sender_init_with_failure_cb(
++		ChiakiFeedbackSender *feedback_sender, ChiakiTakion *takion,
++		void (*failure_cb)(void *), void *failure_cb_user);
+ CHIAKI_EXPORT void chiaki_feedback_sender_fini(ChiakiFeedbackSender *feedback_sender);
+ CHIAKI_EXPORT ChiakiErrorCode chiaki_feedback_sender_set_controller_state(ChiakiFeedbackSender *feedback_sender, ChiakiControllerState *state);
+ 
+--- a/lib/src/feedbacksender.c
++++ b/lib/src/feedbacksender.c
+@@ -8,17 +8,26 @@
+ #define FEEDBACK_STATE_TIMEOUT_MIN_MS 8 // minimum time to wait between sending 2 packets
+ #define FEEDBACK_STATE_TIMEOUT_MAX_MS 200 // maximum time to wait between sending 2 packets
+ 
++#define FEEDBACK_HISTORY_ATTEMPT_INTERVAL_MS 8
++#define FEEDBACK_HISTORY_MAX_ATTEMPTS 4
++
+ #define FEEDBACK_HISTORY_BUFFER_SIZE 0x10
+ #define FEEDBACK_HISTORY_RESEND_EVENT_COUNT 0x4
+ 
+ static void *feedback_sender_thread_func(void *user);
+ static void feedback_sender_send_state(ChiakiFeedbackSender *feedback_sender, const ChiakiControllerState *state);
+-static void feedback_sender_send_history_packet(ChiakiFeedbackSender *feedback_sender, const uint8_t *buf, size_t buf_size);
+ static void feedback_sender_flush_history_locked(ChiakiFeedbackSender *feedback_sender);
+ static void feedback_sender_record_history(ChiakiFeedbackSender *feedback_sender, const ChiakiControllerState *state_prev, const ChiakiControllerState *state_now);
+ 
+ CHIAKI_EXPORT ChiakiErrorCode chiaki_feedback_sender_init(ChiakiFeedbackSender *feedback_sender, ChiakiTakion *takion)
+ {
++	return chiaki_feedback_sender_init_with_failure_cb(feedback_sender, takion, NULL, NULL);
++}
++
++CHIAKI_EXPORT ChiakiErrorCode chiaki_feedback_sender_init_with_failure_cb(
++		ChiakiFeedbackSender *feedback_sender, ChiakiTakion *takion,
++		void (*failure_cb)(void *), void *failure_cb_user)
++{
+ 	feedback_sender->log = takion->log;
+ 	feedback_sender->takion = takion;
+ 
+@@ -32,6 +41,9 @@
+ 	feedback_sender->history_packet_begin = 0;
+ 	feedback_sender->history_packet_len = 0;
+ 	feedback_sender->should_stop = false;
++	feedback_sender->history_error = CHIAKI_ERR_SUCCESS;
++	feedback_sender->failure_cb = failure_cb;
++	feedback_sender->failure_cb_user = failure_cb_user;
+ 	feedback_sender->controller_state_changed = false;
+ 	feedback_sender->history_dirty = false;
+ 	ChiakiErrorCode err = chiaki_feedback_history_buffer_init(&feedback_sender->history_buf, FEEDBACK_HISTORY_BUFFER_SIZE);
+@@ -80,6 +92,12 @@
+ 	if(err != CHIAKI_ERR_SUCCESS)
+ 		return err;
+ 
++	if(feedback_sender->should_stop || feedback_sender->history_error != CHIAKI_ERR_SUCCESS)
++	{
++		chiaki_mutex_unlock(&feedback_sender->state_mutex);
++		return CHIAKI_ERR_CANCELED;
++	}
++
+ 	if(chiaki_controller_state_equals(&feedback_sender->controller_state, state))
+ 	{
+ 		chiaki_mutex_unlock(&feedback_sender->state_mutex);
+@@ -91,11 +109,12 @@
+ 	feedback_sender_flush_history_locked(feedback_sender);
+ 	feedback_sender->controller_state_history_prev = feedback_sender->controller_state;
+ 	feedback_sender->controller_state_changed = true;
++	err = feedback_sender->history_error;
+ 
+ 	chiaki_mutex_unlock(&feedback_sender->state_mutex);
+ 	chiaki_cond_signal(&feedback_sender->state_cond);
+ 
+-	return CHIAKI_ERR_SUCCESS;
++	return err;
+ }
+ 
+ static bool controller_state_equals_for_feedback_state(ChiakiControllerState *a, ChiakiControllerState *b)
+@@ -144,18 +163,18 @@
+ 		CHIAKI_LOGE(feedback_sender->log, "FeedbackSender failed to send Feedback State");
+ }
+ 
+-static void feedback_sender_send_history_packet(ChiakiFeedbackSender *feedback_sender, const uint8_t *buf, size_t buf_size)
+-{
+-	//CHIAKI_LOGD(feedback_sender->log, "Feedback History:");
+-	//chiaki_log_hexdump(feedback_sender->log, CHIAKI_LOG_DEBUG, buf, buf_size);
+-	chiaki_takion_send_feedback_history(feedback_sender->takion, feedback_sender->history_seq_num++, (uint8_t *)buf, buf_size);
+-}
+-
+ static void feedback_sender_flush_history_locked(ChiakiFeedbackSender *feedback_sender)
+ {
+ 	if(!feedback_sender->history_dirty)
+ 		return;
+ 
++	if(feedback_sender->history_packet_len == CHIAKI_FEEDBACK_HISTORY_PACKET_QUEUE_SIZE)
++	{
++		// Dropping any queued edge could leave a button held at the peer.
++		feedback_sender->history_error = CHIAKI_ERR_OVERFLOW;
++		return;
++	}
++
+ 	size_t packet_index = (feedback_sender->history_packet_begin + feedback_sender->history_packet_len)
+ 		% CHIAKI_FEEDBACK_HISTORY_PACKET_QUEUE_SIZE;
+ 	size_t packet_size = CHIAKI_FEEDBACK_HISTORY_PACKET_BUF_SIZE;
+@@ -165,26 +184,12 @@
+ 			&packet_size);
+ 	if(err != CHIAKI_ERR_SUCCESS)
+ 	{
+-		CHIAKI_LOGE(feedback_sender->log, "Feedback Sender failed to format history buffer");
++		feedback_sender->history_error = err;
+ 		return;
+ 	}
+ 
+-	if(feedback_sender->history_packet_len < CHIAKI_FEEDBACK_HISTORY_PACKET_QUEUE_SIZE)
+-	{
+-		feedback_sender->history_packet_sizes[packet_index] = packet_size;
+-		feedback_sender->history_packet_len++;
+-	}
+-	else
+-	{
+-		feedback_sender->history_packet_sizes[feedback_sender->history_packet_begin] = packet_size;
+-		memcpy(
+-			feedback_sender->history_packets[feedback_sender->history_packet_begin],
+-			feedback_sender->history_packets[packet_index],
+-			packet_size);
+-		feedback_sender->history_packet_begin = (feedback_sender->history_packet_begin + 1)
+-			% CHIAKI_FEEDBACK_HISTORY_PACKET_QUEUE_SIZE;
+-		CHIAKI_LOGW(feedback_sender->log, "Feedback Sender history packet queue overflow");
+-	}
++	feedback_sender->history_packet_sizes[packet_index] = packet_size;
++	feedback_sender->history_packet_len++;
+ 
+ 	if(feedback_sender->history_buf.len > FEEDBACK_HISTORY_RESEND_EVENT_COUNT)
+ 		feedback_sender->history_buf.len = FEEDBACK_HISTORY_RESEND_EVENT_COUNT;
+@@ -262,13 +267,18 @@
+ 		else
+ 			CHIAKI_LOGE(feedback_sender->log, "Feedback Sender failed to format button history event for R2");
+ 	}
++}
++
++static bool history_stopped(void *user)
++{
++	ChiakiFeedbackSender *feedback_sender = user;
++	return feedback_sender->should_stop || feedback_sender->history_error != CHIAKI_ERR_SUCCESS;
+ }
+ 
+ static bool state_cond_check(void *user)
+ {
+ 	ChiakiFeedbackSender *feedback_sender = user;
+-	return feedback_sender->should_stop
+-		|| feedback_sender->controller_state_changed;
++	return history_stopped(user) || feedback_sender->controller_state_changed;
+ }
+ 
+ static void *feedback_sender_thread_func(void *user)
+@@ -281,7 +291,9 @@
+ 		return NULL;
+ 
+ 	uint64_t last_feedback_state_ms = chiaki_time_now_monotonic_ms();
+-	while(true)
++	uint64_t next_history_attempt_ms = last_feedback_state_ms;
++	unsigned int history_attempts = 0;
++	while(!history_stopped(feedback_sender))
+ 	{
+ 		if(feedback_sender->history_packet_len == 0)
+ 		{
+@@ -294,12 +306,20 @@
+ 			if(err != CHIAKI_ERR_SUCCESS && err != CHIAKI_ERR_TIMEOUT)
+ 				break;
+ 		}
+-		else
++		if(feedback_sender->history_packet_len > 0 && !history_stopped(feedback_sender))
+ 		{
+-			err = CHIAKI_ERR_SUCCESS;
++			uint64_t now_ms = chiaki_time_now_monotonic_ms();
++			if(now_ms < next_history_attempt_ms)
++			{
++				err = chiaki_cond_timedwait_pred(&feedback_sender->state_cond, &feedback_sender->state_mutex,
++						next_history_attempt_ms - now_ms, history_stopped, feedback_sender);
++				if(err != CHIAKI_ERR_SUCCESS && err != CHIAKI_ERR_TIMEOUT)
++					break;
++				continue;
++			}
+ 		}
+ 
+-		if(feedback_sender->should_stop)
++		if(history_stopped(feedback_sender))
+ 			break;
+ 
+ 		uint64_t now_ms = chiaki_time_now_monotonic_ms();
+@@ -325,22 +345,41 @@
+ 			size_t packet_index = feedback_sender->history_packet_begin;
+ 			history_buf_size = feedback_sender->history_packet_sizes[packet_index];
+ 			memcpy(history_buf, feedback_sender->history_packets[packet_index], history_buf_size);
+-			feedback_sender->history_packet_begin = (feedback_sender->history_packet_begin + 1)
+-				% CHIAKI_FEEDBACK_HISTORY_PACKET_QUEUE_SIZE;
+-			feedback_sender->history_packet_len--;
+ 			send_feedback_history = true;
+ 		}
+ 		chiaki_mutex_unlock(&feedback_sender->state_mutex);
+ 
++		ChiakiErrorCode history_result = CHIAKI_ERR_SUCCESS;
++		if(send_feedback_history)
++		{
++			// Retry this plaintext snapshot with the same history sequence. Takion
++			// allocates a fresh crypto position for every attempt.
++			history_result = chiaki_takion_send_feedback_history(feedback_sender->takion,
++					feedback_sender->history_seq_num, history_buf, history_buf_size);
++			next_history_attempt_ms = chiaki_time_now_monotonic_ms() + FEEDBACK_HISTORY_ATTEMPT_INTERVAL_MS;
++		}
++
+ 		if(send_feedback_state)
+ 			feedback_sender_send_state(feedback_sender, &state_now);
+ 
+-		if(send_feedback_history)
+-			feedback_sender_send_history_packet(feedback_sender, history_buf, history_buf_size);
+-
+ 		err = chiaki_mutex_lock(&feedback_sender->state_mutex);
+ 		if(err != CHIAKI_ERR_SUCCESS)
+ 			return NULL;
++		if(send_feedback_history)
++		{
++			if(history_result == CHIAKI_ERR_SUCCESS)
++			{
++				feedback_sender->history_seq_num++;
++				feedback_sender->history_packet_begin = (feedback_sender->history_packet_begin + 1)
++					% CHIAKI_FEEDBACK_HISTORY_PACKET_QUEUE_SIZE;
++				feedback_sender->history_packet_len--;
++				history_attempts = 0;
++			}
++			else if(++history_attempts >= FEEDBACK_HISTORY_MAX_ATTEMPTS)
++			{
++				feedback_sender->history_error = history_result;
++			}
++		}
+ 		if(send_feedback_state)
+ 		{
+ 			feedback_sender->controller_state_prev = state_now;
+@@ -348,7 +387,16 @@
+ 		}
+ 	}
+ 
++	if(err != CHIAKI_ERR_SUCCESS && err != CHIAKI_ERR_TIMEOUT)
++		feedback_sender->history_error = err;
++	ChiakiErrorCode history_error = feedback_sender->history_error;
+ 	chiaki_mutex_unlock(&feedback_sender->state_mutex);
+ 
++	if(history_error != CHIAKI_ERR_SUCCESS)
++	{
++		CHIAKI_LOGE(feedback_sender->log, "Feedback Sender stopped: %s", chiaki_error_string(history_error));
++		if(feedback_sender->failure_cb)
++			feedback_sender->failure_cb(feedback_sender->failure_cb_user);
++	}
+ 	return NULL;
+ }
+--- a/lib/src/session.c
++++ b/lib/src/session.c
+@@ -343,9 +343,9 @@
+ 		return err;
+ 	session->controller_state = *state;
+ 	if(session->stream_connection.feedback_sender_active)
+-		chiaki_feedback_sender_set_controller_state(&session->stream_connection.feedback_sender, &session->controller_state);
++		err = chiaki_feedback_sender_set_controller_state(&session->stream_connection.feedback_sender, &session->controller_state);
+ 	chiaki_mutex_unlock(&session->stream_connection.feedback_sender_mutex);
+-	return CHIAKI_ERR_SUCCESS;
++	return err;
+ }
+ 
+ CHIAKI_EXPORT ChiakiErrorCode chiaki_session_set_login_pin(ChiakiSession *session, const uint8_t *pin, size_t pin_size)
+--- a/lib/src/streamconnection.c
++++ b/lib/src/streamconnection.c
+@@ -140,6 +140,16 @@
+ {
+ 	ChiakiStreamConnection *stream_connection = user;
+ 	return stream_connection->state_finished || stream_connection->should_stop || stream_connection->remote_disconnected;
++}
++
++static void stream_connection_feedback_failed(void *user)
++{
++	ChiakiStreamConnection *stream_connection = user;
++	chiaki_mutex_lock(&stream_connection->state_mutex);
++	stream_connection->state_failed = true;
++	stream_connection->state_finished = true;
++	chiaki_mutex_unlock(&stream_connection->state_mutex);
++	chiaki_cond_signal(&stream_connection->state_cond);
+ }
+ 
+ CHIAKI_EXPORT ChiakiErrorCode chiaki_stream_connection_run(ChiakiStreamConnection *stream_connection, chiaki_socket_t *socket)
+@@ -289,7 +299,8 @@
+ 
+ 	err = chiaki_mutex_lock(&stream_connection->feedback_sender_mutex);
+ 	assert(err == CHIAKI_ERR_SUCCESS);
+-	err = chiaki_feedback_sender_init(&stream_connection->feedback_sender, &stream_connection->takion);
++	err = chiaki_feedback_sender_init_with_failure_cb(&stream_connection->feedback_sender, &stream_connection->takion,
++			stream_connection_feedback_failed, stream_connection);
+ 	if(err != CHIAKI_ERR_SUCCESS)
+ 	{
+ 		chiaki_mutex_unlock(&stream_connection->feedback_sender_mutex);
+@@ -324,13 +335,16 @@
+ 			CHIAKI_LOGV(stream_connection->log, "StreamConnection sent heartbeat");
+ 	}
+ 
++	// The sender can be finishing its failure callback under state_mutex.
++	chiaki_mutex_unlock(&stream_connection->state_mutex);
+ 	err = chiaki_mutex_lock(&stream_connection->feedback_sender_mutex);
+ 	assert(err == CHIAKI_ERR_SUCCESS);
+ 	stream_connection->feedback_sender_active = false;
+ 	chiaki_feedback_sender_fini(&stream_connection->feedback_sender);
+ 	chiaki_mutex_unlock(&stream_connection->feedback_sender_mutex);
++	chiaki_mutex_lock(&stream_connection->state_mutex);
+ 
+-	err = CHIAKI_ERR_SUCCESS;
++	err = stream_connection->feedback_sender.history_error;
+ 
+ disconnect:
+ 	CHIAKI_LOGI(session->log, "StreamConnection is disconnecting");
+--- a/lib/src/takion.c
++++ b/lib/src/takion.c
+@@ -743,7 +743,7 @@
+ 	if(err != CHIAKI_ERR_SUCCESS)
+ 		goto beach;
+ 
+-	chiaki_takion_send_raw(takion, buf, buf_size);
++	err = chiaki_takion_send_raw(takion, buf, buf_size);
+ 
+ beach:
+ 	chiaki_mutex_unlock(&takion->gkcrypt_local_mutex);

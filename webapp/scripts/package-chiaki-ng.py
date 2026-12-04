@@ -83,9 +83,11 @@ def main() -> None:
     parser.add_argument("--emscripten-root", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--mic-patch", type=Path, help="Exact applied browser microphone patch")
+    parser.add_argument("--feedback-patch", type=Path, help="Exact applied controller feedback recovery patch")
     args = parser.parse_args()
 
     mic_patch = args.mic_patch.read_bytes() if args.mic_patch else None
+    feedback_patch = args.feedback_patch.read_bytes() if args.feedback_patch else None
     checkout = args.checkout.resolve()
     output = args.output.resolve()
     build_output = args.build_output.resolve()
@@ -133,11 +135,16 @@ def main() -> None:
             patch_info.size = len(mic_patch)
             patch_info.mtime = 0
             archive.addfile(patch_info, io.BytesIO(mic_patch))
+        if feedback_patch is not None:
+            patch_info = tarfile.TarInfo("chiaki-ng-web/build-patches/chiaki-web-feedback-recovery.patch")
+            patch_info.size = len(feedback_patch)
+            patch_info.mtime = 0
+            archive.addfile(patch_info, io.BytesIO(feedback_patch))
         recipe = (
             "# Corresponding source build notes\n\n"
             f"Chiaki-NG Web Edition revision: {REVISION}\n"
             "The three submodules are included at the exact gitlink revisions recorded in SOURCE-MANIFEST.json.\n"
-            "Apply build-patches/gf-complete-prototype-fix.patch from the extracted source root before building.\n"
+            "From the extracted source root, enter third-party/gf-complete/ and apply ../../build-patches/gf-complete-prototype-fix.patch with patch -p1 before building.\n"
             "Use the pinned source's wasm/CMakeLists.txt with Emscripten 4.0.23, CMake 4.4.3 (Unix Makefiles), "
             "Python 3.11 with protobuf 4.25.3, and native protoc 25.3. Build target chiaki-wasm.\n"
             "The exact mbedtls and opus FetchContent sources are included under external/. Configure with "
@@ -149,6 +156,7 @@ def main() -> None:
             + ("Apply build-patches/chiaki-web-microphone.patch with patch -p1 from the extracted source root.\n"
                "Use -DCMAKE_C_FLAGS=-fmacro-prefix-map=<absolute-source>/external/opus=chiaki-ng-web/external/opus "
                "to normalize compiler diagnostic paths.\n" if mic_patch else "")
+            + ("Apply build-patches/chiaki-web-feedback-recovery.patch with patch -p1 from the extracted source root after the microphone patch when both are present.\n" if feedback_patch else "")
         ).encode()
         recipe_info = tarfile.TarInfo("chiaki-ng-web/CORRESPONDING-SOURCE-BUILD.md")
         recipe_info.size = len(recipe)
@@ -194,11 +202,15 @@ def main() -> None:
             "target": "chiaki-wasm",
         },
     }
+    source_patches = {}
     if mic_patch is not None:
-        manifest["source_bundle"]["patches"] = {
-            "build-patches/chiaki-web-microphone.patch": hashlib.sha256(mic_patch).hexdigest(),
-        }
+        source_patches["build-patches/chiaki-web-microphone.patch"] = hashlib.sha256(mic_patch).hexdigest()
         manifest["source_bundle"]["includes"] += " Includes the applied browser microphone patch."
+    if feedback_patch is not None:
+        source_patches["build-patches/chiaki-web-feedback-recovery.patch"] = hashlib.sha256(feedback_patch).hexdigest()
+        manifest["source_bundle"]["includes"] += " Includes the applied controller feedback recovery patch."
+    if source_patches:
+        manifest["source_bundle"]["patches"] = source_patches
     for name in ("chiaki.js", "chiaki.wasm"):
         manifest["artifacts"][name] = {
             "sha256": sha256(output / name),

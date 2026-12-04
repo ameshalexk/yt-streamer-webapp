@@ -62,6 +62,19 @@ class ChiakiPackageCheck(unittest.TestCase):
         for operation in ("enable", "status", "write"):
             self.assertIn(f"_chiaki_wasm_session_mic_{operation}", runtime_js)
 
+    def test_feedback_patch_ships_and_test_hooks_do_not(self) -> None:
+        relative = "build-patches/chiaki-web-feedback-recovery.patch"
+        manifest = json.loads((PACKAGE / "SOURCE-MANIFEST.json").read_text())
+        tracked_patch = Path(__file__).parents[1] / "scripts/chiaki-web-feedback-recovery.patch"
+        with tarfile.open(PACKAGE / manifest["source_bundle"]["file"], "r:gz") as archive:
+            bundled_patch = archive.extractfile("chiaki-ng-web/" + relative).read()
+            self.assertFalse(any("feedback_test" in name or "feedback-test-hook" in name
+                                 for name in archive.getnames()))
+        self.assertEqual(bundled_patch, tracked_patch.read_bytes())
+        self.assertEqual(hashlib.sha256(bundled_patch).hexdigest(), manifest["source_bundle"]["patches"][relative])
+        self.assertNotIn("chiaki_wasm_feedback_test_", (PACKAGE / "chiaki.js").read_text())
+        self.assertNotIn("chiaki_wasm_net_feedback_test_", (PACKAGE / "chiaki.js").read_text())
+
     def test_license_and_offer_material_exists(self) -> None:
         for name in (
             "AGPL_SOURCE_OFFER.md",
