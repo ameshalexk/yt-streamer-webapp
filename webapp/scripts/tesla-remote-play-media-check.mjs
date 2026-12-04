@@ -18,7 +18,8 @@ import { chiakiRelayProtocol as wire } from "../src/lib/tesla-remote-play-relay.
 const CHROME = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const baselineRoot = process.env.TESLA_REMOTE_PLAY_FIXTURE_BASELINE_ROOT;
 const benchmark = process.env.TESLA_REMOTE_PLAY_BENCHMARK === "1";
-const playerPath = "/tesla-remote-play/" + (benchmark ? "?diagnostics=1" : "");
+const recoveryReplay = process.env.TESLA_REMOTE_PLAY_RECOVERY === "1";
+const playerPath = "/tesla-remote-play/" + (benchmark || recoveryReplay ? "?diagnostics=1" : "");
 const evidenceDir = process.env.TESLA_REMOTE_PLAY_EVIDENCE_DIR
   ? path.resolve(process.env.TESLA_REMOTE_PLAY_EVIDENCE_DIR) : null;
 const host = "192.168.42.23";
@@ -93,6 +94,51 @@ async function see(predicate, message) {
     await delay(50);
   }
   throw new Error(message);
+}
+
+async function assertLiveDecoderRecovery(page, encodedIdr, profile) {
+  const result = await page.evaluate(async unit => {
+    const data = Uint8Array.from(atob(unit), char => char.charCodeAt(0));
+    const ptr = Module._malloc(data.length);
+    Module.HEAPU8.set(data, ptr);
+    const decode = VideoDecoder.prototype.decode;
+    const requestIdr = api.requestIdr;
+    const requests = [];
+    const counts = () => window.teslaRemotePlayDiagnostics().counts;
+    async function waitForDraw(previous) {
+      const deadline = performance.now() + 500;
+      while ((counts().drawn || 0) <= previous && performance.now() < deadline)
+        await new Promise(resolve => setTimeout(resolve, 10));
+      return (counts().drawn || 0) > previous;
+    }
+    api.requestIdr = () => { requests.push(performance.now()); return 0; };
+    try {
+      const before = counts().drawn || 0;
+      await onVideo(ptr, data.length, 0);
+      if (!await waitForDraw(before)) throw Error("fixture could not draw its first keyframe");
+      const drawn = counts().drawn;
+      const errors = counts().decoderErrors || 0;
+      const audioBefore = audioNode;
+      VideoDecoder.prototype.decode = () => { throw Error("fixture decoder failure"); };
+      await onVideo(ptr, data.length, 0);
+      VideoDecoder.prototype.decode = decode;
+      await onVideo(ptr, data.length, 0);
+      return {
+        recovered: await waitForDraw(drawn),
+        requests: requests.length,
+        errors: (counts().decoderErrors || 0) - errors,
+        audioRetained: audioBefore === audioNode,
+        ready: api.netReady() === 1,
+      };
+    } finally {
+      VideoDecoder.prototype.decode = decode;
+      api.requestIdr = requestIdr;
+      Module._free(ptr);
+    }
+  }, encodedIdr);
+  assert.deepEqual(result, {
+    recovered: true, requests: 1, errors: 1, audioRetained: true, ready: true,
+  }, "A valid keyframe must recover " + profile + " without replacing audio or reconnecting");
 }
 
 const temp = await fs.mkdtemp(path.join(os.tmpdir(), "remote-play-media-"));
@@ -300,7 +346,7 @@ try {
   await page.evaluate(() => { window.fixturePads = []; });
   await page.waitForFunction(from => window.fixtureInput.slice(from).some(values => values.every(value => value === 0)), before);
 
-  assert.equal(await page.evaluate(() => typeof window.teslaRemotePlayDiagnostics), benchmark ? "function" : "undefined");
+  assert.equal(await page.evaluate(() => typeof window.teslaRemotePlayDiagnostics), benchmark || recoveryReplay ? "function" : "undefined");
   const [fixtureWidth, fixtureHeight] = benchmark ? [1280, 720] : [320, 180];
   const footage = videoFixture({ size: `${fixtureWidth}x${fixtureHeight}`, rate: benchmark ? 60 : 30 });
   await page.evaluate(async units => {
@@ -353,6 +399,7 @@ try {
     }
   });
   assert.ok(peak > 0.01, "The player AudioWorklet did not output the injected waveform");
+  if (recoveryReplay) await assertLiveDecoderRecovery(page, footage[8], initialProfile);
   if (benchmark) {
     const result = await page.evaluate(async units => {
       const decoded = units.map(unit => Uint8Array.from(atob(unit), char => char.charCodeAt(0)));
@@ -639,6 +686,7 @@ try {
     assert.deepEqual(await page.evaluate(() => window.sessionStartCalls.at(-1).slice(3)), expected,
       `${profile}p60 must request its Chiaki resolution preset, frame rate, codec and bitrate`);
     await page.evaluate(() => Module.onEvent("connected", 0, ""));
+    if (recoveryReplay) await assertLiveDecoderRecovery(page, footage[8], profile);
     if (!baselineRoot && profile === "720") {
       await page.locator("#quality").selectOption("720-latency");
       assert.equal(await page.locator("#qualityBefore").inputValue(), "720-latency");

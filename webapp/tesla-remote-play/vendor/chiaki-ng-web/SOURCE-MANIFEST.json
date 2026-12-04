@@ -12,20 +12,21 @@
   },
   "artifacts": {
     "chiaki.js": {
-      "sha256": "18b49b92f2d855cc3461fa4e528ca38a808e942ee236300a4acf168babf2a276",
+      "sha256": "05f24317c048b7f587f27dfd0fedfc9202dfb6932489de0c7d0592967ebb9a58",
       "bytes": 85242
     },
     "chiaki.wasm": {
-      "sha256": "362480a6279de2d6a3dee5c24d0d3bb69940605d7cb57ba46bd26e106223cc24",
-      "bytes": 829191
+      "sha256": "3731e69fd81ee9304d88fd43a950372334d6ce9bbcd1095fdfa1d3234fdfd71d",
+      "bytes": 829584
     }
   },
   "source_bundle": {
     "file": "chiaki-ng-web-source.tar.gz",
-    "sha256": "392711271f2a19e3fc8a53c6bfc83b7a70c32acd11e5f3086fc6b078469c9502",
-    "includes": "Pinned upstream source needed for the WASM client and proxy, exact source submodules and FetchContent dependencies, and the applied gf-complete prototype fix. Unrelated GUI art, docs, UI assets, test fixtures, and test key material are omitted. Includes the applied browser microphone patch.",
+    "sha256": "be3de0db8e0d9a26cbd8d4a27321c9026264a1f522d1ab810a844343300c4c0b",
+    "includes": "Pinned upstream source needed for the WASM client and proxy, exact source submodules and FetchContent dependencies, and the applied gf-complete prototype fix. Unrelated GUI art, docs, UI assets, test fixtures, and test key material are omitted. Includes the applied browser microphone patch. Includes the applied controller feedback recovery patch.",
     "patches": {
-      "build-patches/chiaki-web-microphone.patch": "c4c8f7b977d4983f80eee63a7b0fdc0e4d9c22d5574d84c018a50f99eb3cecbc"
+      "build-patches/chiaki-web-microphone.patch": "c4c8f7b977d4983f80eee63a7b0fdc0e4d9c22d5574d84c018a50f99eb3cecbc",
+      "build-patches/chiaki-web-feedback-recovery.patch": "a814b44fb43fa141234709ebf661efb1b084cd0eca84ec5af31efaac0fed821b"
     }
   },
   "build": {

@@ -1,0 +1,295 @@
+diff --git a/wasm/CMakeLists.txt b/wasm/CMakeLists.txt
+index a1874ca..6a81d52 100644
+--- a/wasm/CMakeLists.txt
++++ b/wasm/CMakeLists.txt
+@@ -2,6 +2,8 @@ if(NOT EMSCRIPTEN)
+ 	message(FATAL_ERROR "The wasm/ directory must be configured with emcmake (Emscripten).")
+ endif()
+ 
++option(CHIAKI_WASM_FEEDBACK_TEST "Build the isolated native feedback transport fixture" OFF)
++
+ add_executable(chiaki-wasm
+ 	src/chiaki_wasm.c
+ 	src/chiaki_wasm_net.c)
+@@ -31,6 +33,18 @@ set(_CHIAKI_WASM_EXPORTS
+ 	_chiaki_wasm_session_mic_write
+ 	_chiaki_wasm_session_request_idr)
+ 
++if(CHIAKI_WASM_FEEDBACK_TEST)
++	target_compile_definitions(chiaki-wasm PRIVATE CHIAKI_WASM_FEEDBACK_TEST=1)
++	list(APPEND _CHIAKI_WASM_EXPORTS
++		_chiaki_wasm_feedback_test_start
++		_chiaki_wasm_feedback_test_stop
++		_chiaki_wasm_feedback_test_status
++		_chiaki_wasm_feedback_test_stop_status
++		_chiaki_wasm_feedback_test_failures
++		_chiaki_wasm_net_feedback_test_fail_sends
++		_chiaki_wasm_net_feedback_test_failures_applied)
++endif()
++
+ string(JOIN "," _CHIAKI_WASM_EXPORTS_JOINED ${_CHIAKI_WASM_EXPORTS})
+ 
+ set(_CHIAKI_WASM_WRAP
+diff --git a/wasm/src/chiaki_wasm.c b/wasm/src/chiaki_wasm.c
+index 28948c2..bef40a3 100644
+--- a/wasm/src/chiaki_wasm.c
++++ b/wasm/src/chiaki_wasm.c
+@@ -23,6 +23,12 @@
+ 
+ void chiaki_wasm_session_stop(void);
+ void chiaki_wasm_discover_stop(void);
++#ifdef CHIAKI_WASM_FEEDBACK_TEST
++int chiaki_wasm_feedback_test_is_active(void);
++int chiaki_wasm_feedback_test_set_controller(uint32_t buttons, uint8_t l2, uint8_t r2,
++		int16_t lx, int16_t ly, int16_t rx, int16_t ry,
++		int touch_active, uint16_t touch_x, uint16_t touch_y);
++#endif
+ 
+ static int wasm_spawn(void *(*fn)(void *), void *arg)
+ {
+@@ -974,6 +980,11 @@ int chiaki_wasm_session_set_controller(uint32_t buttons, uint8_t l2, uint8_t r2,
+ 		int16_t lx, int16_t ly, int16_t rx, int16_t ry,
+ 		int touch_active, uint16_t touch_x, uint16_t touch_y)
+ {
++#ifdef CHIAKI_WASM_FEEDBACK_TEST
++	if(chiaki_wasm_feedback_test_is_active())
++		return chiaki_wasm_feedback_test_set_controller(buttons, l2, r2, lx, ly, rx, ry,
++				touch_active, touch_x, touch_y);
++#endif
+ 	if(!g_state.session_active)
+ 		return -1;
+ 	ChiakiControllerState state;
+@@ -1026,3 +1037,7 @@ int main(void)
+ {
+ 	return 0;
+ }
++
++#ifdef CHIAKI_WASM_FEEDBACK_TEST
++#include "chiaki_wasm_feedback_test.inc"
++#endif
+diff --git a/wasm/src/chiaki_wasm_feedback_test.inc b/wasm/src/chiaki_wasm_feedback_test.inc
+new file mode 100644
+index 0000000..d157336
+--- /dev/null
++++ b/wasm/src/chiaki_wasm_feedback_test.inc
+@@ -0,0 +1,169 @@
++/*
++ * Test-only Chiaki feedback sender adapter. Included only by the isolated
++ * feedback test build. It uses real Chiaki feedback history, Takion packet
++ * formatting, GKCrypt, and the WASM socket wrapper without console negotiation.
++ */
++#include <chiaki/feedbacksender.h>
++#include <chiaki/gkcrypt.h>
++
++static ChiakiTakion g_feedback_test_takion;
++static ChiakiFeedbackSender g_feedback_test_sender;
++static ChiakiGKCrypt g_feedback_test_crypt;
++static int g_feedback_test_socket = -1;
++static int g_feedback_test_active;
++static int g_feedback_test_failure_count;
++static int g_feedback_test_start_status;
++static int g_feedback_test_stop_status;
++
++static void feedback_test_failure(void *user)
++{
++	(void)user;
++	__atomic_add_fetch(&g_feedback_test_failure_count, 1, __ATOMIC_RELAXED);
++}
++
++int chiaki_wasm_feedback_test_is_active(void)
++{
++	return __atomic_load_n(&g_feedback_test_active, __ATOMIC_ACQUIRE);
++}
++
++int chiaki_wasm_feedback_test_set_controller(uint32_t buttons, uint8_t l2, uint8_t r2,
++		int16_t lx, int16_t ly, int16_t rx, int16_t ry,
++		int touch_active, uint16_t touch_x, uint16_t touch_y)
++{
++	if(!__atomic_load_n(&g_feedback_test_active, __ATOMIC_ACQUIRE))
++		return -1;
++	ChiakiControllerState state;
++	chiaki_controller_state_set_idle(&state);
++	state.buttons = buttons;
++	state.l2_state = l2;
++	state.r2_state = r2;
++	state.left_x = lx;
++	state.left_y = ly;
++	state.right_x = rx;
++	state.right_y = ry;
++	if(touch_active)
++		chiaki_controller_state_start_touch(&state, touch_x, touch_y);
++	return chiaki_feedback_sender_set_controller_state(&g_feedback_test_sender, &state) == CHIAKI_ERR_SUCCESS ? 0 : -1;
++}
++
++EMSCRIPTEN_KEEPALIVE
++int chiaki_wasm_feedback_test_failures(void)
++{
++	return __atomic_load_n(&g_feedback_test_failure_count, __ATOMIC_RELAXED);
++}
++
++static void feedback_test_stop(void)
++{
++	chiaki_feedback_sender_fini(&g_feedback_test_sender);
++	__atomic_store_n(&g_feedback_test_active, 0, __ATOMIC_RELEASE);
++	chiaki_gkcrypt_fini(&g_feedback_test_crypt);
++	chiaki_mutex_fini(&g_feedback_test_takion.gkcrypt_local_mutex);
++	close(g_feedback_test_socket);
++	g_feedback_test_socket = -1;
++}
++
++static void *feedback_test_start_thread(void *user)
++{
++	char *host = user;
++
++	struct sockaddr_in peer = {0};
++	peer.sin_family = AF_INET;
++	peer.sin_port = htons(9296);
++	if(inet_pton(AF_INET, host, &peer.sin_addr) != 1)
++		goto error;
++
++	g_feedback_test_socket = socket(AF_INET, SOCK_DGRAM, 0);
++	if(g_feedback_test_socket < 0 || connect(g_feedback_test_socket, (struct sockaddr *)&peer, sizeof(peer)) < 0)
++		goto error_socket;
++
++	memset(&g_feedback_test_takion, 0, sizeof(g_feedback_test_takion));
++	g_feedback_test_takion.log = &g_state.log;
++	g_feedback_test_takion.version = 12;
++	g_feedback_test_takion.sock = g_feedback_test_socket;
++	if(chiaki_mutex_init(&g_feedback_test_takion.gkcrypt_local_mutex, true) != CHIAKI_ERR_SUCCESS)
++		goto error_socket;
++
++	uint8_t handshake_key[CHIAKI_HANDSHAKE_KEY_SIZE] = {0};
++	uint8_t ecdh_secret[CHIAKI_ECDH_SECRET_SIZE] = {0};
++	if(chiaki_gkcrypt_init(&g_feedback_test_crypt, &g_state.log, 0, 0, handshake_key, ecdh_secret) != CHIAKI_ERR_SUCCESS)
++		goto error_mutex;
++	g_feedback_test_takion.gkcrypt_local = &g_feedback_test_crypt;
++
++	__atomic_store_n(&g_feedback_test_failure_count, 0, __ATOMIC_RELAXED);
++	if(chiaki_feedback_sender_init_with_failure_cb(&g_feedback_test_sender, &g_feedback_test_takion,
++			feedback_test_failure, NULL) != CHIAKI_ERR_SUCCESS)
++		goto error_crypt;
++	__atomic_store_n(&g_feedback_test_active, 1, __ATOMIC_RELEASE);
++	__atomic_store_n(&g_feedback_test_start_status, 2, __ATOMIC_RELEASE);
++	free(host);
++	return NULL;
++
++error_crypt:
++	chiaki_gkcrypt_fini(&g_feedback_test_crypt);
++error_mutex:
++	chiaki_mutex_fini(&g_feedback_test_takion.gkcrypt_local_mutex);
++error_socket:
++	if(g_feedback_test_socket >= 0)
++		close(g_feedback_test_socket);
++	g_feedback_test_socket = -1;
++	error:
++	__atomic_store_n(&g_feedback_test_start_status, -1, __ATOMIC_RELEASE);
++	free(host);
++	return NULL;
++}
++
++EMSCRIPTEN_KEEPALIVE
++int chiaki_wasm_feedback_test_start(const char *host)
++{
++	if(!g_init_done || !host || __atomic_load_n(&g_feedback_test_active, __ATOMIC_ACQUIRE) ||
++			__atomic_load_n(&g_feedback_test_start_status, __ATOMIC_ACQUIRE) == 1 || g_state.session_active)
++		return -1;
++	char *copy = strdup(host);
++	if(!copy)
++		return -1;
++	__atomic_store_n(&g_feedback_test_start_status, 1, __ATOMIC_RELEASE);
++	if(wasm_spawn(feedback_test_start_thread, copy) != 0)
++	{
++		__atomic_store_n(&g_feedback_test_start_status, -1, __ATOMIC_RELEASE);
++		free(copy);
++		return -1;
++	}
++	return 0;
++}
++
++EMSCRIPTEN_KEEPALIVE
++int chiaki_wasm_feedback_test_status(void)
++{
++	return __atomic_load_n(&g_feedback_test_start_status, __ATOMIC_ACQUIRE);
++}
++
++static void *feedback_test_stop_thread(void *user)
++{
++	(void)user;
++	feedback_test_stop();
++	__atomic_store_n(&g_feedback_test_stop_status, 2, __ATOMIC_RELEASE);
++	return NULL;
++}
++
++EMSCRIPTEN_KEEPALIVE
++int chiaki_wasm_feedback_test_stop(void)
++{
++	if(!__atomic_load_n(&g_feedback_test_active, __ATOMIC_ACQUIRE) ||
++			__atomic_load_n(&g_feedback_test_stop_status, __ATOMIC_ACQUIRE) == 1)
++		return -1;
++	__atomic_store_n(&g_feedback_test_active, 0, __ATOMIC_RELEASE);
++	__atomic_store_n(&g_feedback_test_stop_status, 1, __ATOMIC_RELEASE);
++	if(wasm_spawn(feedback_test_stop_thread, NULL) != 0)
++	{
++		__atomic_store_n(&g_feedback_test_active, 1, __ATOMIC_RELEASE);
++		__atomic_store_n(&g_feedback_test_stop_status, -1, __ATOMIC_RELEASE);
++		return -1;
++	}
++	return 0;
++}
++
++EMSCRIPTEN_KEEPALIVE
++int chiaki_wasm_feedback_test_stop_status(void)
++{
++	return __atomic_load_n(&g_feedback_test_stop_status, __ATOMIC_ACQUIRE);
++}
+diff --git a/wasm/src/chiaki_wasm_net.c b/wasm/src/chiaki_wasm_net.c
+index 8b1c9bb..34757c5 100644
+--- a/wasm/src/chiaki_wasm_net.c
++++ b/wasm/src/chiaki_wasm_net.c
+@@ -200,6 +200,22 @@ static void hdr_write(uint8_t *buf, uint8_t type, uint32_t id, int32_t fd, int32
+ 	memcpy(buf + 24, &len, 4);
+ }
+ 
++#ifdef CHIAKI_WASM_FEEDBACK_TEST
++static int g_feedback_test_send_failures;
++static int g_feedback_test_send_failures_applied;
++
++void chiaki_wasm_net_feedback_test_fail_sends(int count)
++{
++	__atomic_store_n(&g_feedback_test_send_failures, count > 0 ? count : 0, __ATOMIC_RELEASE);
++	__atomic_store_n(&g_feedback_test_send_failures_applied, 0, __ATOMIC_RELEASE);
++}
++
++int chiaki_wasm_net_feedback_test_failures_applied(void)
++{
++	return __atomic_load_n(&g_feedback_test_send_failures_applied, __ATOMIC_ACQUIRE);
++}
++#endif
++
+ static int ws_send_locked(const uint8_t *buf, size_t len)
+ {
+ 	if(!g_ws_open || !g_ws)
+@@ -207,6 +223,23 @@ static int ws_send_locked(const uint8_t *buf, size_t len)
+ 		errno = ENOTCONN;
+ 		return -1;
+ 	}
++#ifdef CHIAKI_WASM_FEEDBACK_TEST
++	if(len >= CHIAKI_NET_HDR_SIZE + 1 && buf[0] == CHIAKI_NET_SENDTO &&
++			!*(const uint32_t *)(buf + 4) && *(const int32_t *)(buf + 16) == 9296 && buf[28] == 1)
++	{
++		int remaining = __atomic_load_n(&g_feedback_test_send_failures, __ATOMIC_ACQUIRE);
++		while(remaining > 0)
++		{
++			if(__atomic_compare_exchange_n(&g_feedback_test_send_failures, &remaining, remaining - 1,
++					false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++			{
++				__atomic_add_fetch(&g_feedback_test_send_failures_applied, 1, __ATOMIC_RELAXED);
++				errno = EIO;
++				return -1;
++			}
++		}
++	}
++#endif
+ 	EMSCRIPTEN_RESULT r = emscripten_websocket_send_binary(g_ws, (void *)buf, (uint32_t)len);
+ 	if(r != EMSCRIPTEN_RESULT_SUCCESS)
+ 	{

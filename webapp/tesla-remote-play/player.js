@@ -129,6 +129,8 @@ const buttonMapping = [
 const VIDEO_PENDING_LIMIT = 6;
 const VIDEO_MAX_AGE_MS = 150;
 const IDR_REQUEST_INTERVAL_MS = 500;
+const IDR_MAX_REQUESTS = 3;
+const VIDEO_STALL_MS = 1500;
 const pendingVideo = new Map();
 const INPUT_INTERVAL_MS = 16;
 const LATENCY_INPUT_INTERVAL_MS = 8;
@@ -150,7 +152,12 @@ let consolePower = "unknown",
 let decoderGeneration = 0,
   checkedVideoConfig,
   nextIdrAt = 0,
-  idrTimer;
+  idrTimer,
+  idrRequests = 0,
+  recoveringVideo = false,
+  lastDrawAt = 0,
+  lastDrawTimestamp = -1,
+  videoWatchdogSince = 0;
 let decoderSetup,
   sessionFps = 60,
   latencyMode = false;
@@ -435,8 +442,12 @@ function stopKeyframeRequests() {
   clearTimeout(idrTimer);
   idrTimer = undefined;
 }
-function retireVideo() {
+function clearVideoRecovery() {
   stopKeyframeRequests();
+  idrRequests = 0;
+  recoveringVideo = false;
+}
+function retireVideo() {
   decoderGeneration++;
   if (videoDecoder && videoDecoder.state !== "closed") videoDecoder.close();
   decoderSetup = undefined;
@@ -445,11 +456,23 @@ function retireVideo() {
   pendingVideo.clear();
   metrics?.discardVideo();
 }
+function canRequestKeyframe() {
+  return active && !stopping && firstPictureAt && !document.hidden &&
+    api?.requestIdr && api.netReady() === 1;
+}
 function requestKeyframe() {
-  if (!active || stopping || haveKeyframe || idrTimer !== undefined || !api?.requestIdr) return;
+  if (!recoveringVideo || idrTimer !== undefined || !canRequestKeyframe()) return;
   const now = performance.now();
   if (now >= nextIdrAt) {
+    if (idrRequests >= IDR_MAX_REQUESTS) {
+      metrics?.count("videoRecoveryExhausted");
+      const message = "Picture recovery timed out. Retry in a fresh session.";
+      endInterruptedSession(message);
+      report(message);
+      return;
+    }
     nextIdrAt = now + IDR_REQUEST_INTERVAL_MS;
+    idrRequests++;
     metrics?.count("idrRequests");
     api.requestIdr();
   }
@@ -461,7 +484,16 @@ function requestKeyframe() {
 function videoInterrupted(reason, request = true) {
   retireVideo();
   metrics?.count(reason);
-  if (request) requestKeyframe();
+  if (request && firstPictureAt) {
+    recoveringVideo = true;
+    requestKeyframe();
+  }
+}
+function checkVideoStall(now) {
+  if (!canRequestKeyframe() ||
+      now - Math.max(lastDrawAt, videoWatchdogSince) < VIDEO_STALL_MS) return;
+  if (recoveringVideo) requestKeyframe();
+  else videoInterrupted("stalledVideo");
 }
 function sameNal(left, right) {
   return left?.length === right.length && right.every((value, index) => value === left[index]);
@@ -486,16 +518,20 @@ async function configureDecoder(sps, pps, generation) {
     output(frame) {
       try {
         if (generation !== decoderGeneration || stopping || !active) return;
-        const now = latencyMode || metrics ? performance.now() : undefined;
+        const now = performance.now();
         const receivedAt = metrics?.decoded(frame.timestamp, now);
         if (latencyMode) {
           const arrival = pendingVideo.get(frame.timestamp);
           pendingVideo.delete(frame.timestamp);
           if (arrival === undefined) return;
           if (now - arrival > VIDEO_MAX_AGE_MS) {
-            videoInterrupted("agedOutput");
+            metrics?.count("agedOutput");
             return;
           }
+        }
+        if (frame.timestamp <= lastDrawTimestamp) {
+          metrics?.count("outOfOrderOutput");
+          return;
         }
         const resized = canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight;
         if (resized) {
@@ -503,7 +539,10 @@ async function configureDecoder(sps, pps, generation) {
           canvas.height = frame.displayHeight;
         }
         context.drawImage(frame, 0, 0, canvas.width, canvas.height);
-        metrics?.draw(receivedAt, performance.now());
+        lastDrawAt = performance.now();
+        lastDrawTimestamp = frame.timestamp;
+        clearVideoRecovery();
+        metrics?.draw(receivedAt, lastDrawAt);
         decodedFrames++;
         if (!firstPictureAt) {
           $("overlay").hidden = true;
@@ -519,11 +558,7 @@ async function configureDecoder(sps, pps, generation) {
     },
     error() {
       if (generation !== decoderGeneration || stopping || !active) return;
-      if (latencyMode) videoInterrupted("decoderErrors");
-      else {
-        haveKeyframe = false;
-        report("Video decoding interrupted. Disconnect and retry.");
-      }
+      videoInterrupted("decoderErrors");
     },
   });
   try {
@@ -572,13 +607,16 @@ async function onVideo(ptr, size, lost) {
     if (!key && !haveKeyframe) {
       if (hasPicture) {
         metrics?.count("waitingForIdrDrops");
-        if (parameterSets[7] && parameterSets[8]) requestKeyframe();
+        if (parameterSets[7] && parameterSets[8] && firstPictureAt && !recoveringVideo) {
+          recoveringVideo = true;
+          requestKeyframe();
+        }
       }
       return;
     }
   }
   if (!videoDecoder && parameterSets[7] && parameterSets[8]) {
-    if (latencyMode && decoderSetup) {
+    if (decoderSetup) {
       metrics?.count("configuringDrops");
       return;
     }
@@ -588,6 +626,12 @@ async function onVideo(ptr, size, lost) {
     decoderSetup ??= configureDecoder(parameterSets[7], parameterSets[8], generation);
     try {
       await decoderSetup;
+    } catch (error) {
+      if (generation === decoderGeneration) {
+        if (!firstPictureAt) throw error;
+        videoInterrupted("decoderErrors");
+      }
+      return;
     } finally {
       if (generation === decoderGeneration) decoderSetup = undefined;
     }
@@ -608,12 +652,8 @@ async function onVideo(ptr, size, lost) {
     }
     metrics?.submit(timestamp, now, videoDecoder.decodeQueueSize + 1);
     videoDecoder.decode(chunk);
-    if (key) {
-      haveKeyframe = true;
-      stopKeyframeRequests();
-    }
-  } catch (error) {
-    if (!latencyMode) throw error;
+    if (key) haveKeyframe = true;
+  } catch {
     videoInterrupted("decoderErrors");
   }
 }
@@ -719,6 +759,7 @@ function bindWasm() {
       stopMic();
       refreshMic();
       neutralInput();
+      clearVideoRecovery();
       retireVideo();
       if (sessionStopListener) sessionStopListener();
       else if (active && !stopping)
@@ -940,7 +981,12 @@ async function refreshStatus() {
         (response.type !== "opaqueredirect" &&
           ![401, 403, 404].includes(response.status))))
         return;
+      micConnected = false;
+      stopMic();
+      refreshMic();
       neutralInput();
+      clearVideoRecovery();
+      retireVideo();
       try {
         api?.sessionStop();
       } catch {}
@@ -1009,8 +1055,11 @@ async function connect() {
   player.scrollIntoView({ behavior: "smooth", block: "center" });
   retireVideo();
   checkedVideoConfig = undefined;
-  nextIdrAt = 0,
-  idrTimer;
+  clearVideoRecovery();
+  nextIdrAt = 0;
+  lastDrawAt = 0;
+  lastDrawTimestamp = -1;
+  videoWatchdogSince = 0;
   parameterSets = [];
   frameTime = 0;
   firstPictureAt = 0;
@@ -1123,6 +1172,7 @@ async function disconnect(
   const waitingToConnect = connecting && !active;
   neutralInput();
   stopping = true;
+  clearVideoRecovery();
   retireVideo();
   liveDisconnect.disabled = true;
   if (active || connecting) {
@@ -1276,13 +1326,15 @@ window.addEventListener("blur", neutralInput);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     stopMic();
+    stopKeyframeRequests();
     neutralInput();
-  }
+  } else videoWatchdogSince = performance.now();
 });
 window.addEventListener("pagehide", () => {
   micConnected = false;
   stopMic();
   neutralInput();
+  clearVideoRecovery();
   retireVideo();
   if (active)
     try {
@@ -1312,25 +1364,32 @@ function scheduleInputPolling() {
   }, interval);
 }
 scheduleInputPolling();
+function endInterruptedSession(message) {
+  micConnected = false;
+  stopMic();
+  refreshMic();
+  neutralInput();
+  clearVideoRecovery();
+  retireVideo();
+  stopping = true;
+  active = false;
+  connecting = false;
+  try {
+    api.sessionStop();
+  } catch {}
+  liveDisconnect.disabled = true;
+  retryButton.hidden = false;
+  $("overlay").hidden = false;
+  $("overlay").textContent = message;
+}
 setInterval(() => {
   measuredFps = decodedFrames;
   decodedFrames = 0;
   if (active && firstPictureAt) showObservedVideo();
   if (active && !stopping && api && api.netReady() !== 1) {
-    neutralInput();
-    retireVideo();
-    stopping = true;
-    active = false;
-    connecting = false;
-    try {
-      api.sessionStop();
-    } catch {}
-    liveDisconnect.disabled = true;
-    retryButton.hidden = false;
-    $("overlay").hidden = false;
-    $("overlay").textContent = "Network interrupted. Retry in a fresh session.";
+    endInterruptedSession("Network interrupted. Retry in a fresh session.");
     failure();
-  }
+  } else checkVideoStall(performance.now());
 }, 1000);
 setInterval(() => {
   if (document.visibilityState === "visible") void refreshStatus();
