@@ -29,7 +29,8 @@ server.on("connection",socket=>{sockets.add(socket);socket.on("close",()=>socket
 await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
 const browser=await chromium.launch({
  executablePath:process.env.MOBILE_TEST_CHROME||"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
- headless:true,args:["--no-sandbox"]
+ headless:true,args:["--no-sandbox","--disable-background-networking",
+  "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]
 });
 const url="http://127.0.0.1:"+server.address().port+"/";
 let passed=0;
@@ -42,6 +43,45 @@ try{
    });
    await page.goto(url+"?ui="+style,{waitUntil:"domcontentloaded"});
    await page.waitForFunction(()=>typeof window.beginNewPlaybackQuality==="function" && typeof window.setMode==="function",{timeout:14000});
+   // Exercise the offline command-preview presentation in both render hosts.
+   // No microphone, provider, playback request, or non-loopback service is used.
+   const commandPreview=await page.evaluate(async()=>{
+    const {createTeslaMonAura,createTeslaMonCommandPreviewView}=await import('/teslamon-aura.js');
+    const panel=document.createElement('div');panel.id='commandPreviewMobileFixture';
+    panel.style.cssText='position:fixed;inset:10px;z-index:2147483647;overflow:auto;background:#030612;padding:12px';
+    document.body.append(panel);
+    let plays=0,retries=0;
+    const render=createTeslaMonCommandPreviewView({container:panel});
+    const view={transcript:'Play the latest episode from Studio Example',message:'Ready to play · starts in 5 seconds',candidate:{title:'A Long Example Video Title for Narrow Screens',creator:'Studio Example'},seconds:5,onPlay:()=>plays++,onRetry:()=>retries++};
+    render(view);const button=panel.querySelector('.tmcp-play');button.focus();
+    render({...view,seconds:4});
+    const stable=button===panel.querySelector('.tmcp-play')&&document.activeElement===button;
+    panel.querySelector('.tmcp-play').click();panel.querySelector('.tmcp-retry').click();
+    const card={stable,plays,retries,buttonSizes:[...panel.querySelectorAll('button')].map(b=>{const r=b.getBoundingClientRect();return [r.width,r.height]}),overflow:panel.scrollWidth-panel.clientWidth};
+    panel.remove();
+    const aura=createTeslaMonAura({document});const entry=aura.open({phase:'transcribing'});
+    aura.setCommandPreview(view,{entry});
+    const auraNode=aura.element.querySelector('.tm-command-preview');
+    aura.element.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));
+    const auraFocus=document.activeElement===auraNode.querySelector('.tmcp-play');
+    auraNode.querySelector('.tmcp-play').click();auraNode.querySelector('.tmcp-retry').click();
+    const auraInfo={visible:!auraNode.hidden,overflow:document.documentElement.scrollWidth-innerWidth,
+      auraFocus,plays,retries,buttons:[...auraNode.querySelectorAll('button')].map(b=>{
+        const r=b.getBoundingClientRect();
+        return {width:r.width,height:r.height,inside:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight};
+      })};
+    aura.destroy();
+    return {card,aura:auraInfo};
+   });
+   assert.ok(commandPreview.card.stable,style+' '+width+': preview countdown replaced focused button');
+   assert.equal(commandPreview.card.plays,1);assert.equal(commandPreview.card.retries,1);
+   assert.ok(commandPreview.card.buttonSizes.every(([w,h])=>w>=44&&h>=44),style+' '+width+': preview actions below 44px');
+   assert.ok(commandPreview.card.overflow<=2,style+' '+width+': preview panel overflow');
+   assert.ok(commandPreview.aura.visible,style+' '+width+': Aura command preview missing');
+   assert.ok(commandPreview.aura.auraFocus,style+' '+width+': Aura Tab did not reach Play now');
+   assert.equal(commandPreview.aura.plays,2);assert.equal(commandPreview.aura.retries,2);
+   assert.ok(commandPreview.aura.buttons.every(b=>b.width>=44&&b.height>=44&&b.inside),style+' '+width+': Aura actions outside the viewport or below 44px');
+   assert.ok(commandPreview.aura.overflow<=2,style+' '+width+': Aura horizontal overflow');
    if(width===320 && style==="classic"){
     const transitions=await page.evaluate(()=>{
      diagnosticsQualityReason="recovery";

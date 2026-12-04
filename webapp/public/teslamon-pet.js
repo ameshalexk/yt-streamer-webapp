@@ -1,12 +1,13 @@
-import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261118-voice-playback1';
-import {interpretTeslaMon} from './teslamon-intent.js';
+import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261204-command-preview';
+import {interpretTeslaMon,parseTeslaMonVideoPreview} from './teslamon-intent.js?v=20261204-command-preview';
 import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=6';
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
 import {parseTeslaMonVideoUrl} from './teslamon-video-url.js?v=20261105-universal1';
-import {createTeslaMonAura} from './teslamon-aura.js?v=20261118-aura-hold1';
+import {createTeslaMonAura,createTeslaMonCommandPreviewView} from './teslamon-aura.js?v=20261204-command-preview';
+import {createTeslaMonCommandPreview} from './teslamon-command-preview.js';
 import {createTeslaMonAutoSend} from './teslamon-auto-send.js';
-import {createTeslaMonCapture} from './teslamon-capture.js?v=20261118-aura-hold1';
-import {createTeslaMonLocalStt} from './teslamon-local-stt.js?v=20261102-moonshine1';
+import {createTeslaMonCapture} from './teslamon-capture.js?v=20261204-command-preview';
+import {createTeslaMonLocalStt} from './teslamon-local-stt.js?v=20261204-command-preview';
 import {bindTeslaMonCaptureButton} from './teslamon-capture-binding.js';
 import {createTeslaMonHandsFree} from './teslamon-handsfree.js?v=20261111-startup-voice1';
 import {createTeslaMonSilenceMonitor} from './teslamon-silence-monitor.js';
@@ -94,6 +95,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       '<p id="tmAutoSendHelp">Automatically sends after 2 seconds of no changes.</p>',
       '<button id="tmMic" type="button">Hold to talk</button>',
       '<p id="tmState" role="status" aria-live="polite">Connecting to this tab…</p>',
+      '<div id="tmPanelCommandPreview" hidden></div>',
       '<div class="tm-wake-control" id="tmWakeControl" role="group" aria-label="Hands-free microphone">',
         '<div class="tm-wake-copy"><strong>Hands-free microphone</strong>',
           '<span id="tmWakeState" role="status" aria-live="polite">Off</span></div>',
@@ -165,7 +167,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     playbackTimer=null,wakePauseGuard=false;
   let voiceOwner=0,pendingVoice=null,modelGeneration=0;
   let activePlannerVoice=false,activeIssueVoice=false;
-  let manualCapture=null,auraHold=null;
+  let manualCapture=null;
   const auraHoldHint='Hold to talk · double-tap to dismiss';
   try{auraEnabled=localStorage.getItem(AURA_KEY)!=='0';}catch{}
   try{userDisabled=localStorage.getItem(DISABLED_KEY)==='1';}catch{}
@@ -173,9 +175,11 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   const aura=createTeslaMonAura({
     onHoldStart:({entry})=>startAuraHold(entry),
     onHoldEnd:({entry})=>releaseAuraHold(entry),
-    onHoldCancel:({entry})=>cancelAuraHold(entry),
+    onHoldCancel:({entry})=>{
+      if(commandPreview.active?.entry===entry)commandPreview.cancel();
+    },
     onDismiss:(entry,reason)=>{
-      // Dismissal hides the visual. An already submitted capture can finish.
+      if(commandPreview.active?.entry===entry)commandPreview.cancel();
       if(startupAuraEntry===entry)startupAuraEntry=null;
       if(urlAuraEntry===entry){urlAuraEntry=null;urlAuraDismissed=true;}
       if(activeAuraEntry===entry){activeAuraEntry=null;voiceAuraEntry=null;auraRetryEntry=null;}
@@ -186,10 +190,32 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       }
     },
   });
+  const renderPanelPreview=createTeslaMonCommandPreviewView({container:$('#tmPanelCommandPreview')});
+  const commandPreview=createTeslaMonCommandPreview({
+    isVisible:attempt=>!document.hidden&&!userDisabled&&(
+      attempt.entry===null?opened&&!pet.hidden:attempt.entry===activeAuraEntry&&aura.active),
+    render:(attempt,view)=>{
+      if(attempt.entry===null)renderPanelPreview(view);
+      else {
+        aura.setCommandPreview(view,{entry:attempt.entry});
+        if(!view&&!attempt.preserveAuraStatus&&aura.active&&attempt.entry===activeAuraEntry)
+          auraStage('standby',auraHoldHint,{entry:attempt.entry});
+      }
+    },
+    onEnd:stopCommandWork,
+  });
+  const playbackRevision=()=>globalThis.YTStreamerMediaAgent?.get_playback_revision?.();
+  window.addEventListener('yt-streamer:playback-intent',event=>{
+    const attempt=commandPreview.active;
+    if(!attempt?.watchPlayback)return;
+    if(event.detail?.owner===attempt.signal)attempt.playbackRevision=event.detail.revision;
+    else commandPreview.cancel();
+  });
   const playerState=()=>{
     try{return globalThis.YTStreamerMediaAgent?.get_player_state?.()||null;}catch{return null;}
   };
   function closeAura(){
+    if(commandPreview.active?.entry!=null)commandPreview.cancel();
     startupAuraEntry=null;urlAuraEntry=null;
     auraRetryEntry=null;
     aura.close();activeAuraEntry=null;voiceAuraEntry=null;
@@ -218,7 +244,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     const phase=playerState()?.playback_phase;
     // A wake may begin during playback. Its old playing state must not
     // immediately dismiss the newly accepted wake while pause is in flight.
-    const voiceInFlight=auraHold||['preparing','recording','processing'].includes(handsFree?.state);
+    const voiceInFlight=commandPreview.active?.entry===activeAuraEntry||['preparing','recording','processing'].includes(handsFree?.state);
     if(phase==='playing'&&!wakePauseGuard&&!voiceInFlight){
       closeAura();return;
     }
@@ -228,6 +254,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     holdForFrames=false}={}){
     if(!auraEnabled||userDisabled||document.hidden)return null;
     if(!fromWake&&!preview&&!holdForFrames&&playerState()?.playback_phase==='playing')return null;
+    commandPreview.cancel();
     startupAuraPending=false;
     auraRetryEntry=null;
     if(!startup)startupAuraEntry=null;
@@ -370,6 +397,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   function collapseControls({focusFace=false,preserveAutoSend=false}={}) {
     opened=false;panel.hidden=true;face.setAttribute('aria-expanded','false');
     if(!preserveAutoSend)autoSend.cancel();
+    if(commandPreview.active?.entry===null)commandPreview.cancel();
     if(pet.contains(document.activeElement))document.activeElement.blur?.();
     if(focusFace&&!pet.hidden)face.focus();
   }
@@ -466,7 +494,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     task.resolve(false);
     return true;
   }
-  function scheduleVoiceCommand(text,{signal,isCurrent,owner,entry}){
+  function scheduleVoiceCommand(text,{signal,isCurrent,owner,entry,buttonAttempt}){
     cancelPendingVoice({preserveDraft:true});
     return new Promise(resolve=>{
       if(signal?.aborted||!isCurrent()){resolve(false);return;}
@@ -481,9 +509,10 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         if(signal?.aborted||!isCurrent()||input.value.trim()!==text){
           resolve(false);return;
         }
-        wakeHandled=true;auraVoiceFlow=false;
+        if(!buttonAttempt)wakeHandled=true;
+        auraVoiceFlow=false;
         auraStage('thinking','Understanding your request…',{entry});
-        void interpret(text,{allowClosed:true,signal,owner,entry,voice:true})
+        void interpret(text,{allowClosed:true,signal,owner,entry,voice:true,buttonAttempt})
           .finally(()=>resolve(true));
       },2000);
     });
@@ -514,8 +543,9 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     if(speechMode==='local')mic.disabled=!voiceAvailable||
       ['starting','preparing','recording','processing'].includes(phase);
     renderSttModelState();
-    if(auraHold&&phase!=='off'&&phase!=='error')return;
+    if(commandPreview.active&&phase!=='off'&&phase!=='error'&&phase!=='preparing')return;
     if(phase==='preparing'){
+      commandPreview.cancel();
       voiceOwner=invocationId||voiceOwner+1;
       wakeInputChanged=Boolean(input.value.trim());wakeHandled=false;
       panelRevision++;
@@ -632,6 +662,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       return;
     }
     if(requested===localStt.getState().selectedModelId)return;
+    commandPreview.cancel({resumeWake:false});
     const stoppedWake=Boolean(handsFree.enabled);
     if(stoppedWake){
       // Release microphone tracks and the wake detector before any model
@@ -663,7 +694,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   renderWakePhraseSelection();
   wakeToggle.disabled=true;
   wakeToggle.addEventListener('click',()=>{
-    if(handsFree.enabled){
+    if(handsFree.enabled||commandPreview.active){
       autoWakeWanted=false;
       handsFree.disable();
       cancelPendingVoice();
@@ -783,6 +814,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     if(!enabled||!localPlayer.ready){status('This page player is still loading.','warn',owner);finishVoiceAura(owner,entry);return false;}
     busy=true;activeIssueVoice=Boolean(context.voice);syncPetMotion();renderSttModelState();
     const token=++generation;
+    if(context.buttonAttempt)context.buttonAttempt.issueToken=token;
     const current=()=>token===generation&&!document.hidden&&
       !context.signal?.aborted&&(!context.voice||context.epoch===micEpoch)&&
       (context.voice||requestRevision===panelRevision)&&
@@ -797,6 +829,11 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       report(urlPlayback&&result.mediaId&&result.status==='observed'?
         {...result,status:'accepted'}:result,intent.tool,{owner,entry,fromAuraHold:context.fromAuraHold,request:context.originalRequest||''});
       dismissAfterSuccess(result,intent.tool,requestRevision);
+      if(context.buttonAttempt){
+        if(['observed','accepted','needs_user_gesture'].includes(result.status))
+          finishNonVideoAttempt(context.buttonAttempt);
+        else showCommandRetry(context.buttonAttempt,'Could not complete the command. Try again.');
+      }
       // An accepted play handoff is the end of the voice task. Do not keep
       // the listening surface over a buffering or paused player.
       if(context.voice){
@@ -846,21 +883,40 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   }
   // Explicit voice playback can use the same-tab player during a Codex outage.
   // Voice cancellation checks apply before any new player/HA dispatch.
-  async function interpret(text,{allowClosed=false,signal,owner=null,entry=null,voice=false,videoOnly=false,fromAuraHold=false}={}){
+  async function interpret(text,{allowClosed=false,signal,owner=null,entry=null,voice=false,videoOnly=false,fromAuraHold=false,buttonAttempt}={}){
     if(signal?.aborted){finishVoiceAura(owner,entry);return false;}
     const request=String(text||'').trim();
     if(request.length<1||request.length>220){
+      if(buttonAttempt)showCommandRetry(buttonAttempt,'Say a shorter command, or type it in the command field.');
       status('Enter a playback request under 220 characters.','warn',owner);finishVoiceAura(owner,entry);return false;
     }
-    if(modelBusy||busy){status('A playback request is already running.','warn',owner);finishVoiceAura(owner,entry);return false;}
+    if(modelBusy||busy){
+      if(buttonAttempt)showCommandRetry(buttonAttempt,'A playback request is already running. Try again.');
+      status('A playback request is already running.','warn',owner);finishVoiceAura(owner,entry);return false;
+    }
     modelBusy=true;activePlannerVoice=voice;syncPetMotion();renderSttModelState();
     const token=++modelGeneration,target=selected,epoch=micEpoch,requestRevision=panelRevision;
+    if(buttonAttempt)buttonAttempt.modelToken=token;
     const current=()=>token===modelGeneration&&!signal?.aborted&&
-      target===selected&&(!voice||epoch===micEpoch)&&
+      (!buttonAttempt||commandCurrent(buttonAttempt))&&target===selected&&(!voice||epoch===micEpoch)&&
       (!voice||owner===null||owner===voiceOwner)&&(!document.hidden)&&(opened||allowClosed);
     try{
+      const videoPreview=buttonAttempt?parseTeslaMonVideoPreview(request):null;
+      if(buttonAttempt){
+        commandPreview.update(buttonAttempt,{message:'Understanding your request…',
+          onRetry:()=>retryCommand(buttonAttempt),retryLabel:'Stop & retry'});
+        commandPreview.startLookup(buttonAttempt,()=>{
+          showCommandRetry(buttonAttempt,'The lookup timed out. Try again.');
+          stopCommandWork(buttonAttempt,{resumeWake:true});
+        });
+        if(videoPreview?.code==='mixed_preview_request'){
+          showCommandRetry(buttonAttempt,'Ask for one video or one other action at a time.');
+          return false;
+        }
+      }
       if(voice&&!videoOnly&&(isTeslaMonAudiobookResumeCommand(request)||await window.YTStreamerAudiobooks?.matchesVoice(request))){
         if(!current())return false;
+        if(buttonAttempt)acceptNonVideoRoute(buttonAttempt);
         if(input.value.trim()===request)input.value='';
         auraStage('acting','Resolving audiobook · loading chapter…',{entry});
         status('Resolving audiobook in this tab…','info',owner);
@@ -886,20 +942,31 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         }else{
           status('Could not resume the audiobook. Try again in Audiobooks.','warn',owner);
         }
+        if(buttonAttempt)finishNonVideoAttempt(buttonAttempt);
         // Release the modal so Play or Retry in the player can take the next tap.
         if(fromAuraHold&&entry===activeAuraEntry)closeAura();
         else finishVoiceAura(owner,entry);
         return ['playing','already-playing'].includes(result.status);
       }
+      if(!current())return false;
       window.YTStreamerAudiobooks?.clearVoiceChoice();
-      if(voice&&!videoOnly&&!fromAuraHold){
+      if(videoPreview){
+        if(input.value.trim()===request)input.value='';
+        if(videoPreview.error){
+          showCommandRetry(buttonAttempt,'Which video should I play? Try a title or creator.');
+          return false;
+        }
+        return await resolveVideoPreview(buttonAttempt,videoPreview);
+      }
+      if(voice&&!videoOnly&&(!fromAuraHold||buttonAttempt)){
         const direct=interpretTeslaMon(request);
         const explicitPlay=/^(?:please\s+)?play\s+/iu.test(request.normalize('NFKC'));
-        if(!direct.error&&(direct.tool!=='search_and_play'||explicitPlay)){
+        if(!direct.error&&(direct.tool!=='search_and_play'||(!buttonAttempt&&explicitPlay))){
           if(!current())return false;
           if(input.value.trim()===request)input.value='';
+          if(buttonAttempt)acceptNonVideoRoute(buttonAttempt);
           return await issue(direct,requestRevision,{
-            originalRequest:request,signal,owner,entry,voice,epoch,isCurrent:current,
+            originalRequest:request,signal,owner,entry,voice,epoch,isCurrent:current,buttonAttempt,
             explicitLocalPlay:direct.tool==='search_and_play'
           });
         }
@@ -921,15 +988,24 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       if(result.status==='ok'&&typeof result.tool==='string'&&
          (!videoOnly||['pause','resume','get_playback_state','search_and_play','request_fullscreen','exit_fullscreen'].includes(result.tool))){
         if(input.value.trim()===request)input.value='';
+        if(buttonAttempt){
+          if(result.tool==='search_and_play'){
+            showCommandRetry(buttonAttempt,'Which video should I play? Try a title or creator.');
+            return false;
+          }
+          acceptNonVideoRoute(buttonAttempt);
+        }
         return await issue({tool:result.tool,args:result.args||{}},requestRevision,{
-          originalRequest:request,signal,owner,entry,voice,epoch,isCurrent:current,fromAuraHold,
+          originalRequest:request,signal,owner,entry,voice,epoch,isCurrent:current,buttonAttempt,fromAuraHold,
         });
       }
       if(result.status==='ha_done'){
+        if(buttonAttempt)acceptNonVideoRoute(buttonAttempt);
         if(input.value.trim()===request)input.value='';
         status(result.action==='light_changed'?
           'Home Assistant light command completed.':'Home Assistant light state checked.','ok',owner);
         auraStage('complete',fromAuraHold?'Done · hold to talk':'Done · say a wake phrase',{entry});
+        if(buttonAttempt)finishNonVideoAttempt(buttonAttempt);
         dismissAfterSuccess(result,'ha_done',requestRevision);
         if(voice)finishVoiceAura(owner,entry);
         return true;
@@ -943,6 +1019,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       else if(videoOnly&&(result.status==='unsupported'||result.code==='video_only_command'))
         auraStage('error','This URL only plays videos · use /ha/ for lights',{entry,kind:'warn'});
       if(voice)retainVoiceAura(owner,entry);
+      if(buttonAttempt)showCommandRetry(buttonAttempt,state.textContent);
       return false;
     }catch{
       if(current()){
@@ -950,9 +1027,11 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         status('Codex is unavailable. Quick controls still work.','warn',owner);
         auraStage('error','Could not connect · try again',{entry,kind:'warn'});
         if(voice)retainVoiceAura(owner,entry);
+        if(buttonAttempt)showCommandRetry(buttonAttempt,'The command could not be completed. Try again.');
       }
       return false;
     }finally{
+      if(buttonAttempt)commandPreview.stopLookup(buttonAttempt);
       if(token===modelGeneration){
         modelBusy=false;activePlannerVoice=false;syncPetMotion();renderSttModelState();autoSend.flush();
       }
@@ -960,7 +1039,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   }
   function cancelMic({preserveWake=false}={}){
     if(!preserveWake)micEpoch++;
-    cancelAuraHold(auraHold?.entry);
+    commandPreview.cancel({resumeWake:!document.hidden&&!userDisabled});
     captureBinding?.targetChanged();
     if(activeTranscript){activeTranscript.abort();activeTranscript=null;localStt.cancelPending();}
     if(speech){speech.cancelled=true;try{speech.abort();}catch{}speech=null;}
@@ -1041,9 +1120,9 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         else if(!wakeSupported&&!handsFree.enabled)
           updateWakeUI({state:'error',message:'Hands-free wake detection unsupported in this browser'});
         else if(handsFree.enabled){
-          if(!auraHold&&aura.phase==='standby')
+          if(!commandPreview.active&&aura.phase==='standby')
             updateStartupAuraStatus(handsFree.state==='starting'?'Preparing mic · hold to talk':auraHoldHint);
-        }else if(!auraHold&&aura.phase==='standby')updateStartupAuraStatus(auraHoldHint);
+        }else if(!commandPreview.active&&aura.phase==='standby')updateStartupAuraStatus(auraHoldHint);
         if(wakeSupported&&voiceAvailable&&autoWakeWanted&&!autoWakeBlocked&&
            !handsFree.enabled&&!document.hidden)
           void handsFree.enable().then(started=>{
@@ -1066,9 +1145,9 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   }
   // Hold-to-talk and Hey Jarvis command clips use the SAME browser-local
   // Whisper worker. Only the final text goes to the signed Codex planner.
-  async function processCapturedAudio(blob,{allowClosed=false,signal,invocationId,isCurrent,auraGesture}={}){
+  async function processCapturedAudio(blob,{allowClosed=false,signal,invocationId,isCurrent,buttonAttempt}={}){
     const owner=invocationId??null;
-    const entry=auraGesture?.entry??(owner!==null?voiceAuraEntry:null);
+    const entry=buttonAttempt?.entry??(owner!==null?voiceAuraEntry:null);
     if(!localPlayer.ready||signal?.aborted){
       if(!signal?.aborted)finishVoiceAura(owner,entry);
       return;
@@ -1081,6 +1160,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       return;
     }
     activeTranscript=currentController;
+    if(buttonAttempt)buttonAttempt.transcription=currentController;
     renderSttModelState();
     const externalAbort=()=>currentController.abort();
     signal?.addEventListener('abort',externalAbort,{once:true});
@@ -1096,7 +1176,9 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       clearElapsed();
       status(step.message||'Preparing local transcription…','info',owner);
       sttModelMessage=step.message||'';renderSttModelState(sttModelMessage);
-      auraStage('transcribing','Understanding your request…',{entry});
+      if(buttonAttempt)commandPreview.update(buttonAttempt,{message:
+        step.phase==='transcribing'?'Transcribing locally…':step.message||'Preparing local transcription…'});
+      else auraStage('transcribing','Understanding your request…',{entry});
       if(step.phase==='transcribing'){
         const started=Date.now();
         const tick=()=>{if(current())
@@ -1106,16 +1188,21 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     };
     try{
       if(!current())return;
-      const result=await localStt.transcribe(blob,{signal:currentController.signal,onPhase});
+      const result=await localStt.transcribe(blob,{signal:currentController.signal,onPhase,onInterim:text=>{
+        if(buttonAttempt&&current()&&typeof text==='string'&&text.trim())
+          commandPreview.update(buttonAttempt,{transcript:text});
+      }});
       clearElapsed();
       if(!current())return;
       sttModelMessage=`${localStt.getState().selectedModel.label} is warm and ready. Audio stays in this browser.`;
       // Explicit native dictation or typing during a wake has priority.
-      if(!auraGesture&&allowClosed&&(wakeInputChanged||wakeHandled)){
+      if(!buttonAttempt&&allowClosed&&(wakeInputChanged||wakeHandled)){
         finishVoiceAura(owner,entry);
         return;
       }
+      if(buttonAttempt&&result.text)commandPreview.update(buttonAttempt,{transcript:result.text});
       if(!result.text){
+        if(buttonAttempt){showCommandRetry(buttonAttempt,'No words recognized. Tap Retry or type a command.');return;}
         status('No words recognized. Try speaking closer, or type a command.','warn',owner);
         auraStage('error',"I didn't catch that. Hold to try again.",{entry,kind:'warn'});
         retainVoiceAura(owner,entry);
@@ -1123,27 +1210,33 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       }
       const command=stripTeslaMonWakePhrasePrefix(result.text);
       if(!command){
+        if(buttonAttempt){showCommandRetry(buttonAttempt,'Say what you would like me to do, then try again.');return;}
         status('Say a command after the wake phrase.','warn',owner);
         auraStage('error','Say what you would like me to do, then hold to try again.',{entry,kind:'warn'});
         retainVoiceAura(owner,entry);
         return;
       }
       autoSend.cancel(); // Only the earlier typed timer; voice uses its own owner.
-      if(auraGesture){
-        await interpret(command,{allowClosed:true,entry,voice:true,fromAuraHold:true,signal:currentController.signal});
+      if(buttonAttempt&&entry!==null){
+        await interpret(command,{allowClosed:true,entry,voice:true,fromAuraHold:true,signal,buttonAttempt});
         return;
       }
       input.value=command;
-      auraStage('transcribing','“'+command.slice(0,110)+'”',{entry});
-      status('Heard “'+command.slice(0,100)+'” · Sending after 2 seconds without edits.','ok',owner);
-      const scheduled=await scheduleVoiceCommand(command,{signal:currentController.signal,isCurrent:current,owner,entry});
+      if(buttonAttempt){
+        commandPreview.update(buttonAttempt,{message:'Sending in 2 seconds. Edit the command to change it.'});
+      }else{
+        auraStage('transcribing','“'+command.slice(0,110)+'”',{entry});
+        status('Heard “'+command.slice(0,100)+'” · Sending after 2 seconds without edits.','ok',owner);
+      }
+      const scheduled=await scheduleVoiceCommand(command,{signal:currentController.signal,isCurrent:current,owner,entry,buttonAttempt});
       if(!scheduled)finishVoiceAura(owner,entry);
     }catch(error){
-      if(current()&&(auraGesture||!wakeInputChanged)&&error?.name!=='AbortError'){
+      if(current()&&(buttonAttempt||!wakeInputChanged)&&error?.name!=='AbortError'){
         const detail=String(error?.message||'Local voice unavailable').slice(0,170);
         sttModelMessage=`${localStt.getState().selectedModel.label} could not finish loading or transcribing: ${detail}`;
         renderSttModelState(sttModelMessage);
         status(detail+' You can still type commands.','warn',owner);
+        if(buttonAttempt){showCommandRetry(buttonAttempt,'Local transcription failed. Try again or type a command.');return;}
         auraStage('error','I could not understand that. Hold to try again.',{entry,kind:'warn'});
         retainVoiceAura(owner,entry);
       }
@@ -1154,31 +1247,173 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       renderSttModelState();
     }
   }
-  function startAuraHold(entry){
-    if(entry!==activeAuraEntry||document.hidden||userDisabled||auraHold)return;
-    if(!voiceAvailable||!manualCapture||!localPlayer.ready){
-      auraStage('error','Voice is unavailable · try again',{entry,kind:'warn'});
-      return;
-    }
-    if(captureActive||activeTranscript||pendingVoice||busy||modelBusy||
-        ['starting','preparing','recording','processing'].includes(handsFree.state))return;
-    const hold={entry,controller:new AbortController(),released:false};
-    auraHold=hold;
-    void manualCapture.start({submitAtDurationLimit:false}).then(started=>{
-      if(!started&&auraHold===hold)auraHold=null;
-    });
+  function commandCurrent(attempt){
+    return commandPreview.current(attempt)&&
+      (!attempt.watchPlayback||attempt.playbackRevision===playbackRevision());
   }
-  function releaseAuraHold(entry){
-    if(auraHold?.entry!==entry||auraHold.released)return;
-    auraHold.released=true;
+  function stopCommandWork(attempt,{resumeWake}){
+    attempt.silenceMonitor?.stop();
+    if(attempt.capturePending){
+      attempt.capturePending=false;
+      manualCapture?.cancel();
+    }
+    if(attempt.transcription&&activeTranscript===attempt.transcription){
+      activeTranscript.abort();
+      activeTranscript=null;
+      localStt.cancelPending();
+    }
+    if(attempt.modelToken===modelGeneration&&activePlannerVoice){
+      modelGeneration++;
+      modelBusy=false;
+      activePlannerVoice=false;
+    }
+    if(attempt.issueToken===generation&&activeIssueVoice){
+      generation++;
+      busy=false;
+      activeIssueVoice=false;
+    }
+    if(resumeWake&&handsFree.suspended&&!document.hidden&&!userDisabled)handsFree.resume();
+    syncPetMotion();
+    renderSttModelState();
+  }
+  function showCommandRetry(attempt,message){
+    commandPreview.stopLookup(attempt);
+    commandPreview.update(attempt,{message,seconds:null,onPlay:null,
+      onRetry:()=>retryCommand(attempt),retryLabel:'Retry'});
+    if(attempt.entry!==null){
+      aura.setPhase('error',{entry:attempt.entry});
+      aura.setStatus('',{entry:attempt.entry});
+    }
+  }
+  function finishNonVideoAttempt(attempt){
+    if(!commandPreview.owns(attempt))return;
+    attempt.preserveAuraStatus=true;
+    commandPreview.cancel();
+  }
+  function acceptNonVideoRoute(attempt){
+    attempt.watchPlayback=false;
+    commandPreview.stopLookup(attempt);
+    commandPreview.update(attempt,{message:'',onRetry:null});
+  }
+  async function resolveVideoPreview(attempt,intent){
+    const {entry,signal}=attempt;
+    if(entry!==null){
+      aura.setPhase('thinking',{entry});
+      aura.setStatus('',{entry});
+    }
+    const retry=()=>retryCommand(attempt);
+    commandPreview.update(attempt,{message:'Looking for a video…',onRetry:retry});
+    const isCurrent=()=>commandCurrent(attempt);
+    const result=await localPlayer.resolvePreview(intent,{
+      signal,isCurrent,playbackRevision:attempt.playbackRevision,
+    });
+    if(!isCurrent())return false;
+    if(result.status!=='resolved'){
+      const message={
+        preview_no_results:'I found no videos for that request. Try another title or creator.',
+        preview_no_eligible_results:'I found no playable videos for that request. Try another title or creator.',
+        preview_no_relevant_results:'The results did not match your request. Try a more specific title or creator.',
+        preview_search_failed:'Video search failed. Try again.',
+      }[result.code]||'I could not find a playable match. Try another title or creator.';
+      showCommandRetry(attempt,message);
+      return false;
+    }
+    commandPreview.offer(attempt,result.preview,()=>{
+      if(isCurrent())void startPreviewPlayback(attempt,result.preview);
+    },retry);
+    return true;
+  }
+  async function startPreviewPlayback(attempt,preview,{tap=false}={}){
+    const {entry,signal}=attempt;
+    const isCurrent=()=>commandCurrent(attempt);
+    const mediaId=preview.media_id;
+    if(tap){
+      if(attempt.tapPending)return;
+      attempt.tapPending=true;
+    }
+    try{
+      if(!isCurrent())return;
+      if(entry!==null)aura.setPhase('acting',{entry});
+      const askForTap=()=>{
+        commandPreview.update(attempt,{message:'Playback needs a tap.',playLabel:'Tap Play',
+          onPlay:()=>void startPreviewPlayback(attempt,preview,{tap:true})});
+      };
+      if(tap&&playerState()?.media_id!==mediaId){
+        showCommandRetry(attempt,'That video is no longer selected. Try again.');
+        return;
+      }
+      commandPreview.update(attempt,{message:'Waiting for playback…',onPlay:null});
+      const result=tap?await globalThis.YTStreamerMediaAgent.execute('resume_preview',{media_id:mediaId},{
+        signal,expectedPlaybackRevision:attempt.playbackRevision,userGesture:true,
+      }):await localPlayer.commitPreview(preview,{signal,isCurrent,expectedPlaybackRevision:attempt.playbackRevision});
+      if(!isCurrent())return;
+      if(result.status==='needs_user_gesture'){askForTap();return;}
+      if(!['accepted','observed','completed','playing','buffering'].includes(result.status)){
+        showCommandRetry(attempt,'Video could not start. Try again.');
+        return;
+      }
+      const confirmed=result.status==='observed'?result:
+        await localPlayer.observe(mediaId,{isCurrent,signal,preview:true});
+      if(!isCurrent())return;
+      if(confirmed.status==='observed'){
+        const requestRevision=attempt.panelRevision;
+        commandPreview.cancel();
+        status('Video playing in this tab.','ok');
+        if(entry!==null&&entry===activeAuraEntry)closeAura();
+        else dismissAfterSuccess(confirmed,'search_and_play',requestRevision);
+      }else if(confirmed.status==='needs_user_gesture'||(
+        playerState()?.media_id===mediaId&&playerState()?.playback_phase==='needs_user_gesture')){
+        askForTap();
+      }else showCommandRetry(attempt,'Could not confirm playback. Try again or check the player.');
+    }catch{
+      if(isCurrent())showCommandRetry(attempt,'Video could not start. Try again.');
+    }finally{
+      if(tap)attempt.tapPending=false;
+    }
+  }
+  function startCommandCapture(entry,{oneShot=false}={}){
+    const previous=commandPreview.active;
+    if(document.hidden||userDisabled||(entry!==null&&entry!==activeAuraEntry)||
+       (entry===null&&(!opened||pet.hidden)))return false;
+    if(!voiceAvailable||!manualCapture||!localPlayer.ready||
+       ['starting','preparing','recording','processing'].includes(handsFree.state)){
+      if(previous)showCommandRetry(previous,'Microphone unavailable. Tap the microphone or type a command.');
+      else if(entry!==null)auraStage('error','Microphone unavailable · try again',{entry,kind:'warn'});
+      return false;
+    }
+    if(captureActive||(!previous&&(activeTranscript||pendingVoice||busy||modelBusy)))return false;
+    autoSend.cancel();
+    const attempt=commandPreview.begin({entry,oneShot,released:oneShot,
+      capturePending:true,panelRevision,playbackRevision:playbackRevision(),watchPlayback:true});
+    if(entry!==null)auraStage('preparing','',{entry});
+    void manualCapture.start({submitAtDurationLimit:false}).then(started=>{
+      if(!started&&attempt.capturePending&&commandPreview.current(attempt)){
+        attempt.capturePending=false;
+        showCommandRetry(attempt,'Could not start the microphone. Tap the microphone or type a command.');
+        if(handsFree.suspended)handsFree.resume();
+      }
+    });
+    return true;
+  }
+  function retryCommand(attempt){
+    if(!commandPreview.owns(attempt))return;
+    if(!startCommandCapture(attempt.entry,{oneShot:true})&&commandPreview.owns(attempt)){
+      // A timed-out attempt has an aborted signal, but its explicit Retry is
+      // still valid while the original presentation is visible.
+      status('Tap the microphone or type a command.','warn');
+    }
+  }
+  function startAuraHold(entry){
+    startCommandCapture(entry);
+  }
+  function releaseCommandHold(entry){
+    const attempt=commandPreview.active;
+    if(!attempt||attempt.entry!==entry||attempt.released||!attempt.capturePending)return;
+    attempt.released=true;
     manualCapture.release();
   }
-  function cancelAuraHold(entry){
-    const hold=auraHold;
-    if(!hold||hold.entry!==entry)return;
-    hold.controller.abort();
-    manualCapture.cancel();
-    if(auraHold===hold)auraHold=null;
+  function releaseAuraHold(entry){
+    releaseCommandHold(entry);
   }
   function setupRecorder(){
     if(speechMode==='local')return;
@@ -1190,76 +1425,80 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     }
     mic.disabled=false;mic.textContent='Hold to talk';
     const capture=manualCapture=createTeslaMonCapture({
-      getUserMedia:async c=>{
-        if(handsFree.enabled){
-          const suspended=handsFree.suspend();
-          if(!suspended&&!handsFree.suspended)throw new Error('Hands-free command is active');
-        }
+      getUserMedia:c=>{
+        if(handsFree.enabled&&!handsFree.suspend()&&!handsFree.suspended)
+          throw new Error('Hands-free command is active');
         return navigator.mediaDevices.getUserMedia(c);
       },
       MediaRecorder:window.MediaRecorder,
-      onState:value=>{
-        captureActive=['requesting','recording','stopping'].includes(value.state);
-        if(value.state==='requesting')window.YTStreamerAudiobooks?.pauseForVoice();
-        renderSttModelState();
-        const hold=auraHold;
-        if(hold){
-          const options={entry:hold.entry};
-          if(value.state==='requesting')auraStage('preparing','Preparing microphone…',options);
-          else if(value.state==='recording')auraStage('listening','Recording · release to send',options);
-          else if(value.state==='stopping')auraStage('transcribing','Finishing recording…',options);
-          else if(value.state==='empty'||value.state==='cancelled'){
-            auraStage('standby',auraHoldHint,options);
-            handsFree.resume();
-            auraHold=null;
-            return;
-          }else if(value.state==='error'){
-            auraStage('error',String(value.detail?.message||'Microphone failed · hold to retry'),
-              {...options,kind:'warn'});
-            handsFree.resume();
-            auraHold=null;
-            return;
+      onRecording:stream=>{
+        const attempt=commandPreview.active;
+        if(!attempt?.oneShot||!commandCurrent(attempt))return;
+        const monitor=attempt.silenceMonitor=createTeslaMonSilenceMonitor({stream,
+          onSpeechEnd:()=>{if(commandCurrent(attempt))capture.release();},
+          onNoSpeech:()=>{
+            if(!commandCurrent(attempt))return;
+            attempt.capturePending=false;
+            monitor.stop();
+            capture.cancel();
+            showCommandRetry(attempt,'No speech detected. Tap Retry or type a command.');
+            if(handsFree.suspended)handsFree.resume();
+          },
+        });
+        void monitor.start().then(started=>{
+          if(!started&&commandCurrent(attempt)&&attempt.capturePending){
+            attempt.capturePending=false;
+            capture.cancel();
+            showCommandRetry(attempt,'Tap and hold the microphone or type a command.');
+            if(handsFree.suspended)handsFree.resume();
           }
-        }
-        if(value.state==='requesting')status('Requesting microphone access…');
-        else if(value.state==='recording')status('Recording audio… release to finish.','ok');
-        else if(value.state==='stopping')status('Finishing recording…');
-        else if(value.state==='empty')status('No audio was captured. Hold the mic a little longer.','warn');
-        if(['empty','cancelled','error'].includes(value.state))handsFree.resume();
-      },
-      onAudio:blob=>{
-        const hold=auraHold;
-        if(hold&&!hold.released){
-          auraStage('error','Recording stopped · hold to retry',{entry:hold.entry,kind:'warn'});
-          handsFree.resume();
-          auraHold=null;
-          return;
-        }
-        const options=hold?{auraGesture:hold,allowClosed:true,signal:hold.controller.signal}:{};
-        void processCapturedAudio(blob,options).finally(()=>{
-          handsFree.resume();
-          if(hold&&auraHold===hold)auraHold=null;
         });
       },
-      onError:error=>{
-        const detail=String(error?.message||'').toLowerCase();
-        const code=String(error?.name||'').toLowerCase();
-        if(code==='notallowederror'||detail.includes('permission')||detail.includes('denied'))
-          status('Microphone permission was denied or interrupted. Check browser permissions.','warn');
-        else if(detail.includes('stop')||detail.includes('recorder'))
-          status('iPhone could not finish the recording. Try holding the mic for 2–3 seconds.','warn');
-        else if(detail.includes('format'))
-          status('This browser cannot record a supported audio format.','warn');
-        else status('Audio capture failed before local transcription. Try again.','warn');
-      }
+      onState:({state:phase,detail})=>{
+        captureActive=['requesting','recording','stopping'].includes(phase);
+        const attempt=commandPreview.active;
+        renderSttModelState();
+        if(!attempt?.capturePending||!commandCurrent(attempt))return;
+        const {entry,oneShot}=attempt;
+        if(phase==='requesting'){
+          window.YTStreamerAudiobooks?.pauseForVoice();
+          commandPreview.update(attempt,{message:'Requesting microphone…'});
+        }else if(phase==='recording'){
+          if(entry!==null)aura.setPhase('listening',{entry});
+          commandPreview.update(attempt,{message:oneShot?'Listening…':'Recording · release to send'});
+        }else if(phase==='stopping'){
+          attempt.silenceMonitor?.stop();
+          if(entry!==null)aura.setPhase('transcribing',{entry});
+          commandPreview.update(attempt,{message:'Finishing recording…'});
+        }else if(['empty','cancelled','error'].includes(phase)){
+          attempt.capturePending=false;
+          attempt.silenceMonitor?.stop();
+          const denied=detail?.name==='NotAllowedError'||detail?.name==='SecurityError';
+          showCommandRetry(attempt,denied?
+            'Microphone access was blocked. Check permissions, then tap the microphone or type a command.':
+            'No recording to send. Tap the microphone or type a command.');
+          if(handsFree.suspended)handsFree.resume();
+        }
+      },
+      onAudio:blob=>{
+        const attempt=commandPreview.active;
+        if(!attempt?.capturePending||!attempt.released||!commandCurrent(attempt))return;
+        attempt.capturePending=false;
+        commandPreview.update(attempt,{message:'Preparing local transcription…'});
+        void processCapturedAudio(blob,{allowClosed:attempt.entry!==null,signal:attempt.signal,
+          isCurrent:()=>commandCurrent(attempt),buttonAttempt:attempt}).finally(()=>{
+          if(commandPreview.owns(attempt)&&handsFree.suspended)handsFree.resume();
+        });
+      },
     });
     captureBinding?.dispose();
-    captureBinding=bindTeslaMonCaptureButton({button:mic,capture,document,window,
-      onError:error=>{
-        const name=String(error?.name||'').toLowerCase();
-        if(name==='notallowederror')status('Microphone access was blocked by the browser.','warn');
-        else status('Microphone input was interrupted. Try holding to record again.','warn');
-      }});
+    captureBinding=bindTeslaMonCaptureButton({button:mic,document,window,capture:{
+      start:()=>startCommandCapture(null),
+      release:()=>releaseCommandHold(null),
+      cancel:()=>{if(commandPreview.active?.entry===null)commandPreview.cancel();},
+      targetChanged:()=>capture.targetChanged(),
+      dispose:()=>capture.dispose(),
+    }});
   }
   function safeInsets(){
     const css=getComputedStyle(pet);
@@ -1426,6 +1665,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   input.addEventListener('input',()=>{
     panelRevision++;
     if(['recording','processing'].includes(handsFree.state))wakeInputChanged=true;
+    if(commandPreview.active)commandPreview.cancel();
     if(pendingVoice&&input.value.trim()!==pendingVoice.text)
       cancelPendingVoice({preserveDraft:true});
     autoSend.changed();

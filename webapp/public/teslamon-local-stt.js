@@ -44,7 +44,7 @@ export function createTeslaMonLocalStt({ modelId=DEFAULT_MODEL, loadImplementati
     if(!engine)engine=new module.VoiceEngine({modelId:requestedModelId});
     return {engine,decodeRecordedAudio:module.decodeRecordedAudio};
   }
-  async function transcribe(blob,{signal,onPhase=()=>{}}={}) {
+  async function transcribe(blob,{signal,onPhase=()=>{},onInterim=()=>{}}={}) {
     if(busy)throw new Error('Another voice command is being transcribed. Wait and try again.');
     if(signal?.aborted)throw aborted();
     const controller=new AbortController(),version=selectionVersion,requestedModelId=selectedModelId;
@@ -70,7 +70,9 @@ export function createTeslaMonLocalStt({ modelId=DEFAULT_MODEL, loadImplementati
       const audio=await withAbort(client.decodeRecordedAudio(blob,{signal:requestSignal}),requestSignal);
       if(requestSignal.aborted||version!==selectionVersion)throw aborted();
       onPhase({phase:'transcribing',message:'Transcribing locally · Model already loaded.'});
-      const result=await client.engine.transcribe(audio,{signal:requestSignal});
+      const result=await withAbort(client.engine.transcribe(audio,{signal:requestSignal,onInterim:text=>{
+        if(activeController===controller&&!requestSignal.aborted&&version===selectionVersion)onInterim(text);
+      }}),requestSignal);
       if(requestSignal.aborted||version!==selectionVersion)throw aborted();
       return {text:String(result?.text||'').trim(),elapsedMs:result?.elapsedMs||0,
         modelInfo:client.engine.modelInfo||MODEL_INFO[requestedModelId]};

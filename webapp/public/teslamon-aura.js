@@ -28,11 +28,13 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
       <h1 class="ta-title">I am listening</h1>
       <p class="ta-hint">What would you like me to do?</p>
       <p class="ta-caption" id="tmAuraDetail" role="status" aria-live="polite"></p>
+      <div class="ta-command-preview" id="tmAuraCommandPreview" hidden></div>
     </div>`;
   doc.body.append(root);
   const detail=root.querySelector('#tmAuraDetail');
   const title=root.querySelector('.ta-title');
   const hint=root.querySelector('.ta-hint');
+  const renderCommandPreview=createTeslaMonCommandPreviewView({container:root.querySelector('#tmAuraCommandPreview')});
   let requestCard=null;
   const headings={
     standby:['TeslaMon Aura','Ready for a command'],
@@ -60,13 +62,18 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
       dismiss(event);
       return;
     }
+    const button=event.target.closest?.('button');
     if(event.key==='Tab'){
-      // Aura has no controls. Keep its visual dialog as the only tab stop.
+      const stops=[root,...root.querySelectorAll('.tmcp-actions button:not([hidden])')]
+        .filter(node=>!node.closest('[hidden]'));
+      const index=stops.indexOf(doc.activeElement);
+      const next=(index+(event.shiftKey?-1:1)+stops.length)%stops.length;
       event.preventDefault();
       event.stopPropagation();
-      focusDialog();
+      stops[next]?.focus();
       return;
     }
+    if(button&&root.contains(button))return;
     if(event.code==='Space'&&captureOnHold){
       event.preventDefault();
       event.stopPropagation();
@@ -122,6 +129,15 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
     requestCard.querySelector('p').textContent=text;
     return true;
   }
+  function setCommandPreview(view,{entry:token}={}){
+    if(!owned(token))return false;
+    const focusedInside=root.contains(doc.activeElement)&&doc.activeElement!==root;
+    renderCommandPreview(view);
+    if(focusedInside&&(!doc.activeElement||!root.contains(doc.activeElement)||doc.activeElement.closest('[hidden]')))
+      focusDialog();
+    root.toggleAttribute('data-command-preview',Boolean(view));
+    return true;
+  }
   function attachToFullscreen(){
     const host=doc.fullscreenElement||doc.webkitFullscreenElement||doc.body;
     if(root.parentElement!==host){
@@ -136,6 +152,7 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
     attachToFullscreen();
     entry++;
     setTranscript('',{entry});
+    setCommandPreview(null,{entry});
     lastTapAt=0;
     captureOnHold=Boolean(canCapture);
     root.setAttribute('aria-label',captureOnHold
@@ -154,6 +171,7 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
     clearTouchDismiss();
     root.hidden=true;
     setTranscript('');
+    setCommandPreview(null);
     if(doc.activeElement===root)try{root.blur();}catch{}
   }
   function dismiss(event){
@@ -191,6 +209,7 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
   }
   function isolate(event){event.preventDefault();event.stopPropagation();}
   root.addEventListener('pointerdown',event=>{
+    if(event.target.closest('button,.tmcp-transcript'))return;
     isolate(event);
     if(!event.isPrimary||event.button!==0||root.hidden||keyboardHold||touchDismissTimer!==null)return;
     cancelPointer('replaced');
@@ -245,13 +264,17 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
   },{capture:true});
   // Native and synthesized clicks must never pass through the visual to the player.
   root.addEventListener('click',event=>{
+    if(event.target.closest('button'))return;
     isolate(event);
     if(touchDismissTimer!==null&&event.button===0)dismiss(event);
   },{capture:true});
+  root.addEventListener('click',event=>event.stopPropagation());
+  root.addEventListener('keydown',event=>event.stopPropagation());
+  root.addEventListener('keyup',event=>event.stopPropagation());
   root.addEventListener('contextmenu',isolate,{capture:true});
   setPhase('standby');
   return Object.freeze({
-    open,close,setPhase,setStatus,setTranscript,attachToFullscreen,
+    open,close,setPhase,setStatus,setTranscript,setCommandPreview,attachToFullscreen,
     get active(){return !root.hidden;},
     get phase(){return mode;},
     get entry(){return entry;},
@@ -265,4 +288,51 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
       root.remove();
     },
   });
+}
+
+// Shared renderer for the Aura overlay and the compact command panel. Its DOM
+// nodes are created once; repeated countdown/progress updates only change text.
+export function createTeslaMonCommandPreviewView({container}={}){
+  if(!container)throw new TypeError('Command preview needs a container');
+  container.classList.add('tm-command-preview');
+  container.setAttribute('aria-live','polite');
+  container.setAttribute('aria-atomic','false');
+  container.hidden=true;
+  const doc=container.ownerDocument;
+  const heading=doc.createElement('div');heading.className='tmcp-heading';heading.textContent='I heard';
+  const transcript=doc.createElement('p');transcript.className='tmcp-transcript';
+  const progress=doc.createElement('p');progress.className='tmcp-progress';progress.setAttribute('role','status');
+  const candidate=doc.createElement('div');candidate.className='tmcp-candidate';
+  const title=doc.createElement('strong');title.className='tmcp-title';
+  const creator=doc.createElement('span');creator.className='tmcp-creator';
+  candidate.append(title,creator);
+  const countdown=doc.createElement('p');countdown.className='tmcp-countdown';
+  const actions=doc.createElement('div');actions.className='tmcp-actions';
+  const play=doc.createElement('button');play.type='button';play.className='tmcp-play';
+  const retry=doc.createElement('button');retry.type='button';retry.className='tmcp-retry';
+  actions.append(play,retry);container.replaceChildren(heading,transcript,progress,candidate,countdown,actions);
+  let latest=null;
+  play.addEventListener('click',()=>latest?.onPlay?.());
+  retry.addEventListener('click',()=>latest?.onRetry?.());
+  const write=(node,text)=>{if(node.textContent!==text)node.textContent=text;};
+  return function render(view){
+    latest=view||null;container.hidden=!view;
+    view=view||{};
+    const heard=String(view.transcript||'');
+    heading.hidden=transcript.hidden=!heard;
+    write(transcript,heard);
+    write(progress,String(view.message||''));
+    progress.hidden=!view.message;
+    const item=view.candidate||{};
+    write(title,String(item.title||''));
+    write(creator,String(item.creator||''));
+    candidate.hidden=!item.title&&!item.creator;
+    const seconds=view.seconds;
+    write(countdown,seconds==null?'':`Playing in ${seconds} ${seconds===1?'second':'seconds'}`);
+    countdown.hidden=seconds==null;
+    write(play,view.playLabel||'Play now');
+    write(retry,view.retryLabel||'Stop & retry');
+    play.hidden=typeof view.onPlay!=='function';retry.hidden=typeof view.onRetry!=='function';
+    actions.hidden=play.hidden&&retry.hidden;
+  };
 }

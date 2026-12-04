@@ -222,6 +222,86 @@ test('post-selection observation reports failed streams instead of success',asyn
   });
 });
 
+test('preview resolves the first eligible item in the fixed MKBHD feed without playback',async()=>{
+  const x=mk({results:[
+    {media_id:'invalid',title:'Bad',creator:'Marques Brownlee'},
+    {media_id:A,title:'Latest upload',creator:'MKBHD'},
+    {media_id:B,title:'Unrelated',creator:'Other'}
+  ]});
+  const resolved=await x.player.resolvePreview({tool:'preview_search',args:{
+    query:'MKBHD latest videos',source:'latest_mkbhd'}},{playbackRevision:19});
+  assert.equal(resolved.status,'resolved');
+  assert.equal(resolved.preview.media_id,A);
+  assert.equal(resolved.preview.playbackRevision,19);
+  assert.deepEqual(x.calls.map(c=>c.action),['get_player_state','search_media']);
+});
+
+test('generic preview ranks grounded title or creator matches and rejects unrelated/empty results',async()=>{
+  const x=mk({results:[
+    {media_id:A,title:'Space facts',creator:'Other'},
+    {media_id:B,title:'A guide to time and space',creator:'Science'}
+  ]});
+  const r=await x.player.resolvePreview({tool:'preview_search',args:{query:'latest space time videos'}});
+  assert.equal(r.status,'resolved');assert.equal(r.preview.media_id,B);
+  const unrelated=mk({results:[{media_id:A,title:'Cooking',creator:'Food'}]});
+  assert.equal((await unrelated.player.resolvePreview({tool:'preview_search',args:{query:'latest space videos'}})).code,
+    'preview_no_relevant_results');
+});
+
+test('preview commit is pinned, revision guarded, signal guarded and does not fullscreen',async()=>{
+  const x=mk({results:[{media_id:A,title:'MKBHD latest upload',creator:'MKBHD'}]});
+  const opts={tool:'preview_search',args:{query:'MKBHD latest videos',source:'latest_mkbhd'}};
+  const resolved=await x.player.resolvePreview(opts,{playbackRevision:7});
+  const stale=await x.player.commitPreview(resolved.preview,{expectedPlaybackRevision:8});
+  assert.equal(stale.code,'playback_changed_since_preview');
+  assert.deepEqual(x.calls.map(c=>c.action),['get_player_state','search_media']);
+  const cloned=await x.player.commitPreview({...resolved.preview},{expectedPlaybackRevision:7});
+  assert.equal(cloned.code,'invalid_preview_selection');
+  const controller=new AbortController();controller.abort();
+  const cancelledPreview=await x.player.resolvePreview(opts,{playbackRevision:7});
+  assert.equal((await x.player.commitPreview(cancelledPreview.preview,{signal:controller.signal,
+    expectedPlaybackRevision:7})).code,'preview_cancelled');
+  const current=await x.player.resolvePreview(opts,{playbackRevision:7});
+  const committed=await x.player.commitPreview(current.preview,{expectedPlaybackRevision:7});
+  assert.equal(committed.mediaId,A);
+  assert.deepEqual(x.calls.map(c=>c.action),['get_player_state','search_media','get_player_state','search_media',
+    'get_player_state','search_media','play_media']);
+  assert.equal((await x.player.commitPreview(current.preview,{expectedPlaybackRevision:7})).code,
+    'invalid_preview_selection','a preview pin is consumed on commit');
+});
+
+test('a held stale preview search does not block a fresh retry',async()=>{
+  let release;
+  const held=new Promise(resolve=>{release=resolve;});
+  let searches=0,oldCurrent=true;
+  const facade={execute:async action=>{
+    if(action==='get_player_state')return {status:'completed',state:{playback_phase:'idle'}};
+    if(action==='search_media'){
+      searches++;
+      if(searches===1){await held;return {status:'completed',result:{results:[{media_id:A,title:'Old topic'}]}};}
+      return {status:'completed',result:{results:[{media_id:B,title:'Fresh topic'}]}};
+    }
+  }};
+  const player=createTeslaMonLocalPlayer({getPlayer:()=>facade});
+  const request={tool:'preview_search',args:{query:'topic'}};
+  const first=player.resolvePreview(request,{isCurrent:()=>oldCurrent,playbackRevision:1});
+  await new Promise(resolve=>setImmediate(resolve));
+  const fresh=await player.resolvePreview(request,{playbackRevision:2});
+  assert.equal(fresh.status,'resolved');assert.equal(fresh.preview.media_id,B);
+  oldCurrent=false;release();
+  assert.equal((await first).code,'preview_cancelled');
+});
+
+test('preview distinguishes unavailable search and unsupported feed metadata',async()=>{
+  const unavailable=createTeslaMonLocalPlayer({getPlayer:()=>({execute:async action=>
+    action==='get_player_state'?{status:'completed',state:{playback_phase:'idle'}}:{status:'unavailable'}})});
+  assert.equal((await unavailable.resolvePreview({tool:'preview_search',args:{query:'latest space videos'}})).code,
+    'preview_search_unavailable');
+  const wrongFeed=mk({results:[{media_id:A,title:'Latest upload',creator:'Somebody Else'}]});
+  assert.equal((await wrongFeed.player.resolvePreview({tool:'preview_search',args:{query:'MKBHD latest videos',
+    source:'latest_mkbhd'}})).code,'preview_no_relevant_results');
+});
+
 
 test('direct locally recognized voice playback works even while Codex selector is unavailable',async()=>{
   let selectorCalls=0;
@@ -308,4 +388,21 @@ test('optional direct frame getter failure preserves confirmed accepted playback
   assert.equal(result.code,'state_not_yet_confirmed');
   assert.equal(result.fullscreenAttempt,'needs_user_gesture');
   assert.deepEqual(actions,['search_media','play_media','request_fullscreen','get_player_state']);
+});
+
+test('latest topic requires both creator and topic, and filters upcoming, unavailable and placeholder hits',async()=>{
+  const x=mk({results:[
+    {media_id:A,title:'A phone review',creator:'MKBHD'},
+    {media_id:B,title:'AirPods Max first look',creator:'Marques Brownlee',is_upcoming:true},
+    {media_id:'notallowed1',title:'AirPods test',creator:'MKBHD',available:false},
+    {media_id:'unplayable1',title:'AirPods review',creator:'MKBHD',playable:false},
+    {media_id:'noheadline1',title:'noheadline1',creator:'MKBHD'},
+    {media_id:'airpodsmax1',title:'Should You Buy AirPods Max?',creator:'Marques Brownlee'}
+  ]});
+  const result=await x.player.resolvePreview({tool:'preview_search',args:{query:'MKBHD AirPods'}});
+  assert.equal(result.status,'resolved');
+  assert.equal(result.preview.media_id,'airpodsmax1');
+  const empty=mk({results:[]});
+  assert.equal((await empty.player.resolvePreview({tool:'preview_search',args:{query:'MKBHD AirPods'}})).code,
+    'preview_no_results');
 });

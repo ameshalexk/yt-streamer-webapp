@@ -66,3 +66,36 @@ test('a movie requested after wake pause hands off buffering media without re-pa
   assert.equal(player.get_player_state().playback_phase,'playing','later real frame evidence remains possible');
   assert.equal(pauses,1);
 });
+
+test('aborting the resume-history wait prevents stale YouTube playback from starting', async () => {
+  const classes = new Set(['playing']);
+  const screen = { classList: { contains: name => classes.has(name) } };
+  const item = { id: 'ESABTN4VtrA', title: 'Fixture movie', url: 'https://www.youtube.com/watch?v=ESABTN4VtrA', duration: 300 };
+  let releaseHistory, started = 0, receivedSignal;
+  const context = {
+    URL, URLSearchParams, location: { origin: 'https://stream.ameshalex.com' },
+    window: { WatchProgress: { resumePosition: () => 0 }, YTStreamerAudiobooks: { yieldPlayback() {} } },
+    document: { querySelector: selector => selector === '#screen' ? screen : null },
+    mediaSelectionEpoch: 0, state: {}, streamAttempt: 0, replayFn: null,
+    beginNewPlaybackQuality() { return ++context.mediaSelectionEpoch; },
+    watchProgress: { stop: async () => {} },
+    watchResumePlan(_item, options) { receivedSignal = options.signal; return new Promise(resolve => { releaseHistory = resolve; }); },
+    beginPlaybackStartupTrace: () => null, refreshYoutubeMetadataInBackground() {},
+    renderItems() {}, renderLegacyLibrary() {}, renderRecommendations() {},
+    renderYoutubeSearch() {}, renderYoutubeHistory() {}, showAttemptedUrl() {},
+    isMobileMode: () => false, streamQuery: () => '', audioQuery: () => '',
+    watchHistoryKey: () => item.id, recordWatchHistory: async () => {},
+    playStream() { started++; },
+  };
+  vm.createContext(context);
+  vm.runInContext(app.slice(start, end), context, { filename: 'actual-search-startup.js' });
+  const controller = new AbortController();
+  const pending = context.streamYoutubeSearchResult(item, null, { signal: controller.signal });
+  for (let n = 0; n < 10 && !releaseHistory; n++) await Promise.resolve();
+  assert.equal(typeof releaseHistory, 'function');
+  assert.equal(receivedSignal, controller.signal);
+  controller.abort();
+  releaseHistory({ position: 0, restartProgress: false });
+  assert.equal(await pending, false);
+  assert.equal(started, 0);
+});

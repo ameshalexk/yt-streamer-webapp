@@ -18,8 +18,8 @@ const api = {
     if (!r.ok) throw new Error(data?.error || r.statusText);
     return data;
   },
-  async get(p) {
-    const data = await this.parse(await fetch(p));
+  async get(p, options = {}) {
+    const data = await this.parse(await fetch(p, options));
     if (p.startsWith("/api/youtube/info?url=")) {
       try { rememberStreamStoryboard(new URL(p, location.origin).searchParams.get("url"), data); } catch {}
     }
@@ -1447,15 +1447,17 @@ function resetStreamSettings({ persist = true } = {}) {
   applyStreamSettings(STREAM_QUALITY_PROFILES[AUTO_STREAM_INITIAL_TIER]);
 }
 
-function beginPlaybackIntent() {
+function beginPlaybackIntent({ owner = null } = {}) {
   // The previous player's queue must not advance while this selection resolves.
   setAutoplayContext();
-  return ++mediaSelectionEpoch;
+  const revision = ++mediaSelectionEpoch;
+  try { window.dispatchEvent(new CustomEvent("yt-streamer:playback-intent", { detail: { revision, owner } })); } catch {}
+  return revision;
 }
 
-function beginNewPlaybackQuality({ automatic = false } = {}) {
+function beginNewPlaybackQuality({ automatic = false, owner = null } = {}) {
   scheduleMobilePlayerReveal();
-  const selection = automatic ? mediaSelectionEpoch : beginPlaybackIntent();
+  const selection = automatic ? mediaSelectionEpoch : beginPlaybackIntent({ owner });
   window.YTStreamerAudiobooks?.yieldPlayback();
   cancelAutoQualityTransition();
   awaitingRecoveredFrame = failedRecoveryPosition = null;
@@ -2259,6 +2261,41 @@ async function resumePlayback() {
   markStreamLive(attempt);
 }
 
+function resumePreviewMedia(mediaId, { signal, expectedPlaybackRevision, userGesture = false, intentOwner = null } = {}) {
+  if (signal?.aborted || (expectedPlaybackRevision !== undefined && expectedPlaybackRevision !== mediaSelectionEpoch))
+    return { status: "cancelled" };
+  const activeId = String(state?.youtubeSearchPlayingId || state?.youtubeHistoryPlayingId
+    || state?.playingItemId || state?.legacyPlayingId || state?.recommendedPlayingId || "");
+  if (!mediaId || activeId !== mediaId) return { status: "cancelled" };
+  const badge = $("#streamBadge");
+  const needsGesture = Boolean(activeCompat?.bufferedPlayer?.getStats?.().state === "autoplay-blocked"
+    || (badge?.classList.contains("reconnecting") && /tap to play/i.test(badge.textContent || "")));
+  if (playbackPaused) {
+    void resumePlayback();
+    return { status: "accepted", state: globalThis.YTStreamerMediaAgent?.get_player_state?.() };
+  }
+  if (!needsGesture) return { status: "accepted", state: globalThis.YTStreamerMediaAgent?.get_player_state?.() };
+  if (!userGesture) return { status: "needs_user_gesture" };
+  if (signal?.aborted || (expectedPlaybackRevision !== undefined && expectedPlaybackRevision !== mediaSelectionEpoch)
+      || String(state?.youtubeSearchPlayingId || state?.youtubeHistoryPlayingId || state?.playingItemId
+        || state?.legacyPlayingId || state?.recommendedPlayingId || "") !== mediaId)
+    return { status: "cancelled" };
+  // A physical retry tap fences an unrelated preview. A trusted preview retry
+  // carries its own owner token so it advances only its own revision.
+  beginPlaybackIntent({ owner: intentOwner });
+  const buffered = activeCompat?.bufferedPlayer;
+  if (buffered?.getStats?.().state === "autoplay-blocked" && buffered.retryFromGesture?.())
+    return { status: "accepted", state: globalThis.YTStreamerMediaAgent?.get_player_state?.() };
+  const video = $("#video");
+  if (!video) return { status: "unsupported" };
+  const attempt = streamAttempt;
+  try {
+    const result = video.play();
+    result?.catch?.(error => handleVideoPlayRejection(attempt, error));
+  } catch (error) { handleVideoPlayRejection(attempt, error); }
+  return { status: "accepted", state: globalThis.YTStreamerMediaAgent?.get_player_state?.() };
+}
+
 function suspendBufferedAudioRepairForHold() {
   if (!activeCompat?.bufferedPlayer || activeCompat.audioStatus !== "retrying") return false;
   // The shared scheduler may be waiting between attempts while there is no
@@ -2281,8 +2318,16 @@ function resumeSilentBufferedAudioRepair() {
 }
 
 function togglePlaybackPause() {
+  if (isPlaybackWaitingForGesture()) return;
+  beginPlaybackIntent();
   if (playbackPaused) void resumePlayback();
   else pausePlayback();
+}
+
+function isPlaybackWaitingForGesture() {
+  const badge = $("#streamBadge");
+  return Boolean(activeCompat?.bufferedPlayer?.getStats?.().state === "autoplay-blocked"
+    || (badge?.classList.contains("reconnecting") && /tap to play/i.test(badge.textContent || "")));
 }
 
 // Only active loading time counts toward a first-frame timeout. WebCodecs
@@ -6377,7 +6422,8 @@ function watchHistoryKey(item) {
   return payload.youtubeId || payload.url;
 }
 
-async function watchResumePlan(item, { refresh = false } = {}) {
+async function watchResumePlan(item, { refresh = false, signal } = {}) {
+  if (signal?.aborted) return null;
   if (!item || item.isLive || item.isUpcoming) return { position: 0, restartProgress: false };
   const key = watchHistoryKey(item);
   if (!key) return { position: 0, restartProgress: false };
@@ -6386,7 +6432,8 @@ async function watchResumePlan(item, { refresh = false } = {}) {
   let history = cachedHistory;
   if (refresh || !history) {
     try {
-      history = await api.get(`/api/watch-history?_=${Date.now()}`);
+      history = await api.get(`/api/watch-history?_=${Date.now()}`, { signal });
+      if (signal?.aborted) return null;
       if (!Array.isArray(history)) throw new Error("Invalid watch history response");
     } catch (error) {
       console.warn("watch history resume lookup failed:", error.message);
@@ -6613,12 +6660,20 @@ async function performYoutubeSearch() {
   }
 }
 
-async function streamYoutubeSearchResult(item, autoplayQueue = null) {
+async function streamYoutubeSearchResult(item, autoplayQueue = null, options = {}) {
   if (!item) return;
-  const selection = beginNewPlaybackQuality({ automatic: autoplayQueue !== null });
-  void watchProgress.stop();
-  const resumePlan = await watchResumePlan(item, { refresh: autoplayQueue === null });
-  if (selection !== mediaSelectionEpoch) return false;
+  const { signal, expectedPlaybackRevision, intentOwner = null, previewCommit = false } = options;
+  if (signal?.aborted || (expectedPlaybackRevision !== undefined && expectedPlaybackRevision !== mediaSelectionEpoch)) return false;
+  const selection = previewCommit
+    ? beginPlaybackIntent({ owner: intentOwner })
+    : beginNewPlaybackQuality({ automatic: autoplayQueue !== null, owner: intentOwner });
+  if (!previewCommit) void watchProgress.stop();
+  const resumePlan = await watchResumePlan(item, { refresh: autoplayQueue === null, signal });
+  if (!resumePlan || signal?.aborted || selection !== mediaSelectionEpoch) return false;
+  if (previewCommit) {
+    beginNewPlaybackQuality({ automatic: true });
+    void watchProgress.stop();
+  }
   const startupTrace = beginPlaybackStartupTrace("youtube-search", item);
   refreshYoutubeMetadataInBackground(item, startupTrace, {
     active: () => state.youtubeSearchPlayingId === item.id,
@@ -10668,6 +10723,11 @@ function handleDesktopPanPointerUp(e) {
   screen.addEventListener("focusin", () => showFullscreenOverlays());
   if (window.PointerEvent) {
     screen.addEventListener("pointerdown", (e) => {
+      if (isPlaybackWaitingForGesture()) {
+        const mediaId = String(state?.youtubeSearchPlayingId || state?.youtubeHistoryPlayingId
+          || state?.playingItemId || state?.legacyPlayingId || state?.recommendedPlayingId || "");
+        if (mediaId) resumePreviewMedia(mediaId, { expectedPlaybackRevision: mediaSelectionEpoch, userGesture: true });
+      }
       retryBufferedAudioFromGesture();
       fullscreenTapRevealOnly = canAutoHideScreenOverlays()
         && (document.body.classList.contains("fullscreen-controls-idle") || Date.now() < controlsRevealOnlyUntil)
@@ -10712,6 +10772,11 @@ function handleDesktopPanPointerUp(e) {
     });
   } else {
     screen.addEventListener("touchstart", (e) => {
+      if (isPlaybackWaitingForGesture()) {
+        const mediaId = String(state?.youtubeSearchPlayingId || state?.youtubeHistoryPlayingId
+          || state?.playingItemId || state?.legacyPlayingId || state?.recommendedPlayingId || "");
+        if (mediaId) resumePreviewMedia(mediaId, { expectedPlaybackRevision: mediaSelectionEpoch, userGesture: true });
+      }
       retryBufferedAudioFromGesture();
       fullscreenTapRevealOnly = canAutoHideScreenOverlays()
         && document.body.classList.contains("fullscreen-controls-idle")
@@ -11028,7 +11093,7 @@ function initEverydayControls() {
   if (!window.EverydayControls) return;
   const shortcuts = window.EverydayControls.init({ container: '#playerBody', actions: {
     resume: async () => {
-      if (playbackPaused && replayFn) { await resumePlayback(); return; }
+      if (playbackPaused && replayFn) { beginPlaybackIntent(); await resumePlayback(); return; }
       setMode('browse'); setWatchSection('browse', { reveal: true });
       setBrowseYoutubePanel('history');
       await loadYoutubeHistory();

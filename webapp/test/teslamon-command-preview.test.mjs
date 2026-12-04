@@ -1,0 +1,565 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import vm from 'node:vm';
+import * as intent from '../public/teslamon-intent.js';
+import * as player from '../public/teslamon-local-player.js';
+import * as capture from '../public/teslamon-capture.js';
+import * as awake from '../public/teslamon-wake-phrases.js';
+import * as book from '../public/teslamon-audiobook-command.js';
+import {createTeslaMonCommandPreview} from '../public/teslamon-command-preview.js';
+
+function fakeClock() {
+  let now = 0, nextId = 0;
+  const tasks = new Map();
+  const setTimeout = (fn, delay) => {
+    const id = ++nextId;
+    tasks.set(id, {fn, at: now + delay});
+    return id;
+  };
+  const clearTimeout = id => tasks.delete(id);
+  return {
+    now: () => now, setTimeout, clearTimeout,
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        const next = [...tasks].filter(([, task]) => task.at <= end)
+          .sort(([, a], [, b]) => a.at - b.at)[0];
+        if (!next) break;
+        const [id, task] = next;
+        tasks.delete(id);
+        now = task.at;
+        task.fn();
+      }
+      now = end;
+    },
+  };
+}
+
+const newest = {title: 'The newest fixture upload', creator: 'MKBHD', media_id: 'newest12345'};
+
+function fixture() {
+  const clock = fakeClock();
+  let visible = true, view = null;
+  const ends = [], plays = [];
+  const command = createTeslaMonCommandPreview({
+    render: (_, fields) => { view = fields; },
+    onEnd: (attempt, options) => ends.push({attempt, ...options}),
+    isVisible: () => visible,
+    timers: clock, now: clock.now,
+  });
+  return {command, clock, ends, plays,
+    hide() { visible = false; command.cancel(); },
+    show() { visible = true; },
+    offer: attempt => command.offer(attempt, newest, () => plays.push(newest.media_id), () => command.cancel()),
+    get view() { return view; },
+  };
+}
+
+test('the displayed video auto-plays once at five seconds from presentation', () => {
+  const f = fixture();
+  const attempt = f.command.begin({});
+  f.command.update(attempt, {transcript: 'Can you play MKBHD latest videos?', message: 'Looking for a video…'});
+  f.clock.advance(2400);
+  assert.deepEqual(f.plays, []);
+  f.offer(attempt);
+  assert.equal(f.view.seconds, 5);
+  assert.equal(f.view.candidate, newest);
+  assert.equal(f.view.transcript, 'Can you play MKBHD latest videos?');
+  const clickAtExpiry = f.view.onPlay;
+  f.clock.advance(4999);
+  assert.equal(f.view.seconds, 1);
+  assert.deepEqual(f.plays, []);
+  f.clock.advance(1);
+  clickAtExpiry();
+  f.clock.advance(5000);
+  assert.deepEqual(f.plays, [newest.media_id]);
+  assert.equal(f.view.message, 'Waiting for playback…');
+});
+
+test('Play now and repeat clicks consume the same selection before asynchronous playback', () => {
+  const f = fixture();
+  f.offer(f.command.begin({}));
+  const click = f.view.onPlay;
+  f.clock.advance(901);
+  click();
+  click();
+  f.clock.advance(5000);
+  assert.deepEqual(f.plays, [newest.media_id]);
+});
+
+test('cancellation at 4,999 ms invalidates the timer, callbacks and presentation', () => {
+  const f = fixture();
+  const previous = f.command.begin({});
+  f.offer(previous);
+  const staleClick = f.view.onPlay;
+  f.clock.advance(4999);
+  f.view.onRetry();
+  const next = f.command.begin({});
+  f.command.update(next, {message: 'Listening…'});
+  f.clock.advance(30_000);
+  staleClick();
+  assert.deepEqual(f.plays, []);
+  assert.equal(f.view.message, 'Listening…');
+  assert.equal(previous.signal.aborted, true);
+  assert.equal(next.signal.aborted, false);
+});
+
+test('a superseding attempt and page hide prevent stale lookup, transcripts and playback', () => {
+  const f = fixture();
+  const a = f.command.begin({});
+  let staleLookup = 0;
+  f.command.startLookup(a, () => staleLookup++);
+  const b = f.command.begin({});
+  assert.equal(f.ends[0].resumeWake, false);
+  assert.equal(f.command.update(a, {transcript: 'stale audio'}), false);
+  f.command.update(b, {transcript: 'new audio'});
+  f.offer(a);
+  f.offer(b);
+  f.hide();
+  f.clock.advance(20_000);
+  f.show();
+  assert.equal(f.command.active, null);
+  assert.equal(f.view, null);
+  assert.equal(staleLookup, 0);
+  assert.deepEqual(f.plays, []);
+});
+
+test('lookup timeout preserves the transcript and offers Retry while aborting the old work', () => {
+  const f = fixture();
+  const attempt = f.command.begin({});
+  f.command.update(attempt, {transcript: 'Play an example'});
+  const onRetry = () => f.command.begin({});
+  f.command.startLookup(attempt, () => f.command.update(attempt, {message: 'Search timed out', onRetry}));
+  f.clock.advance(11_999);
+  assert.equal(attempt.signal.aborted, false);
+  f.clock.advance(1);
+  assert.equal(attempt.signal.aborted, true);
+  assert.equal(f.view.transcript, 'Play an example');
+  assert.equal(f.view.message, 'Search timed out');
+  f.offer(attempt);
+  assert.deepEqual(f.plays, []);
+  f.view.onRetry();
+  assert.notEqual(f.command.active, attempt);
+});
+
+const petSource = (await readFile(new URL('../public/teslamon-pet.js', import.meta.url), 'utf8'))
+  .replace(/^import .*;$/gm, '');
+const flush = () => new Promise(resolve => setImmediate(resolve));
+function deferred(){
+  let resolve, reject;
+  const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});
+  return {promise,resolve,reject};
+}
+const reportedPhrase = 'Can you play MKBHD latest videos?';
+
+class Element extends EventTarget {
+  dataset = {};
+  style = {};
+  value = '';
+  classList = {contains: () => false};
+  querySelectorAll() { return []; }
+  append(child) { child.parentElement = this; }
+  contains() { return false; }
+  setAttribute() {}
+  focus() {}
+  getBoundingClientRect() { return {left: 0, top: 0, right: 80, bottom: 80, width: 280}; }
+}
+
+async function petFixture({requireBookLookup = false, panel = false, enablePlanner = false, blockAutoplay = false} = {}) {
+  const clock = fakeClock();
+  const elements = new Map();
+  const $ = selector => {
+    if (!elements.has(selector)) elements.set(selector, new Element());
+    return elements.get(selector);
+  };
+  const body = new Element();
+  const pet = new Element();
+  pet.querySelector = $;
+  const document = Object.assign(new EventTarget(), {body, hidden: false,
+    createElement: () => pet, querySelector: () => null});
+  const events = new EventTarget();
+  const requests = [], matches = [], lookups = [], plays = [], tracks = [], transcripts = [], plans = [], books = [], controls = [];
+  const ui = {aura: null, panel: null};
+  let phase = 'standby', entry = 0, active = false, revision = 0, recorderStarts = 0, monitor;
+  const initialPlayer = {playback_phase: 'idle', fullscreen_kind: 'none'};
+  let playerState = initialPlayer;
+  const setRevision = owner => events.dispatchEvent(
+    Object.assign(new Event('yt-streamer:playback-intent'),{detail:{revision:++revision,owner}}));
+  const getUserMedia = () => {
+    const grant = deferred();
+    requests.push(grant);
+    return grant.promise;
+  };
+  function grant(index = requests.length - 1) {
+    const track = {stops: 0, stop() { this.stops++; }};
+    tracks.push(track);
+    requests[index].resolve({getTracks: () => [track]});
+    return track;
+  }
+  class Recorder extends EventTarget {
+    static isTypeSupported() { return true; }
+    constructor() { super(); this.state = 'inactive'; }
+    start() { this.state = 'recording'; recorderStarts++; }
+    stop() {
+      this.state = 'inactive';
+      const data = new Event('dataavailable');
+      data.data = new Blob(['fixture'], {type: 'audio/webm'});
+      this.dispatchEvent(data);
+      this.dispatchEvent(new Event('stop'));
+    }
+  }
+  let auraCallbacks, panelCapture;
+  const context = vm.createContext({
+    ...intent, ...awake, ...book,
+    parseTeslaMonDeviceUrl: () => null, parseTeslaMonVideoUrl: () => null,
+    location: {hostname: 'teslamon-stage.ameshalex.com', protocol: 'https:', pathname: '/', search: ''},
+    localStorage: {getItem: key => panel && key==='ytStreamerTeslaMonAuraEnabledV1'?'0':null, setItem(){}},
+    document, URLSearchParams, AbortController, Blob,
+    crypto: {randomUUID: () => '00000000-0000-4000-8000-000000000000'},
+    MutationObserver: class { observe() {} disconnect() {} },
+    MediaRecorder: Recorder, AudioContext: class {}, Worker: class {}, WebAssembly,
+    navigator: {mediaDevices: {getUserMedia}}, innerWidth: 390, innerHeight: 844,
+    performance: {now: clock.now}, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
+    setInterval: () => 0, clearInterval() {}, getComputedStyle: () => ({getPropertyValue: () => '0'}),
+    getTeslaMonPetMotion: () => 'idle', shouldDismissTeslaMon: () => false,
+    createTeslaMonAura: callbacks => {
+      auraCallbacks = callbacks;
+      return {open() { active = true; return ++entry; }, close() { active = false; },
+        get active() { return active; }, get phase() { return phase; }, setPhase(value) { phase = value; },
+        setStatus() {}, attachToFullscreen() {}, destroy(){}, setCommandPreview(view) {
+          ui.aura = view && {...view};
+        }};
+    },
+    createTeslaMonCommandPreviewView: () => view => { ui.panel = view && {...view}; },
+    createTeslaMonCommandPreview: options => createTeslaMonCommandPreview({...options, now: clock.now, timers: clock}),
+    createTeslaMonAutoSend: () => ({cancel(){}, changed(){}, flush(){}, dispose(){}}),
+    createTeslaMonHandsFree: () => ({state:'off', enabled:false, disable(){}}),
+    createTeslaMonCapture: options => capture.createTeslaMonCapture({...options, timers: clock}),
+    createTeslaMonSilenceMonitor: options => (monitor={...options,
+      stopped: false, start: async () => true, stop() { this.stopped = true; }}),
+    bindTeslaMonCaptureButton: ({capture: controller}) => {
+      panelCapture = controller;
+      return {targetChanged: controller.targetChanged, dispose:controller.dispose};
+    },
+    createTeslaMonLocalPlayer: options => player.createTeslaMonLocalPlayer({
+      ...options, getPlayer: () => context.YTStreamerMediaAgent,
+      sleep: delay => new Promise(resolve => clock.setTimeout(resolve, delay)),
+    }),
+    createTeslaMonLocalStt: () => ({
+      getState: () => ({selectedModelId: 'whisper-tiny.en', selectedModel: {label:'Fixture Whisper'}}),
+      dispose(){}, cancelPending(){},
+      transcribe: (_, options) => {
+        const reply = deferred();
+        transcripts.push({...reply, ...options});
+        options.onPhase({phase: 'transcribing'});
+        return reply.promise;
+      },
+    }),
+    YTStreamerMediaAgent: {
+      get_playback_revision: () => revision,
+      get_player_state: () => playerState,
+      execute(action, args, options) {
+        if(action==='get_player_state')return {status:'completed', state:playerState};
+        if(action==='search_media'){
+          const reply = deferred();
+          lookups.push({...reply, args, options});
+          return reply.promise;
+        }
+        if(action==='pause'){
+          controls.push(action);
+          playerState = {...playerState, playback_phase:'paused'};
+          return {status:'completed'};
+        }
+        if(action==='play_media'){
+          assert.equal(options.signal.aborted, false);
+          plays.push(args.media_id);
+          setRevision(options.signal);
+          playerState = {...initialPlayer, media_id:args.media_id,
+            playback_phase:blockAutoplay?'needs_user_gesture':'buffering'};
+          return {status:'accepted'};
+        }
+        if(action==='resume_preview'){
+          assert.equal(args.media_id,playerState.media_id);
+          assert.equal(options.expectedPlaybackRevision,revision);
+          assert.equal(options.userGesture,true);
+          controls.push(action);
+          setRevision(options.signal);
+          playerState={...playerState,playback_phase:'playing'};
+          return {status:'accepted'};
+        }
+        throw new Error('Unexpected action '+action);
+      },
+    },
+    YTStreamerAudiobooks: {
+      async matchesVoice(text) {
+        if(!requireBookLookup)return false;
+        const reply = deferred();
+        matches.push({...reply, text});
+        return reply.promise;
+      },
+      voice(text,options){
+        books.push({text, options});
+        return {status:'choice',message:'Which audiobook?'};
+      },
+      pauseForVoice(){}, clearVoiceChoice(){},
+    },
+    fetch: async (endpoint,request) => {
+      if(endpoint==='/api/teslamon/capabilities')
+        return {status: 200, json: async () => ({codexAvailable: true})};
+      if(enablePlanner&&endpoint==='/api/teslamon/plan'){
+        const plan=deferred();
+        plans.push({...plan,request});
+        return {status:200,json:()=>plan.promise};
+      }
+      throw new Error('Unexpected network fixture '+endpoint);
+    },
+  });
+  context.window = context;
+  context.addEventListener = events.addEventListener.bind(events);
+  vm.runInContext(petSource, context, {filename:'teslamon-pet.js'});
+  if(panel)$('#tmFace').dispatchEvent(new Event('click'));
+  await flush();
+  const f = {clock, ui, requests, tracks, matches, lookups, plays, transcripts, plans, books, controls, $, grant,
+    get view(){ return panel ? ui.panel : ui.aura; },
+    get recorderStarts(){ return recorderStarts; },
+    get monitor(){ return monitor; },
+    press() { return panel ? panelCapture.start() : auraCallbacks.onHoldStart({entry}); },
+    release() { return panel ? panelCapture.release() : auraCallbacks.onHoldEnd({entry}); },
+    hide() { document.hidden = true;document.dispatchEvent(new Event('visibilitychange')); },
+    show() { document.hidden = false;document.dispatchEvent(new Event('visibilitychange')); },
+    dismiss() { active = false;auraCallbacks.onDismiss(entry, 'keyboard'); },
+    pagehide() { events.dispatchEvent(new Event('pagehide')); },
+    manualPlayback: () => setRevision(null),
+    async record() { f.press();grant();await flush();f.release();await flush(); },
+    async completeTranscript(index, text = reportedPhrase) {
+      transcripts[index].resolve({text});await flush();
+      if(panel){clock.advance(2000);await flush();}
+    },
+  };
+  return f;
+}
+
+function results(...items) {
+  return {status:'completed', result:{results:items}};
+}
+
+for(const panel of [false,true]){
+  test(`${panel?'panel mic':'Aura hold'} shows the exact STT words before audiobook and channel lookup`, async () => {
+    const f = await petFixture({panel, requireBookLookup:true});
+    await f.record();
+    assert.match(f.view.message,/Transcribing locally/);
+    assert.equal(f.view.transcript, undefined);
+    await f.completeTranscript(0);
+    assert.equal(f.view.transcript, reportedPhrase);
+    assert.equal(f.matches.length, 1);
+    assert.equal(f.lookups.length, 0);
+    f.matches[0].resolve(false);
+    await flush();
+    assert.equal(f.lookups.length, 1);
+    assert.equal(f.lookups[0].args.source, 'latest_mkbhd');
+    const oldVideo = {title:'Older fixture upload',creator:'Marques Brownlee',media_id:'older000001'};
+    f.lookups[0].resolve(results(newest,oldVideo));
+    await flush();
+    assert.equal(f.view.candidate.media_id, newest.media_id);
+    assert.equal(f.view.transcript, reportedPhrase);
+    assert.equal(f.view.seconds,5);
+    f.clock.advance(4999);
+    assert.deepEqual(f.plays, []);
+    f.clock.advance(1);
+    await flush();
+    assert.deepEqual(f.plays, [newest.media_id]);
+    assert.equal(f.view.message,'Waiting for playback…');
+  });
+}
+
+test('Retry re-arms one recorder immediately and old lookup cannot replace new speech', async () => {
+  const f = await petFixture();
+  await f.record();
+  f.transcripts[0].onInterim('Can you play');
+  assert.equal(f.view.transcript,'Can you play');
+  assert.deepEqual(f.lookups,[]);
+  await f.completeTranscript(0);
+  const retry = f.view.onRetry;
+  retry();retry();
+  assert.equal(f.requests.length, 2);
+  const stale = f.lookups[0];
+  assert.equal(stale.options.signal.aborted,true);
+  f.transcripts[0].onInterim('old interim text');
+  assert.equal(f.view.transcript,undefined);
+  f.grant();
+  await flush();
+  assert.equal(f.recorderStarts, 2);
+  assert.equal(f.view.message,'Listening…');
+  f.monitor.onSpeechEnd();
+  await flush();
+  await f.completeTranscript(1, 'Play AirPods Max review');
+  const latest = {title:'AirPods Max review',creator:'Fixture Studio',media_id:'airpodsmax1'};
+  f.lookups[1].resolve(results(latest));
+  await flush();
+  stale.resolve(results(newest));
+  await flush();
+  assert.equal(f.view.transcript,'Play AirPods Max review');
+  assert.equal(f.view.candidate.media_id,latest.media_id);
+  f.view.onPlay();
+  await flush();
+  assert.deepEqual(f.plays,[latest.media_id]);
+});
+
+test('a manual playback intent during STT wins and a late transcript is discarded', async () => {
+  const f = await petFixture();
+  await f.record();
+  f.manualPlayback();
+  assert.equal(f.transcripts[0].signal.aborted, true);
+  await f.completeTranscript(0);
+  f.clock.advance(20_000);
+  assert.equal(f.view, null);
+  assert.deepEqual(f.lookups, []);
+  assert.deepEqual(f.plays, []);
+  assert.equal(f.tracks[0].stops,1);
+});
+
+for(const boundary of ['hide', 'pagehide','dismiss']){
+  test(`${boundary} discards a pending Retry permission grant and foreground does not revive it`, async () => {
+    const f = await petFixture();
+    await f.record();
+    await f.completeTranscript(0);
+    f.lookups[0].resolve(results());
+    await flush();
+    assert.equal(f.view.retryLabel, 'Retry');
+    f.view.onRetry();
+    assert.equal(f.requests.length,2);
+    f[boundary]();
+    if(boundary==='hide')f.show();
+    const late = f.grant();
+    await flush();
+    f.clock.advance(20_000);
+    assert.equal(late.stops,1);
+    assert.equal(f.recorderStarts,1);
+    assert.equal(f.requests.length,2);
+    assert.equal(f.view,null);
+    assert.deepEqual(f.plays,[]);
+  });
+}
+
+test('permission denial and silence end Retry without playback or another microphone request',async()=>{
+  const f=await petFixture();
+  await f.record();
+  await f.completeTranscript(0);
+  f.lookups[0].resolve(results());
+  await flush();
+  f.view.onRetry();
+  f.requests[1].reject(Object.assign(new Error('denied'),{name:'NotAllowedError'}));
+  await flush();
+  assert.match(f.view.message,/Microphone access was blocked/);
+  assert.equal(f.recorderStarts,1);
+  f.view.onRetry();const track=f.grant();await flush();
+  assert.match(f.view.message,/Listening/);
+  f.monitor.onNoSpeech();await flush();
+  assert.match(f.view.message,/No speech detected/);
+  assert.equal(track.stops,1);
+  assert.equal(f.monitor.stopped,true);
+  assert.equal(f.requests.length,3);
+  assert.equal(f.lookups.length,1);
+  assert.deepEqual(f.plays,[]);
+});
+
+test('editing the panel draft cancels its voice grace and makes late results inert',async()=>{
+  const f=await petFixture({panel:true});
+  await f.record();
+  f.transcripts[0].resolve({text:reportedPhrase});
+  await flush();
+  assert.equal(f.view.transcript,reportedPhrase);
+  const draft=f.$('#tmText');
+  draft.value='edited draft';
+  draft.dispatchEvent(new Event('input'));
+  f.clock.advance(15_000);await flush();
+  assert.equal(draft.value,'edited draft');
+  assert.equal(f.view,null);
+  assert.deepEqual(f.lookups,[]);
+  assert.deepEqual(f.plays,[]);
+});
+
+for(const control of ['#tmWakeToggle','#tmDisable']){
+  test(`${control} stops the Retry recorder and countdown work`,async()=>{
+    const f=await petFixture();
+    await f.record();
+    await f.completeTranscript(0);
+    f.lookups[0].resolve(results(newest));await flush();
+    f.view.onRetry();
+    const track=f.grant();await flush();
+    f.$(control).dispatchEvent(new Event('click'));
+    f.clock.advance(20_000);await flush();
+    assert.equal(track.stops,1);
+    assert.equal(f.monitor.stopped,true);
+    assert.deepEqual(f.plays,[]);
+  });
+}
+
+test('the transcript remains present during the signed Home Assistant route and mixed speech never dispatches',async()=>{
+  const f=await petFixture({enablePlanner:true});
+  await f.record();
+  const phrase='Turn on the office lights';
+  await f.completeTranscript(0,phrase);
+  assert.equal(f.view.transcript,phrase);
+  assert.equal(f.plans.length,1);
+  assert.equal(f.plans[0].request.credentials,'same-origin');
+  assert.equal(JSON.parse(f.plans[0].request.body).text,phrase);
+  assert.deepEqual(f.lookups,[]);
+  f.plans[0].resolve({status:'ha_done',action:'light_changed'});await flush();
+  assert.equal(f.view,null);
+  assert.match(f.$('#tmState').textContent,/light command completed/);
+  await f.record();
+  await f.completeTranscript(1,'Play the latest MKBHD video and turn off the lights');
+  assert.match(f.view.message,/one video or one other action/);
+  assert.equal(f.plans.length,1);
+  assert.deepEqual(f.lookups,[]);
+  assert.deepEqual(f.plays,[]);
+});
+
+test('an audiobook choice and the local pause control keep their existing routing precedence',async()=>{
+  const f=await petFixture({requireBookLookup:true});
+  await f.record();
+  await f.completeTranscript(0,'Play the first one');
+  f.matches[0].resolve(true);await flush();
+  assert.equal(f.books[0].text,'Play the first one');
+  assert.deepEqual(f.lookups,[]);
+  await f.record();
+  await f.completeTranscript(1,'Pause the video');
+  f.matches[1].resolve(false);await flush();
+  assert.deepEqual(f.controls,['pause']);
+  assert.equal(f.view,null);
+  assert.deepEqual(f.plays,[]);
+});
+
+test('Tap Play continues the selected ID after autoplay is blocked without another search or play dispatch',async()=>{
+  const f=await petFixture({blockAutoplay:true});
+  await f.record();
+  await f.completeTranscript(0);
+  f.lookups[0].resolve(results(newest));await flush();
+  f.clock.advance(5000);await flush();
+  assert.deepEqual(f.plays,[newest.media_id]);
+  f.clock.advance(1000);await flush();
+  assert.equal(f.view.playLabel,'Tap Play');
+  const tap=f.view.onPlay;
+  tap();tap();await flush();
+  assert.deepEqual(f.controls,['resume_preview']);
+  f.clock.advance(1000);await flush();
+  assert.equal(f.view,null);
+  assert.equal(f.lookups.length,1);
+  assert.deepEqual(f.plays,[newest.media_id]);
+});
+
+test('manual playback during the offer wins before the countdown or a stale Play now click',async()=>{
+  const f=await petFixture();
+  await f.record();
+  await f.completeTranscript(0);
+  f.lookups[0].resolve(results(newest));await flush();
+  const oldClick=f.view.onPlay;
+  f.clock.advance(4999);
+  f.manualPlayback();
+  oldClick();
+  f.clock.advance(1);await flush();
+  assert.equal(f.view,null);
+  assert.deepEqual(f.plays,[]);
+});

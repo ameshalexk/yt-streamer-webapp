@@ -26,6 +26,12 @@ const fixtureBootstrap=()=>{
   window.__fixtureRecorderStarts=0;
   window.__fixtureRecorderStops=0;
   window.__fixturePlanResponses=0;
+  window.__fixtureSearchRequests=0;
+  window.__fixtureSearchResponses=0;
+  window.__fixtureSearchGate=null;
+  window.__fixtureSearchRelease=null;
+  window.__fixtureSelectedMedia='';
+  window.__fixtureRevision=1;
   window.__fixturePlanRequests=0;
   window.__fixtureCapabilitiesRequests=0;
   window.__fixtureCapabilitiesResponses=0;
@@ -37,7 +43,11 @@ const fixtureBootstrap=()=>{
       keyboard.show=(...args)=>{window.__fixtureKeyboardRequests++;return nativeShow(...args);};
     }
   }catch{}
-  if(!window.AudioContext&&!window.webkitAudioContext)window.AudioContext=function(){};
+  window.AudioContext=class FixtureAudioContext{
+    createMediaStreamSource(){return {connect(){},disconnect(){}};}
+    createAnalyser(){return {fftSize:0,connect(){},disconnect(){},getFloatTimeDomainData(frame){frame.fill(0);}};}
+    resume(){return Promise.resolve();}close(){return Promise.resolve();}
+  };
   if(!window.AudioWorkletNode)window.AudioWorkletNode=function(){};
   class FixtureMediaRecorder extends EventTarget{
     constructor(_stream,options={}){super();this.mimeType=options.mimeType||'audio/webm;codecs=opus';this.state='inactive';}
@@ -52,19 +62,38 @@ const fixtureBootstrap=()=>{
   window.MediaRecorder=FixtureMediaRecorder;
   if(!window.Worker)window.Worker=function(){};
   window.YTStreamerMediaAgent={
-    execute:async(action)=>{
+    execute:async(action,args={},options={})=>{
       if(['pause_for_voice','pause_media','resume_media','stop_media','play_media'].includes(action))window.__fixtureCalls.commands++;
       if(action==='pause_for_voice'){window.__fixtureCalls.pause++;window.__fixturePlayback='paused';return {status:'completed'};}
-      if(action==='get_player_state')return {status:'completed',state:{playback_phase:window.__fixturePlayback,fullscreen_kind:'none'}};
-      if(action==='search_media'){window.__fixtureCalls.search++;return {status:'completed',result:{results:[{media_id:'abcdefghijk',title:'Fixture video'}]}};}
-      if(action==='play_media'){window.__fixtureCalls.play++;window.__fixturePlayback='buffering';return {status:'accepted'};}
+      if(action==='get_player_state')return {status:'completed',state:{playback_phase:window.__fixturePlayback,fullscreen_kind:'none',media_id:window.__fixtureSelectedMedia||'abcdefghijk',current_time:0}};
+      if(action==='search_media'){
+        window.__fixtureCalls.search++;window.__fixtureSearchRequests++;
+        if(window.__fixtureSearchGate)await window.__fixtureSearchGate;
+        window.__fixtureSearchResponses++;
+        // Seed the newest upload ahead of an older MKBHD result and a newer
+        // unrelated channel so source selection must honor creator plus feed order.
+        return {status:'completed',result:{results:[
+          {media_id:'newmkbhd001',title:'MKBHD Latest Phone Review',creator:'Marques Brownlee',published_at:'2026-12-03'},
+          {media_id:'oldmkbhd001',title:'Older MKBHD Smartphone Review',creator:'MKBHD',published_at:'2025-01-01'},
+          {media_id:'otherfeed01',title:'Newest technology news',creator:'Other Tech Channel',published_at:'2026-12-04'}
+        ]}};
+      }
+      if(action==='play_media'){
+        window.__fixtureCalls.play++;
+        window.__fixturePlayback=options?.intentOwner==='preview'?'playing':'buffering';
+        window.__fixtureSelectedMedia=args.media_id||window.__fixtureSelectedMedia;
+        window.__fixtureRevision++;
+        window.dispatchEvent(new CustomEvent('yt-streamer:playback-intent',{detail:{revision:window.YTStreamerMediaAgent.get_playback_revision(),owner:options?.signal}}));
+        return {status:'accepted'};
+      }
       if(action==='resume_media'){window.__fixtureCalls.resume++;window.__fixturePlayback='playing';return {status:'accepted'};}
       if(action==='request_fullscreen')return {status:'unsupported'};
       return {status:'completed'};
     },
     get_player_state:()=>({playback_phase:window.__fixturePlayback,fullscreen_kind:'none',
-      media_id:'abcdefghijk',rendered_frames:window.__fixtureRenderedFrames,
+      media_id:window.__fixtureSelectedMedia||'abcdefghijk',rendered_frames:window.__fixtureRenderedFrames,
       mode:window.__fixtureUrl?'buffered_mjpeg':'native'}),
+    get_playback_revision:()=>window.__fixtureRevision,
   };
   navigator.mediaDevices.getUserMedia=async()=>{
     window.__fixtureMicRequests++;
@@ -292,7 +321,8 @@ if(process.env.TESLAMON_AURA_FIXTURE_ONLY==='1'){
   process.exit(0);
 }
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  headless:true,args:['--no-first-run','--use-fake-ui-for-media-stream']});
+  headless:true,args:['--no-first-run','--disable-background-networking',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--use-fake-ui-for-media-stream']});
 const viewports=process.env.TESLAMON_AURA_FAST==='1'?[[390,844]]:[[320,568],[375,667],[390,844],[430,932],[768,1024],[844,390],[1280,800],[1920,1080]];
 const results=[],errors=[];
 try{
@@ -307,7 +337,7 @@ try{
     await fetch(origin+'/__fixture/config',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({scenario:'url_play'})});
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await context.newPage();page.setDefaultTimeout(12000);
     page.on('pageerror',error=>errors.push('url-preview '+urlPath+' '+error.message));
     const urlPosts=[];
     page.on('request',req=>{if(new URL(req.url()).pathname==='/api/teslamon/url-video-plan')urlPosts.push({method:req.method(),body:req.postData()});});
@@ -340,7 +370,7 @@ try{
     await fetch(origin+'/__fixture/config',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({scenario:'url_light'})});
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await context.newPage();page.setDefaultTimeout(12000);
     await page.goto(origin+'/turnonnthegameroomlights?fixture=1');
     await page.waitForFunction(()=>window.__fixtureDevicePlans===1);
     await page.waitForFunction(()=>document.querySelector('#tmAuraDetail')?.textContent.includes('completed'));
@@ -362,7 +392,7 @@ try{
     await fetch(origin+'/__fixture/config',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({scenario:'url_mac'})});
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();// Bootstrap is already injected by the fixture HTML; avoid double-wrapping fetch.
+    const page=await context.newPage();page.setDefaultTimeout(12000);// Bootstrap is already injected by the fixture HTML; avoid double-wrapping fetch.
     await page.goto(origin+'/openSafari?fixture=1');
     await page.locator('#tmDeviceApproval').waitFor({state:'visible',timeout:7000});
     assert.equal(await page.evaluate(()=>window.__fixtureConfirmRequests),0);
@@ -376,7 +406,7 @@ try{
     await fetch(origin+'/__fixture/config',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({scenario:'url_light'})});
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await context.newPage();page.setDefaultTimeout(12000);
     await page.goto(origin+'/ha/turnonnthegameroomlights?fixture=1');
     await page.waitForFunction(()=>window.__fixtureDevicePlans===1);
     assert.equal(await page.evaluate(()=>window.__fixtureRouteRequests),0);
@@ -393,7 +423,7 @@ try{
     await fetch(origin+'/__fixture/config',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({scenario})});
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();// Bootstrap is already injected by the fixture HTML; avoid double-wrapping fetch.
+    const page=await context.newPage();page.setDefaultTimeout(12000);// Bootstrap is already injected by the fixture HTML; avoid double-wrapping fetch.
     await page.goto(origin+'/'+command+'?fixture=1');
     await page.waitForFunction(()=>['complete','error'].includes(document.querySelector('#tmAura')?.dataset.phase));
     assert.match(await page.locator('#tmAuraDetail').textContent(),new RegExp(detail));
@@ -406,7 +436,7 @@ try{
     await fetch(origin+'/__fixture/config',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({scenario:'url_limit'})});
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await context.newPage();page.setDefaultTimeout(12000);
     // Bootstrap is already injected by the fixture HTML; avoid double-wrapping fetch.
     await page.goto(origin+'/play%20Kalyanraman?fixture=1');
     await page.locator('#tmAura').waitFor({state:'visible'});
@@ -420,7 +450,7 @@ try{
   // background. Startup Aura should appear on its first foreground transition.
   {
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await context.newPage();page.setDefaultTimeout(12000);
     page.on('pageerror',error=>errors.push('first-visible-hidden '+error.message));
     await page.addInitScript(fixtureBootstrap);
     await page.addInitScript(fixtureHiddenBootstrap);
@@ -442,7 +472,7 @@ try{
   // does not obscure the video and is not queued until playback later pauses.
   {
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await context.newPage();page.setDefaultTimeout(12000);
     page.on('pageerror',error=>errors.push('first-visible-playing '+error.message));
     await page.addInitScript(fixtureBootstrap);
     await page.addInitScript(fixtureHiddenBootstrap);
@@ -461,7 +491,7 @@ try{
   // cancel the pending startup. Controls remain usable after saved Off.
   for(const preference of ['off','master-disabled']){
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await context.newPage();page.setDefaultTimeout(12000);
     await page.addInitScript(fixtureBootstrap);
     await page.addInitScript(fixtureHiddenBootstrap);
     page.on('pageerror',error=>errors.push('first-visible-'+preference+' '+error.message));
@@ -497,7 +527,7 @@ try{
   {
     await fetch(origin+'/__fixture/config',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({scenario:'slow_capabilities'})});
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await context.newPage();page.setDefaultTimeout(12000);
     page.on('pageerror',error=>errors.push('first-visible-dismissal '+error.message));
     await page.addInitScript(fixtureBootstrap);
     await page.addInitScript(fixtureHiddenBootstrap);
@@ -516,15 +546,17 @@ try{
     assert.equal(await page.locator('#tmAura').isHidden(),true,'dismissal survives repeated visibility and late capabilities');
     await context.close();
   }
-  // Startup Aura waits for a deliberate press-and-hold; release submits once.
-  {
+  // Aura hold and panel microphone keep the transcript visible before a
+  // gated local search and offer the newest seeded MKBHD feed item.
+  for(const ui of (process.env.TESLAMON_AURA_FAST==='1'?['classic']:['classic','new'])){
     await fetch(origin+'/__fixture/config',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({scenario:'search_play'})});
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();
-    page.on('pageerror',error=>errors.push('startup transcript '+error.message));
+    const page=await context.newPage();page.setDefaultTimeout(12000);
+    page.on('pageerror',error=>errors.push(ui+' startup transcript '+error.message));
     await page.addInitScript(fixtureBootstrap);
-    await page.goto(origin+'/?ui=classic',{waitUntil:'domcontentloaded'});
+    await page.clock.install();
+    await page.goto(origin+'/?ui='+ui,{waitUntil:'domcontentloaded'});
     await page.locator('#tmAura').waitFor({state:'visible'});
     await page.waitForFunction(()=>window.__fixtureCapabilitiesResponses>0);
     await page.waitForFunction(()=>window.__fixtureWakeState==='listening');
@@ -533,31 +565,83 @@ try{
     assert.equal(await page.evaluate(()=>window.__fixturePlanRequests),0,
       'opening Aura never submits a speculative Codex request');
     await page.evaluate(()=>{
-      window.__fixtureAllowMic=true;window.__fixtureSpeechText='play fixture video';
-      const root=document.querySelector('#tmAura');
-      root.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerId:71,isPrimary:true,
-        pointerType:'touch',button:0,clientX:80,clientY:80}));
+      window.__fixtureAllowMic=true;window.__fixtureSpeechText='Can you play MKBHD latest videos?';
+      window.__fixtureSearchGate=new Promise(resolve=>{window.__fixtureSearchRelease=resolve;});
     });
+    await page.locator('#tmAura').focus();
+    await page.keyboard.down('Space');await page.waitForTimeout(300);
     await page.waitForFunction(()=>window.__fixtureRecorderStarts===1,null,{timeout:4000});
-    await page.waitForTimeout(550);
-    await page.evaluate(()=>document.querySelector('#tmAura').dispatchEvent(new PointerEvent('pointerup',{
-      bubbles:true,pointerId:71,isPrimary:true,pointerType:'touch',button:0,clientX:80,clientY:80})));
-    await page.waitForFunction(()=>window.__fixturePlanRequests===1,null,{timeout:8000});
+    await page.keyboard.up('Space');
+    await page.waitForFunction(()=>window.__fixtureSearchRequests===1,null,{timeout:8000});
+    const auraPreview=page.locator('#tmAuraCommandPreview');
+    await page.waitForFunction(()=>document.querySelector('#tmAuraCommandPreview .tmcp-transcript')?.textContent==='Can you play MKBHD latest videos?');
+    assert.equal(await auraPreview.locator('.tmcp-title').textContent(),'','candidate remains gated until search resolves');
+    assert.equal(await page.evaluate(()=>window.__fixturePlanRequests),0,'explicit video preview bypasses the Codex planner');
+    await page.clock.pauseAt(await page.evaluate(()=>Date.now()+1000));
+    await page.evaluate(()=>window.__fixtureSearchRelease());
+    await page.waitForFunction(()=>document.querySelector('#tmAuraCommandPreview .tmcp-title')?.textContent==='MKBHD Latest Phone Review');
+    assert.equal(await auraPreview.locator('.tmcp-creator').textContent(),'Marques Brownlee','newest MKBHD candidate selected');
+    await page.clock.runFor(4999);
+    assert.equal(await page.evaluate(()=>window.__fixtureCalls.play),0,'countdown stays pending at 4999ms');
+    assert.match(await auraPreview.locator('.tmcp-countdown').textContent(),/1/);
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement?.className),'tmcp-play');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>window.__fixtureCalls.play===1,null,{timeout:5000});
+    assert.equal(await page.evaluate(()=>window.__fixtureSelectedMedia),'newmkbhd001','Play now commits the newest candidate');
+    await page.clock.runFor(1000);
+    await page.waitForFunction(()=>document.querySelector('#tmAura')?.hidden===true,null,{timeout:5000});
     await page.waitForFunction(()=>window.__fixtureWakeState==='listening',null,{timeout:8000});
     assert.equal(await page.evaluate(()=>window.__fixtureRecorderStarts),1,'one hold starts one recorder');
     assert.equal(await page.evaluate(()=>window.__fixtureRecorderStops),1,'release stops the recorder once');
-    assert.equal(await page.evaluate(()=>window.__fixtureMicRequests),1,'hold requests microphone once');
-    assert.equal(await page.evaluate(()=>window.__fixturePlanRequests),1,
-      'release sends exactly one spoken command to Codex');
-    assert.deepEqual(await page.evaluate(()=>({search:window.__fixtureCalls.search,play:window.__fixtureCalls.play})),
-      {search:1,play:1},'Codex-planned video command is executed once');
+    assert.equal(await page.evaluate(()=>window.__fixtureMicRequests),1,'Aura hold requests microphone once');
+    assert.equal(await page.evaluate(()=>window.__fixturePlanRequests),0,'spoken preview does not call the planner');
+    assert.equal(await page.evaluate(()=>window.__fixtureCalls.search),1,'Aura hold performs one search');
+
+    // The panel path uses the same display and deadline. Its 2-second edit
+    // grace leaves the transcript visible before the local lookup starts.
+    await page.evaluate(()=>{window.__fixtureSearchGate=null;window.__fixtureSearchRelease=null;window.__fixtureSpeechText='Can you play MKBHD latest videos?';});
+    await page.locator('#tmFace').click({force:true});
+    const panelMic=page.locator('#tmMic');await panelMic.focus();
+    await page.keyboard.down('Space');await page.clock.runFor(300);
+    await page.waitForFunction(()=>window.__fixtureRecorderStarts===2,null,{timeout:4000});
+    await page.keyboard.up('Space');
+    await page.waitForFunction(()=>window.__fixtureRecorderStops===2,null,{timeout:4000});
+    const panelPreview=page.locator('#tmPanelCommandPreview');
+    await page.waitForFunction(()=>document.querySelector('#tmPanelCommandPreview .tmcp-transcript')?.textContent==='Can you play MKBHD latest videos?');
+    assert.equal(await page.evaluate(()=>window.__fixtureSearchRequests),1,'panel transcript is available during edit grace');
+    await page.clock.runFor(2000);
+    await page.waitForFunction(()=>document.querySelector('#tmPanelCommandPreview .tmcp-title')?.textContent==='MKBHD Latest Phone Review');
+    const playsBefore=await page.evaluate(()=>window.__fixtureCalls.play);
+    await page.clock.runFor(4999);
+    assert.equal(await page.evaluate(()=>window.__fixtureCalls.play),playsBefore,'panel countdown stays pending at 4999ms');
+    await page.clock.runFor(1);
+    await page.waitForFunction(target=>window.__fixtureCalls.play===target,playsBefore+1,{timeout:5000});
+    assert.equal(await page.evaluate(()=>window.__fixtureSelectedMedia),'newmkbhd001','panel deadline commits at 5000ms');
+    assert.equal(await page.evaluate(()=>window.__fixtureSearchRequests),2,'panel performs one local lookup');
+
+    // Stop & retry starts exactly one recorder. A zero-energy fake analyzer
+    // verifies silence returns to an actionable retry state without searching.
+    await page.evaluate(()=>window.__fixtureSpeechText='Can you play MKBHD latest videos?');
+    await panelMic.focus();await page.keyboard.down('Space');await page.clock.runFor(300);
+    await page.waitForFunction(()=>window.__fixtureRecorderStarts===3,null,{timeout:4000});
+    await page.keyboard.up('Space');
+    await page.waitForFunction(()=>window.__fixtureRecorderStops===3,null,{timeout:4000});
+    await page.clock.runFor(2000);
+    await page.waitForFunction(()=>document.querySelector('#tmPanelCommandPreview .tmcp-title')?.textContent==='MKBHD Latest Phone Review');
+    await panelPreview.locator('.tmcp-retry').click({force:true});
+    await page.waitForFunction(()=>window.__fixtureRecorderStarts===4,null,{timeout:4000});
+    assert.equal(await page.evaluate(()=>window.__fixtureMicRequests),4,'Stop & retry starts one additional capture');
+    await page.clock.runFor(3500);
+    await page.waitForFunction(()=>document.querySelector('#tmPanelCommandPreview')?.textContent.includes('No speech detected'),null,{timeout:5000});
+    assert.equal(await page.evaluate(()=>window.__fixtureSearchRequests),3,'silence retry does not launch a search');
     await context.close();
   }
   // Short single taps stay in the command-ready Aura; only the second quick
   // tap dismisses. Neither short tap opens the microphone.
   {
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();await page.addInitScript(fixtureBootstrap);
+    const page=await context.newPage();page.setDefaultTimeout(12000);await page.addInitScript(fixtureBootstrap);
     await page.clock.install();
     await page.goto(origin+'/?ui=classic',{waitUntil:'domcontentloaded'});
     const aura=page.locator('#tmAura');
@@ -589,7 +673,7 @@ try{
   // Cancelling an active hold tears down the capture without sending audio.
   {
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();await page.addInitScript(fixtureBootstrap);
+    const page=await context.newPage();page.setDefaultTimeout(12000);await page.addInitScript(fixtureBootstrap);
     await page.goto(origin+'/?ui=classic',{waitUntil:'domcontentloaded'});
     await page.locator('#tmAura').waitFor({state:'visible'});
     await page.waitForFunction(()=>window.__fixtureCapabilitiesResponses>0);
@@ -610,7 +694,7 @@ try{
       console.log('checking',ui,width,height);
       const context=await browser.newContext({viewport:{width,height},isMobile:width<900,hasTouch:true,
         reducedMotion:(width===390?'reduce':'no-preference')});
-      const page=await context.newPage();
+      const page=await context.newPage();page.setDefaultTimeout(12000);
       page.on('pageerror',error=>errors.push(ui+' '+width+' '+error.message));
       await page.addInitScript(fixtureBootstrap);
       const plans=[];
@@ -952,7 +1036,7 @@ try{
   // A master-disabled pet must never enter Aura on a fresh document.
   for(const ui of ['classic','new']){
     const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await context.newPage();page.setDefaultTimeout(12000);
     await page.addInitScript(fixtureBootstrap);
     await page.addInitScript(()=>localStorage.setItem('ytStreamerTeslaMonDisabledV1','1'));
     await page.goto(origin+'/?ui='+ui,{waitUntil:'domcontentloaded'});
@@ -1012,5 +1096,5 @@ try{
   console.log(JSON.stringify({passed:results.length,results},null,2));
 }finally{
   await browser.close();
-  await new Promise(resolve=>server.close(resolve));
+  await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});
 }

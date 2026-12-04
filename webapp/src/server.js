@@ -998,7 +998,17 @@ app.get("/api/youtube/search", asyncH(async (req, res) => {
   const q = String(req.query.q || "").trim();
   if (!q) return res.status(400).json({ error: "q required" });
   const limit = Math.min(40, parseInt(req.query.limit, 10) || 20);
-  res.json(await ytdlp.searchVideos(q, { limit }));
+  const controller = new AbortController();
+  const onClose = () => { if (!res.writableEnded) controller.abort(); };
+  res.once("close", onClose);
+  try {
+    const result = await ytdlp.searchVideos(q, { limit, signal: controller.signal });
+    if (!controller.signal.aborted && !res.destroyed) res.json(result);
+  } catch (error) {
+    if (!controller.signal.aborted) throw error;
+  } finally {
+    res.removeListener("close", onClose);
+  }
 }));
 
 // Only a fixed, reviewed upload feed may be queried for an actual "latest"
@@ -1007,7 +1017,17 @@ app.get("/api/youtube/latest-channel", asyncH(async (req, res) => {
   const channel = String(req.query.channel || "").trim().toLowerCase();
   if (channel !== "mkbhd") return res.status(400).json({ error: "unsupported channel" });
   const limit = Math.min(10, parseInt(req.query.limit, 10) || 8);
-  res.json(await ytdlp.latestChannelVideos(channel, { limit }));
+  const controller = new AbortController();
+  const onClose = () => { if (!res.writableEnded) controller.abort(); };
+  res.once("close", onClose);
+  try {
+    const result = await ytdlp.latestChannelVideos(channel, { limit, signal: controller.signal });
+    if (!controller.signal.aborted && !res.destroyed) res.json(result);
+  } catch (error) {
+    if (!controller.signal.aborted) throw error;
+  } finally {
+    res.removeListener("close", onClose);
+  }
 }));
 
 app.post("/api/prepared/status", asyncH(async (req, res) => {

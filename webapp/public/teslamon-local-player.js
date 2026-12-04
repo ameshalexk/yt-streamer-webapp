@@ -10,6 +10,7 @@ const VIDEO=/^[a-zA-Z0-9_-]{11}$/;
 const PHASES=new Set(['idle','playing','paused','buffering','ended','failed','needs_user_gesture']);
 const MODES=new Set(['native','in_page','none','unknown']);
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const PREVIEW_ACTION='preview_search';
 // Only explicit, locally parsed "play <title>" commands may skip Codex
 // candidate selection. Require a strong literal match to the FIRST ranked
 // result; ambiguous titles, generic searches, and assistant-generated plans
@@ -37,14 +38,47 @@ const supported=(intent)=>{
     intent.args.query.trim().length>=2&&intent.args.query.trim().length<=120&&
     !/^(?:https?:\/\/|www\.)/i.test(intent.args.query.trim());
 };
+const isMkbhdCreator=value=>/^(?:mkbhd|marques brownlee)$/i.test(String(value||'').trim());
+function delay(ms,signal){
+  if(signal?.aborted)return Promise.resolve();
+  return new Promise(resolve=>{
+    const finish=()=>{
+      clearTimeout(timer);
+      signal?.removeEventListener('abort',finish);
+      resolve();
+    };
+    const timer=setTimeout(finish,ms);
+    signal?.addEventListener('abort',finish,{once:true});
+  });
+}
+const previewWords=value=>String(value||'').normalize('NFKC').toLowerCase()
+  .replace(/\bmarques\s+brownlee\b/g,'mkbhd').match(/[\p{L}\p{M}\p{N}]+/gu)||[];
+const previewIgnored=new Set(['the','a','an','of','in','to','on','for','from','by','youtube',
+  'latest','newest','recent','videos','video','upload','uploads','about','please','play']);
+function eligiblePreviewItem(item){
+  const title=typeof item?.title==='string'?item.title.trim():'';
+  return plain(item)&&VIDEO.test(item.media_id||'')&&title&&title!==item.media_id&&
+    !/^\[?(?:private video|deleted video|video unavailable|unavailable video)\]?$/i.test(title)&&
+    !item.is_upcoming&&item.available!==false&&item.playable!==false&&
+    !['private','premium_only','subscriber_only','needs_auth','unavailable','deleted','blocked'].includes(item.availability);
+}
 export function createTeslaMonLocalPlayer({
   getPlayer=()=>globalThis.YTStreamerMediaAgent,
   selectCandidate=async()=>({status:'unavailable'}),
-  sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+  sleep=delay
 }={}){
   if(typeof getPlayer!=='function'||typeof sleep!=='function')
     throw new TypeError('invalid_local_player_dependencies');
   let busy=false;
+  const previewPins=new WeakMap();
+  const sameRevision=(a,b)=>{
+    try{return JSON.stringify(a)===JSON.stringify(b);}catch{return false;}
+  };
+  const revisionFromState=state=>plain(state)?{
+    media_id:typeof state.media_id==='string'?state.media_id:'',
+    playback_phase:typeof state.playback_phase==='string'?state.playback_phase:'unknown',
+    current_time:Number.isFinite(state.current_time)?state.current_time:null
+  }:null;
   const stateResult=(state,expectedAction)=>{
     if(!plain(state)||!PHASES.has(state.playback_phase))
       return fail('player_state_unavailable','uncertain');
@@ -70,6 +104,80 @@ export function createTeslaMonLocalPlayer({
       return fail('player_state_unavailable','uncertain');
     return stateResult(result.state);
   }
+  async function resolvePreview(intent,{signal,isCurrent=()=>true,playbackRevision}={}){
+    if(!plain(intent)||intent.tool!==PREVIEW_ACTION||!plain(intent.args)||
+       Object.keys(intent.args).some(k=>!['query','source'].includes(k))||
+       typeof intent.args.query!=='string'||intent.args.query.trim().length<2||
+       intent.args.query.trim().length>120||
+       (intent.args.source!==undefined&&intent.args.source!=='latest_mkbhd'))
+      return fail('invalid_preview_request');
+    let player;
+    try{player=getPlayer();}catch{return fail('local_player_not_ready','offline');}
+    if(!player||typeof player.execute!=='function')return fail('local_player_not_ready','offline');
+    try{
+      if(signal?.aborted||!isCurrent())return fail('preview_cancelled','uncertain');
+      const initial=await player.execute('get_player_state',{});
+      if(initial?.status!=='completed'||!plain(initial.state))return fail('playback_revision_unavailable','uncertain');
+      if(signal?.aborted||!isCurrent())return fail('preview_cancelled','uncertain');
+      const baseline=playbackRevision===undefined?revisionFromState(initial.state):playbackRevision;
+      const found=await player.execute('search_media',{query:intent.args.query.trim(),limit:8,
+        ...(intent.args.source?{source:intent.args.source}:{})},{signal,expectedPlaybackRevision:baseline,intentOwner:'preview'});
+      if(signal?.aborted||!isCurrent())return fail('preview_cancelled','uncertain');
+      if(found?.status==='unavailable')return fail('preview_search_unavailable','offline');
+      if(found?.status!=='completed'||!Array.isArray(found?.result?.results))return fail('preview_search_failed');
+      if(!found.result.results.length)return fail('preview_no_results');
+      const candidates=found.result.results.slice(0,8).filter(eligiblePreviewItem);
+      if(!candidates.length)return fail('preview_no_eligible_results');
+      let selected;
+      if(intent.args.source==='latest_mkbhd'){
+        selected=candidates.find(item=>isMkbhdCreator(item.creator));
+      }else{
+        const words=[...new Set(previewWords(intent.args.query).filter(word=>!previewIgnored.has(word)))];
+        let bestScore=-1;
+        for(const item of candidates){
+          if(words.includes('mkbhd')&&!isMkbhdCreator(item.creator))continue;
+          const title=new Set(previewWords(item.title)),creator=new Set(previewWords(item.creator));
+          if(!words.length||!words.every(word=>title.has(word)||creator.has(word)))continue;
+          const score=words.reduce((total,word)=>total+(title.has(word)?2:0)+(creator.has(word)?1:0),0);
+          if(score>bestScore){selected=item;bestScore=score;}
+        }
+      }
+      if(!selected)return fail('preview_no_relevant_results');
+      const preview=Object.freeze({media_id:selected.media_id,title:selected.title.trim().slice(0,180),
+        creator:typeof selected.creator==='string'?selected.creator.trim().slice(0,120):'',
+        query:intent.args.query.trim(),playbackRevision:baseline});
+      previewPins.set(preview,{media_id:selected.media_id,baseline,adapterPin:selected.adapterPin});
+      return {status:'resolved',preview};
+    }catch{return fail('preview_resolution_uncertain','uncertain');}
+  }
+  async function commitPreview(preview,{signal,isCurrent=()=>true,expectedPlaybackRevision}={}){
+    if(!plain(preview)||!previewPins.has(preview))return fail('invalid_preview_selection');
+    const pin=previewPins.get(preview);
+    previewPins.delete(preview);
+    if(signal?.aborted||!isCurrent())return fail('preview_cancelled','uncertain');
+    if(expectedPlaybackRevision!==undefined&&!sameRevision(pin.baseline,expectedPlaybackRevision))
+      return fail('playback_changed_since_preview','uncertain');
+    let player;
+    try{player=getPlayer();}catch{return fail('local_player_not_ready','offline');}
+    if(!player||typeof player.execute!=='function')return fail('local_player_not_ready','offline');
+    try{
+      if(signal?.aborted||!isCurrent())return fail('preview_cancelled','uncertain');
+      // The adapter's revision is the authoritative app revision. Also guard
+      // against a changed player state when no revision was supplied.
+      if(expectedPlaybackRevision===undefined){
+        const live=await player.execute('get_player_state',{});
+        if(live?.status!=='completed'||!sameRevision(pin.baseline,revisionFromState(live.state)))
+          return fail('playback_changed_since_preview','uncertain');
+      }
+      if(signal?.aborted||!isCurrent())return fail('preview_cancelled','uncertain');
+      const result=await player.execute('play_media',{media_id:pin.media_id},
+        {signal,expectedPlaybackRevision:expectedPlaybackRevision??pin.baseline,intentOwner:'preview',previewPin:pin.adapterPin});
+      if(result?.status==='needs_user_gesture')return fail('needs_user_gesture','needs_user_gesture');
+      if(!['completed','accepted','playing','buffering'].includes(result?.status))
+        return fail('playback_command_failed',result?.status==='unsupported'?'unsupported':'failed');
+      return {status:'accepted',code:'preview_committed',mediaId:pin.media_id};
+    }catch{return fail('preview_commit_uncertain','uncertain');}
+  }
   async function run(intent,{originalRequest='',signal,isCurrent=()=>true,explicitLocalPlay=false}={}){
     if(!supported(intent))return fail('invalid_local_playback_intent');
     if(busy)return fail('target_busy');
@@ -87,7 +195,7 @@ export function createTeslaMonLocalPlayer({
         const latestMkbhd=/\b(latest|newest|most recent)\b/i.test(query)&&
           /\b(mkbhd|marques brownlee)\b/i.test(query);
         const found=await player.execute('search_media',{query,limit:8,
-          ...(latestMkbhd?{source:'latest_mkbhd'}:{})});
+          ...(latestMkbhd?{source:'latest_mkbhd'}:{})},{signal});
         if(signal?.aborted||!isCurrent())return fail('candidate_selection_uncertain','uncertain');
         if(found?.status!=='completed'||!Array.isArray(found?.result?.results))
           return fail('search_failed');
@@ -116,7 +224,8 @@ export function createTeslaMonLocalPlayer({
            selection.index<0||selection.index>=candidates.length)
           return fail(selection?.status==='ambiguous'?'candidate_selection_ambiguous':'candidate_selection_uncertain','uncertain');
         const mediaId=candidates[selection.index].media_id;
-        const result=await player.execute('play_media',{media_id:mediaId});
+        const result=await player.execute('play_media',{media_id:mediaId},{signal});
+        if(signal?.aborted||!isCurrent())return fail('playback_superseded','uncertain');
         if(result?.status==='needs_user_gesture')return fail('needs_user_gesture','needs_user_gesture');
         if(!['completed','accepted','playing','buffering'].includes(result?.status))
           return fail('playback_command_failed',result?.status==='unsupported'?'unsupported':'failed');
@@ -125,7 +234,7 @@ export function createTeslaMonLocalPlayer({
         // never turn an accepted play into a failed playback command.
         let fullscreenAttempt='unconfirmed';
         try{
-          const fullscreen=await player.execute('request_fullscreen',{});
+          const fullscreen=await player.execute('request_fullscreen',{},{signal});
           if(fullscreen?.status==='needs_user_gesture')fullscreenAttempt='needs_user_gesture';
           else if(fullscreen?.status==='unsupported')fullscreenAttempt='unsupported';
         }catch{/* Fullscreen can fail while playback continues. */}
@@ -143,7 +252,7 @@ export function createTeslaMonLocalPlayer({
           playbackPhase:read.playbackPhase,fullscreenMode:read.fullscreenMode,
           mediaId,fullscreenAttempt};
       }
-      const result=await player.execute(intent.tool,{});
+      const result=await player.execute(intent.tool,{},{signal});
       if(result?.status==='needs_user_gesture')return fail('needs_user_gesture','needs_user_gesture');
       if(result?.status==='unsupported')return fail('unsupported','unsupported');
       if(!['completed','accepted','playing','paused','buffering'].includes(result?.status))
@@ -159,7 +268,7 @@ export function createTeslaMonLocalPlayer({
   }
   // An accepted play action only selects a stream. Watch the SAME browser
   // tab for actual advancing video frames without blocking voice commands.
-  async function observe(mediaId,{attempts=12,intervalMs=1000,isCurrent=()=>true}={}){
+  async function observe(mediaId,{attempts=12,intervalMs=1000,isCurrent=()=>true,preview=false,signal}={}){
     if(!VIDEO.test(mediaId)||typeof isCurrent!=='function')
       return fail('invalid_playback_observation');
     let player;
@@ -168,12 +277,14 @@ export function createTeslaMonLocalPlayer({
       return fail('local_player_not_ready','offline');
     let priorFrames=null;
     for(let n=0;n<attempts;n++){
-      await sleep(intervalMs);
-      if(!isCurrent())return fail('playback_superseded','uncertain');
+      await sleep(intervalMs,signal);
+      if(signal?.aborted||!isCurrent())return fail('playback_superseded','uncertain');
       let state;
       try{state=player.get_player_state();}catch{return fail('player_state_unavailable','uncertain');}
       if(!plain(state)||state.media_id!==mediaId)
         return fail('playback_interrupted','uncertain');
+      if(preview&&state.playback_phase==='needs_user_gesture')
+        return fail('needs_user_gesture','needs_user_gesture');
       if(state.playback_phase==='failed'||state.playback_phase==='needs_user_gesture')
         return fail('playback_stream_failed');
       if(state.playback_phase==='playing'){
@@ -188,7 +299,7 @@ export function createTeslaMonLocalPlayer({
     }
     return fail('playback_not_confirmed','uncertain');
   }
-  return Object.freeze({run,observe,get ready(){
+  return Object.freeze({run,observe,resolvePreview,commitPreview,get ready(){
     try{return typeof getPlayer()?.execute==='function';}
     catch{return false;}
   }});
