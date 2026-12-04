@@ -19,7 +19,7 @@ test('an old search failure cannot clear newer search results or unlock its butt
     state,
     $: selector => selector === '#ytSearchInput' ? input : button,
     api: { get: () => new Promise((resolve, reject) => pending.push({resolve,reject})) },
-    renderYoutubeSearch: () => { renders++; },
+    loadYoutubeHistory() {}, renderYoutubeSearch: () => { renders++; },
     toast: message => toasts.push(message),
     encodeURIComponent
   });
@@ -49,7 +49,7 @@ test('an old successful response cannot replace a newer query', async () => {
   const context = vm.createContext({
     state, $: selector => selector === '#ytSearchInput' ? input : button,
     api: { get: () => new Promise((resolve, reject) => pending.push({resolve,reject})) },
-    renderYoutubeSearch: () => {}, toast: () => {}, encodeURIComponent
+    loadYoutubeHistory() {}, renderYoutubeSearch: () => {}, toast: () => {}, encodeURIComponent
   });
   vm.runInContext(source.slice(start, end), context);
   const older = context.performYoutubeSearch();
@@ -71,7 +71,7 @@ test('stale failure while latest search is pending keeps loading and does not to
   const context = vm.createContext({
     state, $: selector => selector === '#ytSearchInput' ? input : button,
     api: { get: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) },
-    renderYoutubeSearch: () => {}, toast: message => toasts.push(message), encodeURIComponent
+    loadYoutubeHistory() {}, renderYoutubeSearch: () => {}, toast: message => toasts.push(message), encodeURIComponent
   });
   vm.runInContext(source.slice(start, end), context);
   const older = context.performYoutubeSearch();
@@ -100,7 +100,7 @@ test('latest failed search can recover on retry despite a stale earlier success'
   const context = vm.createContext({
     state, $: selector => selector === '#ytSearchInput' ? input : button,
     api: { get: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) },
-    renderYoutubeSearch: () => {}, toast: message => toasts.push(message), encodeURIComponent
+    loadYoutubeHistory() {}, renderYoutubeSearch: () => {}, toast: message => toasts.push(message), encodeURIComponent
   });
   vm.runInContext(source.slice(start, end), context);
   const older = context.performYoutubeSearch();

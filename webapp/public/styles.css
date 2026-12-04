@@ -441,6 +441,10 @@ body.screen-fullscreen.browser-streaming .screen .browser-keyboard-input:not([hi
 .icon-btn:active { background: var(--panel-2); }
 .icon-btn.danger:active { background: #3a1414; color: #ff8a8a; }
 .empty { color: var(--muted); padding: 24px; text-align: center; font-size: 15px; }
+.list li.saved-empty { flex-direction: column; text-align: center; cursor: default; }
+.saved-empty .btn, #homeResumeRetry { min-width: 44px; min-height: 44px; }
+#homeResumeStatus:empty { margin: 0; }
+#homeResumeRetry { margin-bottom: 10px; }
 
 /* Buttons */
 .btn {
@@ -1103,7 +1107,7 @@ body.screen-fullscreen .restart-menu-trigger { display: none; }
   display: flex; flex-direction: column; gap: 6px; min-width: 92px;
 }
 .yt-search-actions .btn {
-  min-width: 74px; min-height: 42px; padding: 0 12px; border-radius: 9px;
+  min-width: 74px; min-height: 44px; padding: 0 12px; border-radius: 9px;
 }
 .browse-history-actions {
   display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 10px;

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-const start = source.indexOf('async function loadYoutubeHistory() {');
+const start = source.indexOf('async function loadYoutubeHistory(');
 const end = source.indexOf('\nasync function performYoutubeSearch()', start);
 assert.ok(start >= 0 && end > start);
 
@@ -14,9 +14,9 @@ function setup() {
   let renders = 0;
   const state = { youtubeHistory: [], youtubeHistoryLoaded: false, youtubeHistoryLoading: false, youtubeHistoryError: '' };
   const context = vm.createContext({
-    state, Date, toast: message => toasts.push(message),
+    state, Date, WATCH_HISTORY_LIMIT: 20, toast: message => toasts.push(message),
     api: { get: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) },
-    renderYoutubeHistory: () => { renders++; }
+    renderYoutubeHistory: () => { renders++; }, updateYoutubeSearchBookmarks() {}
   });
   vm.runInContext(source.slice(start, end), context);
   return { state, pending, toasts, context, getRenders: () => renders };
@@ -160,4 +160,33 @@ test('failed latest refresh can be retried and replaces its error with fresh his
   assert.equal(state.youtubeHistoryLoading, false);
   assert.equal(state.youtubeHistoryError, '');
   assert.deepEqual(toasts, ['temporary outage']);
+});
+
+test('background bookmark reads yield to foreground History and preserve writes acknowledged during the read', async () => {
+  const { state, pending, context, toasts } = setup();
+  const background = context.loadYoutubeHistory({ background: true });
+  assert.equal(state.youtubeHistoryLoading, false);
+  const foreground = context.loadYoutubeHistory();
+  state.youtubeHistoryReadUpdates.set('current', { id: 'current', positionSeconds: 0, lastPlayedAt: 20 });
+  pending[1].resolve([{ id: 'current', positionSeconds: 197, lastPlayedAt: 10 }]);
+  await foreground;
+  pending[0].resolve([{ id: 'stale' }]);
+  await background;
+  assert.equal(state.youtubeHistory.length, 1);
+  assert.equal(state.youtubeHistory[0].id, 'current');
+  assert.equal(state.youtubeHistory[0].positionSeconds, 0);
+  assert.deepEqual(toasts, []);
+});
+
+test('a best-effort bookmark lookup failure leaves History and Search usable', async () => {
+  const { state, pending, context, toasts } = setup();
+  const foreground = context.loadYoutubeHistory();
+  pending[0].resolve([{ id: 'cached' }]);
+  await foreground;
+  const background = context.loadYoutubeHistory({ background: true });
+  pending[1].reject(new Error('offline'));
+  await background;
+  assert.equal(state.youtubeHistory[0].id, 'cached');
+  assert.equal(state.youtubeHistoryError, '');
+  assert.deepEqual(toasts, []);
 });

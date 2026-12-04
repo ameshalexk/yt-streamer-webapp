@@ -569,7 +569,13 @@ function downloadedLocalItems() {
 function renderPlaylists() {
   const ul = $("#playlistList");
   const playlists = visibleSavedPlaylists();
-  if (!playlists.length) { ul.innerHTML = `<div class="empty">No playlists yet.<br>Tap “+ New”.</div>`; return; }
+  if (!playlists.length) {
+    ul.innerHTML = `<li class="empty saved-empty">No playlists yet.
+      <button class="btn" type="button">Create playlist</button>
+    </li>`;
+    ul.querySelector("button").onclick = modalNewPlaylist;
+    return;
+  }
   ul.innerHTML = playlists.map((p) => `
     <li data-id="${p.id}" class="${p.id === state.selectedPlaylistId ? "active" : ""}">
       <div class="meta">
@@ -613,7 +619,13 @@ function renderItems() {
   $("#itemsTitle").textContent = p ? p.name : "Select a playlist";
   const ul = $("#itemList");
   if (!p) { ul.innerHTML = `<div class="empty">Pick a playlist on the left.</div>`; return; }
-  if (!p.items.length) { ul.innerHTML = `<div class="empty">Empty playlist.<br>Tap “+ Add” to add a stream, YouTube link, or download.</div>`; return; }
+  if (!p.items.length) {
+    ul.innerHTML = `<li class="empty saved-empty">This playlist is empty.
+      <button class="btn" type="button">Add to playlist</button>
+    </li>`;
+    ul.querySelector("button").onclick = modalAddItem;
+    return;
+  }
   if (!isCountryChannelPlaylist(p)) {
     ul.innerHTML = p.items.map(itemRowHtml).join("");
     return;
@@ -1450,14 +1462,15 @@ function resetStreamSettings({ persist = true } = {}) {
 function beginPlaybackIntent({ owner = null } = {}) {
   // The previous player's queue must not advance while this selection resolves.
   setAutoplayContext();
+  clearHomeResume();
   const revision = ++mediaSelectionEpoch;
   try { window.dispatchEvent(new CustomEvent("yt-streamer:playback-intent", { detail: { revision, owner } })); } catch {}
   return revision;
 }
 
-function beginNewPlaybackQuality({ automatic = false, owner = null } = {}) {
+function beginNewPlaybackQuality({ automatic = false, owner = null, selection } = {}) {
   scheduleMobilePlayerReveal();
-  const selection = automatic ? mediaSelectionEpoch : beginPlaybackIntent({ owner });
+  selection ??= automatic ? mediaSelectionEpoch : beginPlaybackIntent({ owner });
   window.YTStreamerAudiobooks?.yieldPlayback();
   cancelAutoQualityTransition();
   awaitingRecoveredFrame = failedRecoveryPosition = null;
@@ -4460,11 +4473,15 @@ function stopPlayback() {
 
 function restreamPlayback() {
   cancelAutoQualityTransition();
-  awaitingRecoveredFrame = failedRecoveryPosition = null;
+  awaitingRecoveredFrame = null;
   playbackRecovery?.reset();
   if (!replayFn) return;
   const replay = replayFn;
-  const resumeAt = streamSeek.seekable ? streamReplayTime() : undefined;
+  const selection = mediaSelectionEpoch;
+  const failedAt = failedRecoveryPosition?.replay === replay ? failedRecoveryPosition.position : undefined;
+  const resumeAt = streamSeek.seekable && !streamSeek.isLive
+    ? (failedAt === undefined ? streamReplayTime() : clampStreamSeekTime(failedAt))
+    : undefined;
   stopDesktopAudioHlsSession();
   clearBrowserAudioRetry();
   cleanupMedia();
@@ -4474,7 +4491,8 @@ function restreamPlayback() {
   clearTimeout(restreamTimer);
   restreamTimer = setTimeout(() => {
     restreamTimer = null;
-    if (replayFn === replay) {
+    if (replayFn === replay && selection === mediaSelectionEpoch) {
+      failedRecoveryPosition = null;
       const result = replay(resumeAt);
       if (result?.catch) result.catch((e) => toast(e.message, true));
     }
@@ -6359,7 +6377,7 @@ function setYoutubeHistoryStatus(text, bad = false) {
   el.classList.toggle("bad", bad);
 }
 
-function setBrowseYoutubePanel(panel) {
+function setBrowseYoutubePanel(panel, { load = true } = {}) {
   state.browseYoutubePanel = panel === "history" ? "history" : "search";
   const showHistory = state.browseYoutubePanel === "history";
   $("#ytSearchPanel").hidden = showHistory;
@@ -6368,7 +6386,7 @@ function setBrowseYoutubePanel(panel) {
   $("#ytHistoryTab").classList.toggle("active", showHistory);
   $("#ytSearchTab").setAttribute("aria-selected", showHistory ? "false" : "true");
   $("#ytHistoryTab").setAttribute("aria-selected", showHistory ? "true" : "false");
-  if (showHistory && !state.youtubeHistoryLoaded && !state.youtubeHistoryLoading) void loadYoutubeHistory();
+  if (load && showHistory && !state.youtubeHistoryLoaded && !state.youtubeHistoryLoading) void loadYoutubeHistory();
 }
 
 function historyPlayedLabel(item) {
@@ -6436,8 +6454,9 @@ async function watchResumePlan(item, { refresh = false, signal } = {}) {
       if (signal?.aborted) return null;
       if (!Array.isArray(history)) throw new Error("Invalid watch history response");
     } catch (error) {
+      if (signal?.aborted) return null;
       console.warn("watch history resume lookup failed:", error.message);
-      const cached = cachedHistory?.find((entry) => watchHistoryKey(entry) === key);
+      const cached = state.youtubeHistory.find((entry) => watchHistoryKey(entry) === key);
       return { position: window.WatchProgress.resumePosition(cached), restartProgress: false };
     }
   }
@@ -6465,13 +6484,14 @@ const watchProgress = new window.WatchProgress.Tracker({
     };
   },
   onSaved: (saved) => {
-    if (!state.youtubeHistoryLoaded) return;
+    state.youtubeHistoryReadUpdates?.set(saved.id, saved);
     const index = state.youtubeHistory.findIndex((entry) => entry.id === saved.id);
     if (index >= 0) state.youtubeHistory[index] = saved;
     else state.youtubeHistory.unshift(saved);
     state.youtubeHistory.sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
     state.youtubeHistory = state.youtubeHistory.slice(0, WATCH_HISTORY_LIMIT);
     renderYoutubeHistory();
+    updateYoutubeSearchBookmarks();
   },
   onError: (error) => console.warn("watch progress save failed:", error.message),
 });
@@ -6540,10 +6560,28 @@ function renderYoutubeSearch() {
       </div>
       <div class="yt-search-actions">
         <button class="btn small secondary" data-act="stream-search" type="button">Stream</button>
+        <button class="btn small ghost" data-act="restart-search" type="button" hidden>Start over</button>
         <button class="btn small ghost" data-act="download-search" type="button" ${download?.status === "running" || download?.status === "done" ? "disabled" : ""}>${esc(downloadLabel)}</button>
       </div>
     </div>`;
   }).join("");
+  updateYoutubeSearchBookmarks();
+}
+
+function updateYoutubeSearchBookmarks() {
+  const bookmarks = new Map(state.youtubeHistory.map((entry) => [watchHistoryKey(entry), entry]));
+  const results = new Map(state.youtubeSearchResults.map((item) => [item.id, item]));
+  for (const row of $("#ytSearchResults").querySelectorAll(".yt-search-row")) {
+    const item = results.get(row.dataset.videoId);
+    if (!item) continue;
+    const resumeAt = item.isLive || item.isUpcoming ? 0 :
+      window.WatchProgress.resumePosition(bookmarks.get(watchHistoryKey(item)));
+    const play = row.querySelector('[data-act="stream-search"]');
+    const restart = row.querySelector('[data-act="restart-search"]');
+    play.textContent = resumeAt > 0 ? `Resume ${clock(resumeAt)}` : "Stream";
+    if (!resumeAt && document.activeElement === restart) play.focus({ preventScroll: true });
+    restart.hidden = !resumeAt;
+  }
 }
 
 function renderYoutubeHistory() {
@@ -6595,27 +6633,41 @@ function renderYoutubeHistory() {
   }).join("");
 }
 
-async function loadYoutubeHistory() {
+async function loadYoutubeHistory({ background = false, quiet = false } = {}) {
+  if (background && state.youtubeHistoryLoading) return;
   // Only the most recently requested refresh may update history state.
   const requestId = (state.youtubeHistoryRequestId || 0) + 1;
   state.youtubeHistoryRequestId = requestId;
-  state.youtubeHistoryLoading = true;
-  state.youtubeHistoryError = "";
-  renderYoutubeHistory();
+  const updates = new Map();
+  state.youtubeHistoryReadUpdates = updates;
+  if (!background) {
+    state.youtubeHistoryLoading = true;
+    state.youtubeHistoryError = "";
+    renderYoutubeHistory();
+  }
   try {
     const history = await api.get(`/api/watch-history?_=${Date.now()}`);
     if (requestId !== state.youtubeHistoryRequestId) return;
-    state.youtubeHistory = history;
+    if (!Array.isArray(history)) throw new Error("Invalid watch history response");
+    // Keep writes acknowledged while this read was in flight.
+    state.youtubeHistory = updates.size ? [...updates.values(), ...history.filter((entry) => !updates.has(entry.id))]
+      .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, WATCH_HISTORY_LIMIT) : history;
     state.youtubeHistoryLoaded = true;
+    state.youtubeHistoryError = "";
+    updateYoutubeSearchBookmarks();
+    return state.youtubeHistory;
   } catch (e) {
-    if (requestId !== state.youtubeHistoryRequestId) return;
+    if (background || requestId !== state.youtubeHistoryRequestId) return;
     state.youtubeHistory = [];
     // A failed refresh must not keep the old loaded flag: reopening History
     // should retry the request instead of being stuck on an empty list.
     state.youtubeHistoryLoaded = false;
     state.youtubeHistoryError = e.message;
-    toast(e.message, true);
+    updateYoutubeSearchBookmarks();
+    if (!quiet) toast(e.message, true);
+    return null;
   } finally {
+    if (state.youtubeHistoryReadUpdates === updates) state.youtubeHistoryReadUpdates = null;
     if (requestId === state.youtubeHistoryRequestId) {
       state.youtubeHistoryLoading = false;
       renderYoutubeHistory();
@@ -6644,7 +6696,7 @@ async function performYoutubeSearch() {
     const data = await api.get(`/api/youtube/search?q=${encodeURIComponent(query)}&limit=20`);
     if (state.youtubeSearchRequestId !== requestId) return;
     state.youtubeSearchResults = data.items || [];
-    renderYoutubeSearch();
+    if (state.youtubeSearchResults.length) void loadYoutubeHistory({ background: true });
   } catch (e) {
     if (state.youtubeSearchRequestId !== requestId) return;
     state.youtubeSearchResults = [];
@@ -6662,16 +6714,18 @@ async function performYoutubeSearch() {
 
 async function streamYoutubeSearchResult(item, autoplayQueue = null, options = {}) {
   if (!item) return;
-  const { signal, expectedPlaybackRevision, intentOwner = null, previewCommit = false } = options;
+  const { signal, expectedPlaybackRevision, intentOwner = null, previewCommit = false, restart = false } = options;
   if (signal?.aborted || (expectedPlaybackRevision !== undefined && expectedPlaybackRevision !== mediaSelectionEpoch)) return false;
   const selection = previewCommit
     ? beginPlaybackIntent({ owner: intentOwner })
     : beginNewPlaybackQuality({ automatic: autoplayQueue !== null, owner: intentOwner });
   if (!previewCommit) void watchProgress.stop();
-  const resumePlan = await watchResumePlan(item, { refresh: autoplayQueue === null, signal });
+  const resumePlan = restart
+    ? { position: 0, restartProgress: true }
+    : await watchResumePlan(item, { refresh: autoplayQueue === null, signal });
   if (!resumePlan || signal?.aborted || selection !== mediaSelectionEpoch) return false;
   if (previewCommit) {
-    beginNewPlaybackQuality({ automatic: true });
+    beginNewPlaybackQuality({ selection });
     void watchProgress.stop();
   }
   const startupTrace = beginPlaybackStartupTrace("youtube-search", item);
@@ -6720,13 +6774,14 @@ async function streamYoutubeSearchResult(item, autoplayQueue = null, options = {
   void recordWatchHistory(item, "search", { restartProgress: resumePlan.restartProgress });
 }
 
-async function streamYoutubeHistoryItem(item, { restart = false } = {}) {
-  if (!item) return;
-  const selection = beginNewPlaybackQuality();
+async function streamYoutubeHistoryItem(item, { restart = false, selection, resumeAt } = {}) {
+  if (!item || (selection !== undefined && selection !== mediaSelectionEpoch)) return;
+  selection = beginNewPlaybackQuality({ selection });
   void watchProgress.stop();
   const resumePlan = restart
     ? { position: 0, restartProgress: true }
-    : await watchResumePlan(item, { refresh: true });
+    : resumeAt !== undefined ? { position: resumeAt, restartProgress: false }
+      : await watchResumePlan(item, { refresh: true });
   if (selection !== mediaSelectionEpoch) return false;
   const startupTrace = beginPlaybackStartupTrace("youtube-history", item);
   refreshYoutubeMetadataInBackground(item, startupTrace, {
@@ -7303,6 +7358,7 @@ async function removeYoutubeHistoryItem(item) {
     state.youtubeHistory = state.youtubeHistory.filter((entry) => entry.id !== item.id);
     if (state.youtubeHistoryPlayingId === item.id) state.youtubeHistoryPlayingId = null;
     renderYoutubeHistory();
+    updateYoutubeSearchBookmarks();
     toast("Removed from history");
   } catch (e) {
     toast(e.message, true);
@@ -7320,6 +7376,7 @@ async function clearYoutubeHistory() {
     state.youtubeHistory = [];
     state.youtubeHistoryPlayingId = null;
     renderYoutubeHistory();
+    updateYoutubeSearchBookmarks();
     toast("History cleared");
   } catch (e) {
     toast(e.message, true);
@@ -10217,7 +10274,7 @@ bindTap($("#ytSearchResults"), async (e) => {
     await downloadYoutubeSearchResult(item);
     return;
   }
-  await streamYoutubeSearchResult(item);
+  await streamYoutubeSearchResult(item, null, { restart: act === "restart-search" });
 });
 
 bindTap($("#ytHistoryResults"), async (e) => {
@@ -11089,18 +11146,55 @@ function markProcessedDownloadWatched() {
     .then(() => storagePanel?.refresh()).catch(() => {});
 }
 
+function clearHomeResume() {
+  if (state.homeResumeLookup) $("#stopBtn").disabled = state.homeResumeLookup.stopWasDisabled;
+  state.homeResumeLookup = null;
+  $("#homeResumeStatus").textContent = "";
+  $("#homeResumeRetry").hidden = true;
+}
+
+async function resumeFromHome(event) {
+  if (state.homeResumeLookup) return;
+  const origin = event.currentTarget;
+  const selection = beginPlaybackIntent();
+  if (playbackPaused && replayFn) { await resumePlayback(); return; }
+  state.homeResumeLookup = { stopWasDisabled: $("#stopBtn").disabled };
+  $("#stopBtn").disabled = false;
+  setMode("browse");
+  setWatchSection("browse", { reveal: true });
+  setBrowseYoutubePanel("history", { load: false });
+  const status = $("#homeResumeStatus");
+  const retry = $("#homeResumeRetry");
+  status.textContent = "Finding your last unfinished video…";
+  const history = await loadYoutubeHistory({ quiet: true });
+  if (selection !== mediaSelectionEpoch) return;
+  const moveFocus = state.mode === "browse" && state.browseYoutubePanel === "history" &&
+    [document.body, origin].includes(document.activeElement);
+  clearHomeResume();
+  if (history === undefined) return;
+  if (history === null) {
+    status.textContent = "Couldn’t load History. Try again.";
+    retry.hidden = false;
+    if (moveFocus) retry.focus();
+    return;
+  }
+  const item = history.find((entry) => window.WatchProgress.resumePosition(entry) > 0);
+  if (!item) {
+    status.textContent = "No unfinished videos yet.";
+    if (moveFocus) status.focus();
+    return;
+  }
+  await streamYoutubeHistoryItem(item, { selection, resumeAt: window.WatchProgress.resumePosition(item) });
+  if (moveFocus && selection === mediaSelectionEpoch && document.activeElement === document.body) {
+    $("#nowPlaying").focus({ preventScroll: true });
+  }
+}
+
 function initEverydayControls() {
   if (!window.EverydayControls) return;
+  $("#homeResumeRetry").onclick = resumeFromHome;
   const shortcuts = window.EverydayControls.init({ container: '#playerBody', actions: {
-    resume: async () => {
-      if (playbackPaused && replayFn) { beginPlaybackIntent(); await resumePlayback(); return; }
-      setMode('browse'); setWatchSection('browse', { reveal: true });
-      setBrowseYoutubePanel('history');
-      await loadYoutubeHistory();
-      const item = state.youtubeHistory.find(entry => window.WatchProgress.resumePosition(entry) > 0);
-      if (item) await streamYoutubeHistoryItem(item);
-      else toast('No unfinished videos yet');
-    },
+    resume: resumeFromHome,
     saved: () => { setMode('watch'); setWatchSection('saved', { reveal: true }); renderPlaylists(); renderItems(); },
     browse: () => { setMode('browse'); setWatchSection('browse', { reveal: true }); setBrowseYoutubePanel('search'); $('#ytSearchInput')?.focus(); },
     downloads: () => { setMode('watch'); setWatchSection('downloads', { reveal: true }); void loadLegacyLibrary(); void storagePanel?.refresh(); },

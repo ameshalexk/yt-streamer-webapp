@@ -20,8 +20,8 @@
     if (!host) return null;
     const actions = options.actions || {};
     const shortcuts = [
-      ["resume", "Resume", "▶", () => {
-        if (actions.resume) return actions.resume();
+      ["resume", "Resume", "▶", (event) => {
+        if (actions.resume) return actions.resume(event);
         $("#watch-browse-toggle")?.click();
         $("#ytHistoryTab")?.click();
         const resume = $("#ytHistoryResults [data-act='stream-history']");

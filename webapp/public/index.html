@@ -21,12 +21,12 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='20' fill='%23e10600'/><polygon points='40,30 72,50 40,70' fill='white'/></svg>" />
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="stylesheet" href="/styles.css?v=20261119-tesla-remote-play" />
+  <link rel="stylesheet" href="/styles.css?v=20261204-playback-ux" />
   <link rel="stylesheet" href="/everyday-controls.css?v=20261007" />
   <link rel="stylesheet" href="/ui-switch.css?v=20261008-v3" />
   <script src="/ui-switch.js?v=20261008-v3"></script>
   <link rel="stylesheet" href="/mobile-player-fixes.css?v=20261104-player-idle1" />
-  <link rel="stylesheet" href="/audiobooks.css?v=5" />
+  <link rel="stylesheet" href="/audiobooks.css?v=6" />
   <style>
     .experimental-menu-link { display:flex; align-items:center; min-height:40px; padding:0 18px; border-radius:9px; color:var(--muted); text-decoration:none; font-size:15px; font-weight:800; white-space:nowrap; }
     .experimental-menu-link:hover, .experimental-menu-link:focus-visible { background:var(--panel-2); color:var(--text); }
@@ -104,7 +104,7 @@
 
       <section class="col player">
         <div class="col-head">
-          <h2 id="nowPlaying">Player</h2>
+          <h2 id="nowPlaying" tabindex="-1">Player</h2>
           <div class="player-actions">
             <button class="btn small ghost" id="playerHomeBtn" type="button">Home</button>
             <button class="btn small ghost player-dropdown-toggle" id="playerDropdownBtn" type="button" aria-expanded="true" aria-controls="playerBody">Hide Player</button>
@@ -465,6 +465,8 @@
               <button class="btn small ghost" id="ytHistoryRefreshBtn" type="button">Refresh</button>
               <button class="btn small ghost" id="ytHistoryClearBtn" type="button">Clear</button>
             </div>
+            <p id="homeResumeStatus" role="status" tabindex="-1"></p>
+            <button class="btn ghost" id="homeResumeRetry" type="button" hidden>Retry</button>
             <div class="yt-search-results" id="ytHistoryResults">
               <div class="yt-search-empty">No app history yet.</div>
             </div>
@@ -908,6 +910,9 @@
               <button class="btn" id="audiobookPrevious" type="button" disabled>Previous</button>
               <button class="btn" id="audiobookNext" type="button" disabled>Next</button>
             </div>
+            <button class="btn ghost" id="audiobookStopAfterChapter" type="button" aria-pressed="false" disabled>
+              Stop after this chapter
+            </button>
             <label class="audiobook-rate" for="audiobookRate">Speed
               <select id="audiobookRate">
                 <option value="0.75">0.75×</option><option value="1">1×</option>
@@ -951,12 +956,12 @@
   <script src="/watch-progress.js?v=20261003-consolidated-runtime"></script>
   <script src="/accordion.js?v=20261004-accordion-latest"></script>
   <script src="/playback-recovery.js?v=20261202-bounded-audio-seek"></script>
-  <script src="/everyday-controls.js?v=20261007"></script>
+  <script src="/everyday-controls.js?v=20261204-playback-ux"></script>
   <script src="/extractor-controls.js?v=20261007"></script>
   <script src="/playback-diagnostics.js?v=20261105-fast-quality-v3"></script>
   <script src="/tesla-remote-play-nav.js?v=20261119-1"></script>
-  <script src="/app.js?v=20261204-command-preview"></script>
-  <script type="module" src="/audiobooks.js?v=7"></script>
+  <script src="/app.js?v=20261204-command-preview-playback-ux"></script>
+  <script type="module" src="/audiobooks.js?v=8"></script>
   <script src="/modern-ui.js?v=20261008-v3"></script>
   <script src="/vlc-cast.js?v=20261011-issue35"></script>
   <script src="/ai-media-agent-adapter.js?v=20261204-command-preview"></script>
