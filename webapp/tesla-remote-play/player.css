@@ -247,7 +247,32 @@ canvas {
   background: rgb(0 0 0 / 80%);
   pointer-events: none;
 }
-.stage-mic-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.stage-notice {
+  position: absolute;
+  z-index: 4;
+  left: calc(12px + var(--safe-left));
+  max-width: min(28rem, 75%);
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 85%);
+  color: #fff;
+  pointer-events: none;
+}
+.stage-mic-status { bottom: calc(12px + var(--safe-bottom)); max-width: max(6rem, calc(100% - 192px - var(--safe-left) - var(--safe-right))); }
+.stage-recovery-status { top: calc(12px + var(--safe-top)); }
+.stage-retry {
+  position: absolute;
+  z-index: 5;
+  top: calc(50% + 2.4em);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 85%;
+}
+.stage-notice[hidden], .stage-retry[hidden] { display: none; }
+.stage-audio { right: calc(124px + var(--safe-right)); }
+.stage-audio[aria-pressed="true"] .audio-on-mark,
+.stage-audio[aria-pressed="false"] .audio-off-mark { display: none; }
 .stage-mic { right: calc(68px + var(--safe-right)); }
 .stage-mic[hidden] { display: none; }
 .stage-mic[aria-pressed="true"] { color: #ff9696; }

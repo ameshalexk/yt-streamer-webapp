@@ -242,3 +242,26 @@ test("operator disable hides the feature and closes an established relay", async
   assert.equal(status.status, 404);
   assert.equal(await refused(fixture.open()), 503);
 });
+
+test("diagnostics are same-origin, owner-only, allow-listed, and rate limited", async t => {
+  const logged = [];
+  const fixture = await start(t, { diagnosticLog: (...args) => logged.push(args) });
+  const post = (body, auth = fixture.headers, source = origin) =>
+    fetch(fixture.base + "/api/tesla-remote-play/diagnostic", {
+      method: "POST", headers: { ...auth, origin: source, "content-type": "application/json" }, body,
+    });
+  const valid = JSON.stringify({ event: "mic_permission_denied" });
+  assert.equal((await post(valid, {})).status, 401);
+  assert.equal((await post(valid, fixture.headers, "https://elsewhere.test")).status, 403);
+  assert.equal((await post(JSON.stringify({ event: "arbitrary text" }))).status, 400);
+  assert.equal((await post(JSON.stringify({ event: "mic_enabled", data: "not allowed" }))).status, 400);
+  assert.equal((await post(JSON.stringify({ event: "x".repeat(100) }))).status, 400);
+  assert.equal((await post(valid)).status, 204);
+  assert.equal((await post(valid)).status, 204);
+  assert.equal((await post(JSON.stringify({ event: "video_recovering" }))).status, 204);
+  assert.deepEqual(logged, [["mic_permission_denied"], ["video_recovering"]]);
+  fixture.time.at += 10_000;
+  assert.equal((await post(valid)).status, 204);
+  assert.deepEqual(logged.at(-1), ["mic_permission_denied"]);
+  assert.equal(logged.length, 3);
+});

@@ -10,6 +10,13 @@ import { createChiakiRelay, isConsoleIpv4, chiakiRelayProtocol } from "./tesla-r
 
 const PLAYER = "/tesla-remote-play";
 const API = "/api/tesla-remote-play";
+const DIAGNOSTIC_EVENTS = new Set([
+  "mic_requested", "mic_enabled", "mic_unavailable", "mic_rate", "mic_audio_setup",
+  "mic_no_track", "mic_track_ended", "mic_native_failed", "mic_native_timeout",
+  "mic_send_failed", "mic_permission_denied", "mic_permission_timeout", "mic_capture_failed",
+  "video_recovering", "video_recovered", "video_recovery_timeout", "transport_lost",
+  "first_picture_timeout", "session_ended",
+]);
 export const TESLA_REMOTE_PLAY_SOCKET = `${PLAYER}/posix-net`;
 const ACCESS_ORIGIN = "https://stream.ameshalex.com";
 const UPSTREAM = "vendor/chiaki-ng-web";
@@ -207,6 +214,7 @@ export function mountTeslaRemotePlay(app, {
   ownerEmail = process.env.TESLA_REMOTE_PLAY_OWNER_EMAIL || "ameshalex@gmail.com",
   origin = ACCESS_ORIGIN, provider, now = Date.now, relayFactory = createChiakiRelay,
   pingIntervalMs = 10_000, powerProbe = queryConsolePower, wakeSender = sendWakePacket,
+  diagnosticLog = event => console.info("[tesla-remote-play]", event),
 } = {}) {
   const available = Boolean(enabled && audience && ownerEmail);
   const authorize = available ? ownerAuthentication({
@@ -235,6 +243,21 @@ export function mountTeslaRemotePlay(app, {
   };
 
   api.use(protect);
+  // Fixed-size global cooldown by event; never log a request, identity, or arbitrary text.
+  const lastDiagnostic = new Map();
+  api.post("/diagnostic", (req, res, next) => sameOrigin(req) ? next() : res.status(403).end(),
+    express.json({ limit: "96b" }), (req, res) => {
+      const body = req.body;
+      if (!body || Object.keys(body).length !== 1 || !DIAGNOSTIC_EVENTS.has(body.event))
+        return res.status(400).end();
+      const timestamp = now();
+      const last = lastDiagnostic.get(body.event);
+      if (last === undefined || timestamp < last || timestamp - last >= 10000) {
+        lastDiagnostic.set(body.event, timestamp);
+        try { diagnosticLog(body.event); } catch {}
+      }
+      res.status(204).end();
+    });
   api.get("/status", safe(async (_req, res) => {
     res.json({ available: true, configured: Boolean(await state.consoleIp()) });
   }));
