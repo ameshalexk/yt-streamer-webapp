@@ -28,6 +28,7 @@ export function createTeslaMonCapture({
   MediaRecorder: Recorder,
   timers = globalThis,
   onState = () => {},
+  onRecording = () => {},
   onAudio = () => {},
   onError = () => {},
   maxDurationMs = MAX_DURATION_MS,
@@ -206,6 +207,8 @@ export function createTeslaMonCapture({
       });
       recorder.start();
       state(session, 'recording');
+      if (active !== session) return false;
+      safeCallback(onRecording, stream);
       if (active !== session) return false;
       session.durationTimer = timers.setTimeout(() => {
         if (submitAtDurationLimit) requestStop(session, 'complete');

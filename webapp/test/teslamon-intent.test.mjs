@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {interpretTeslaMon} from '../public/teslamon-intent.js';
+import {interpretTeslaMon,parseTeslaMonVideoPreview} from '../public/teslamon-intent.js';
 
 test('common typed/speech phrases map only to six TeslaMon playback tools',()=>{
   const cases=[
@@ -32,4 +32,39 @@ test('shell, filesystem and vehicle commands are not executable intents',()=>{
     'brew install ffmpeg','ssh admin@example.com','set house alarm off']){
     assert.ok(interpretTeslaMon(phrase).error,phrase);
   }
+});
+
+test('preview button grammar accepts bounded MKBHD aliases and latest topics only',()=>{
+  for(const text of ['Can you play MKBHD latest videos?','play Marques Brownlee latest video',
+    'could you play latest videos from M K B H D']){
+    assert.deepEqual(parseTeslaMonVideoPreview(text),{tool:'preview_search',args:{
+      query:'MKBHD latest videos',source:'latest_mkbhd'}});
+  }
+  assert.deepEqual(parseTeslaMonVideoPreview('Can you play latest videos about space time?'),
+    {tool:'preview_search',args:{query:'space time'}});
+  assert.deepEqual(parseTeslaMonVideoPreview('play fixture video'),
+    {tool:'preview_search',args:{query:'fixture'}});
+  assert.deepEqual(parseTeslaMonVideoPreview('play the latest MKBHD video'),
+    {tool:'preview_search',args:{query:'MKBHD latest videos',source:'latest_mkbhd'}});
+  assert.deepEqual(parseTeslaMonVideoPreview('play MKBHD latest video about AirPods'),
+    {tool:'preview_search',args:{query:'MKBHD AirPods'}});
+  assert.equal(parseTeslaMonVideoPreview('pause the video'),null);
+  assert.equal(parseTeslaMonVideoPreview('play MKBHD latest videos then pause').code,'mixed_preview_request');
+});
+
+test('button grammar accepts grounded titles and rejects mixed, generic or external play requests',()=>{
+  assert.deepEqual(parseTeslaMonVideoPreview('Would you play AirPods Max review?'),
+    {tool:'preview_search',args:{query:'AirPods Max review'}});
+  for(const text of ['Play the most recent Marques Brownlee uploads',
+    'Please play the latest M K B H D videos','Play latest uploads from MKBHD']){
+    assert.equal(parseTeslaMonVideoPreview(text).args.source,'latest_mkbhd',text);
+  }
+  assert.equal(parseTeslaMonVideoPreview('Play the latest Marquis Brown uploads').args.source,undefined);
+  for(const text of ['play something','play https://example.test','play MKBHD on my PS5'])
+    assert.equal(parseTeslaMonVideoPreview(text).code,'unsupported_preview_request',text);
+  for(const text of ['pause the video then play MKBHD','play AirPods Max review and turn off the lights',
+    'turn on the lights and play AirPods Max review'])
+    assert.equal(parseTeslaMonVideoPreview(text).code,'mixed_preview_request',text);
+  for(const text of ['turn on the office lights','pause','resume','fullscreen'])
+    assert.equal(parseTeslaMonVideoPreview(text),null,text);
 });

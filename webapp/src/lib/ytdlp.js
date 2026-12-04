@@ -44,8 +44,16 @@ function appendBounded(current, chunk, maxBytes, keepTail = false) {
   return Buffer.from(next).subarray(0, available).toString("utf8") + suffix;
 }
 
-function run(bin, args, { timeoutMs = DEFAULT_TIMEOUT_MS, maxOutputBytes = MAX_CAPTURE_BYTES } = {}) {
+function abortError() {
+  const error = new Error("yt-dlp operation aborted");
+  error.name = "AbortError";
+  error.code = "ABORT_ERR";
+  return error;
+}
+
+function run(bin, args, { timeoutMs = DEFAULT_TIMEOUT_MS, maxOutputBytes = MAX_CAPTURE_BYTES, signal } = {}) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(abortError()); return; }
     let child;
     try {
       child = spawn(bin, commonArgs(args), { stdio: ["ignore", "pipe", "pipe"] });
@@ -61,14 +69,21 @@ function run(bin, args, { timeoutMs = DEFAULT_TIMEOUT_MS, maxOutputBytes = MAX_C
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       fn(value);
     };
+    const onAbort = () => {
+      try { child.kill("SIGKILL"); } catch {}
+      finish(reject, abortError());
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       const error = new Error(`${path.basename(bin)} timed out`);
       error.code = "ETIMEDOUT";
       finish(reject, error);
     }, boundedTimeout(timeoutMs));
+    if (signal?.aborted) onAbort();
     child.stdout.on("data", (d) => {
       if (Buffer.byteLength(out) + d.length > maxOutputBytes) outputExceeded = true;
       out = appendBounded(out, d, maxOutputBytes);
@@ -103,9 +118,11 @@ function candidatePaths() {
 }
 
 export async function capture(args, options = {}) {
+  if (options.signal?.aborted) throw abortError();
   try {
     return await run(config.ytdlpPath, args, options);
   } catch (error) {
+    if (options.signal?.aborted || error.code === "ABORT_ERR") throw error;
     const fallback = fallbackPath();
     if (!fallback || path.resolve(fallback) === path.resolve(config.ytdlpPath) || !error.extractorClass) throw error;
     try {
@@ -219,28 +236,30 @@ function bestThumbnail(entry) {
   return thumbs.filter((thumb) => thumb?.url).sort((a, b) => ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0)))[0]?.url || entry.thumbnail || null;
 }
 
-export async function searchVideos(query, { limit = 20 } = {}) {
+export async function searchVideos(query, { limit = 20, signal } = {}) {
   const q = String(query || "").trim();
   if (!q) throw new Error("search query required");
   const count = Math.max(1, Math.min(50, parseInt(limit, 10) || 20));
-  const json = await capture(["-J", "--flat-playlist", "--no-warnings", `ytsearch${count}:${q}`], { timeoutMs: 90_000 });
+  const json = await capture(["-J", "--flat-playlist", "--no-warnings", `ytsearch${count}:${q}`], { timeoutMs: 90_000, signal });
   const info = JSON.parse(json);
   const entries = Array.isArray(info.entries) ? info.entries : [];
   return { query: q, items: entries.filter((entry) => entry && entry.id).map((entry) => {
     const url = entry.webpage_url || (entry.url && entry.url.startsWith("http") ? entry.url : `https://www.youtube.com/watch?v=${entry.id}`);
     const liveStatus = String(entry.live_status || "").toLowerCase();
-    return { id: entry.id, title: entry.title || entry.id, url, duration: entry.duration || null, thumbnail: bestThumbnail(entry), channelTitle: entry.uploader || entry.channel || entry.channel_name || null, publishedAt: entry.timestamp ? new Date(entry.timestamp * 1000).toISOString() : null, viewCount: entry.view_count || null, isLive: Boolean(entry.is_live) || liveStatus === "is_live", isUpcoming: liveStatus === "is_upcoming" };
+    return { id: entry.id, title: entry.title || entry.id, url,
+      ...(typeof entry.availability === "string" ? { availability: entry.availability } : {}),
+      duration: entry.duration || null, thumbnail: bestThumbnail(entry), channelTitle: entry.uploader || entry.channel || entry.channel_name || null, publishedAt: entry.timestamp ? new Date(entry.timestamp * 1000).toISOString() : null, viewCount: entry.view_count || null, isLive: Boolean(entry.is_live) || liveStatus === "is_live", isUpcoming: liveStatus === "is_upcoming" };
   }) };
 }
 
 // The MKBHD upload tab is ordered newest first. Keep the channel URL fixed
 // rather than accepting a browser-provided arbitrary playlist or URL.
-export async function latestChannelVideos(channel, { limit = 8 } = {}) {
+export async function latestChannelVideos(channel, { limit = 8, signal } = {}) {
   if(channel !== 'mkbhd') throw new Error('unsupported latest-video channel');
   const count = Math.max(1, Math.min(10, parseInt(limit, 10) || 8));
   const json = await capture(['-J', '--flat-playlist', '--no-warnings',
     '--playlist-end', String(count), 'https://www.youtube.com/@mkbhd/videos'],
-  { timeoutMs: 90_000 });
+  { timeoutMs: 90_000, signal });
   return formatLatestMkbhdVideos(JSON.parse(json), count);
 }
 
@@ -254,6 +273,7 @@ export function formatLatestMkbhdVideos(info, count = 8) {
     duration: Number.isFinite(entry.duration) ? entry.duration : null,
     thumbnail: bestThumbnail(entry),
     channelTitle: 'Marques Brownlee',
+    ...(typeof entry.availability === 'string' ? {availability: entry.availability} : {}),
     publishedAt: entry.timestamp ? new Date(entry.timestamp * 1000).toISOString() : null,
     viewCount: entry.view_count || null,
     isLive: Boolean(entry.is_live),

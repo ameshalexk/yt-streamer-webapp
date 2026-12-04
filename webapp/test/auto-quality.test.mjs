@@ -212,7 +212,7 @@ test("each new video resets to Auto while manual tiers stay current-video only",
   for (const name of ["streamYoutubeSearchResult", "streamRecommendation"]) {
     const start = app.indexOf(`async function ${name}(`);
     const body = app.slice(start, app.indexOf("\n}", start));
-    assert.match(body, /beginNewPlaybackQuality\(\{ automatic: autoplayQueue !== null \}\)/);
+    assert.match(body, /beginNewPlaybackQuality\(\{ automatic: autoplayQueue !== null(?:, owner: intentOwner)? \}\)/);
   }
 });
 

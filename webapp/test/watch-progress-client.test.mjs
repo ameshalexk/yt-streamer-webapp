@@ -215,7 +215,7 @@ for (const entryPoint of ["streamYoutubeHistoryItem", "streamYoutubeSearchResult
       const autoplayStart = app.indexOf("function renderAutoplayButton()");
       const autoplayEnd = app.indexOf("\nfunction stopStreamSeekTimer", autoplayStart);
       vm.runInContext(app.slice(autoplayStart, autoplayEnd), context);
-      const intentStart = app.indexOf("function beginPlaybackIntent()");
+      const intentStart = app.indexOf("function beginPlaybackIntent(");
       const intentEnd = app.indexOf("function qualityProfilesAvailableForCurrentMode()", intentStart);
       Object.assign(context, {
         scheduleMobilePlayerReveal() {}, cancelAutoQualityTransition() {},
