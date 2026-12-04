@@ -1,6 +1,6 @@
 import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261118-voice-playback1';
 import {interpretTeslaMon} from './teslamon-intent.js';
-import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=5';
+import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=6';
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
 import {parseTeslaMonVideoUrl} from './teslamon-video-url.js?v=20261105-universal1';
 import {createTeslaMonAura} from './teslamon-aura.js?v=20261118-aura-hold1';
@@ -881,6 +881,8 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
           status('Tap Play · '+result.title+' · '+result.chapter+' · '+Math.floor(result.position/60)+':'+String(Math.floor(result.position%60)).padStart(2,'0'),'warn',owner);
         }else if(result.status==='cancelled'){
           status('Audiobook resume was cancelled.','warn',owner);
+        }else if(result.status==='library-unavailable'){
+          status('I couldn’t load the audiobook library. Tap Retry in Audiobooks.','warn',owner);
         }else{
           status('Could not resume the audiobook. Try again in Audiobooks.','warn',owner);
         }

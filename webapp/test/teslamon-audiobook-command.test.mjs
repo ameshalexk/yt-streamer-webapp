@@ -80,7 +80,7 @@ test('AB-22: clock evidence rejects promise-only, seeking, paused or uncovered m
   const store=memory();store.setItem(RECENCY_KEY,'invalid');assert.deepEqual(readAudiobookRecency(store),{});
 });
 test('same-tab adapter preserves all outcomes and context; malformed or rejected transport fails',async()=>{
-  for(const status of ['playing','already-playing','blocked','error','cancelled','unknown','choice']){
+  for(const status of ['playing','already-playing','blocked','error','cancelled','unknown','choice','library-unavailable']){
     let calls=0;
     const api={voice:async(text,context)=>{calls++;assert.equal(text,'continue audiobook');assert.ok(context.isCurrent());return {status};}};
     assert.deepEqual(await resumeTeslaMonAudiobook(api,'continue audiobook',{isCurrent:()=>true}),{status});
