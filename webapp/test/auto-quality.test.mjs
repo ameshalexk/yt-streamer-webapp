@@ -208,9 +208,12 @@ test("Auto starts each video at High 480p/24 FPS but retains downshift capabilit
 
 test("each new video resets to Auto while manual tiers stay current-video only", () => {
   assert.match(app, /function resetStreamSettings\(\{ persist = true \} = \{\}\)[\s\S]*setStreamQualitySelection\(AUTO_STREAM_QUALITY_ID/);
-  assert.match(app, /function beginNewPlaybackQuality\(\)[\s\S]*resetStreamSettings\(\{ persist: true \}\)/);
-  assert.match(app, /async function streamYoutubeSearchResult[\s\S]*?beginNewPlaybackQuality\(\)/);
-  assert.match(app, /async function streamRecommendation[\s\S]*?beginNewPlaybackQuality\(\)/);
+  assert.match(app, /function beginNewPlaybackQuality\([^)]*\) \{[\s\S]*?resetStreamSettings\(\{ persist: true \}\)[\s\S]*?\n\}/);
+  for (const name of ["streamYoutubeSearchResult", "streamRecommendation"]) {
+    const start = app.indexOf(`async function ${name}(`);
+    const body = app.slice(start, app.indexOf("\n}", start));
+    assert.match(body, /beginNewPlaybackQuality\(\{ automatic: autoplayQueue !== null \}\)/);
+  }
 });
 
 test("Auto quality changes stay silent and WebCodecs feeds Auto telemetry", () => {

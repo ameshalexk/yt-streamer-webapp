@@ -192,6 +192,61 @@ test("a delayed History lookup cannot replace a newer Search selection", async (
   assertPlaybackTimestamp(calls[0], 80);
 });
 
+for (const entryPoint of ["streamYoutubeHistoryItem", "streamYoutubeSearchResult"]) {
+  for (const autoplayFirst of [false, true]) {
+    test(`${entryPoint} wins when autoplay ${autoplayFirst ? "has started resolving" : "ends during the bookmark lookup"}`, async () => {
+      const { context, calls, records } = playbackResumeFixture();
+      const current = { id: "current", url: "https://youtu.be/current", title: "Current" };
+      const queued = { id: "queued", url: "https://youtu.be/queued", title: "Queued" };
+      const clicked = { id: "clicked", url: "https://youtu.be/clicked", title: "Clicked" };
+      let releaseClick;
+      context.state.youtubeHistory = [{ ...queued, positionSeconds: 28 }];
+      context.api.get = () => new Promise(resolve => { releaseClick = resolve; });
+      Object.assign(context, {
+        autoplayEnabled: true,
+        autoplayContext: null,
+        autoplayAdvancing: false,
+        streamSeek: { duration: 90 },
+        watchProgress: { stop() {}, save() {} },
+        markProcessedDownloadWatched() {},
+        toast() {},
+        localStorage: { setItem() {} },
+      });
+      const autoplayStart = app.indexOf("function renderAutoplayButton()");
+      const autoplayEnd = app.indexOf("\nfunction stopStreamSeekTimer", autoplayStart);
+      vm.runInContext(app.slice(autoplayStart, autoplayEnd), context);
+      const intentStart = app.indexOf("function beginPlaybackIntent()");
+      const intentEnd = app.indexOf("function qualityProfilesAvailableForCurrentMode()", intentStart);
+      Object.assign(context, {
+        scheduleMobilePlayerReveal() {}, cancelAutoQualityTransition() {},
+        awaitingRecoveredFrame: null, failedRecoveryPosition: null, autoQualityController: null,
+        resetStreamSettings() {}, renderFpsPresets() {}, renderQuickQuality() {},
+        renderSettingOptions() {}, updateBwHint() {},
+      });
+      vm.runInContext(app.slice(intentStart, intentEnd), context);
+      context.setAutoplayContext("youtube-search", current.id, [current, queued]);
+
+      let finish;
+      if (autoplayFirst) {
+        // Autoplay has captured the current epoch and is awaiting its cached bookmark.
+        finish = context.handleAutoplayEnd();
+        assert.equal(context.autoplayAdvancing, true);
+        assert.equal(calls.length, 0);
+      }
+      const click = context[entryPoint](clicked);
+      assert.equal(typeof releaseClick, "function");
+      if (!autoplayFirst) finish = context.handleAutoplayEnd();
+      releaseClick([{ ...clicked, positionSeconds: 73 }]);
+      await Promise.all([click, finish]);
+
+      assert.equal(calls.length, 1);
+      assert.match(calls[0].sources.audioUrl, /clicked/);
+      assertPlaybackTimestamp(calls[0], 73);
+      assert.deepEqual(records.map(([item]) => item.id), ["clicked"]);
+    });
+  }
+}
+
 test("runtime WebCodecs resumes through the shared timestamp and exposes its absolute playback clock", async () => {
   const calls = [];
   const context = vm.createContext({
