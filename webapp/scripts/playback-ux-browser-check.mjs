@@ -2,19 +2,26 @@
 // loopback origin, so the fixture cannot contact any external service.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { SEED_EDITION } from "../public/teslamon-audiobook-command.js";
 
 const origin = "http://127.0.0.1:18090";
 const root = path.resolve(fileURLToPath(new URL("../public/", import.meta.url)));
-const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css" };
+const mpegtsPath = createRequire(import.meta.url).resolve("mpegts.js");
+const types = {
+  ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css",
+  ".svg": "image/svg+xml", ".png": "image/png", ".wasm": "application/wasm",
+};
+const iphoneUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 const video = (id, title, extra = {}) => ({ id, title, duration: 600, url: `https://www.youtube.com/watch?v=${id}`, ...extra });
 const older = video("Bookmark001", "Bookmarked video", { positionSeconds: 197, lastPlayedAt: 3 });
 const newer = video("Unseen00001", "Unseen video");
 const completed = video("Complete001", "Completed video", { completed: true, positionSeconds: 590, lastPlayedAt: 2 });
 const live = video("LiveVideo01", "Live video", { isLive: true });
-const edition = { id: "nietzsche-zarathustra", title: "Fixture Book", author: "Fixture Author" };
+const edition = { ...SEED_EDITION, title: "Fixture Book", author: "Fixture Author" };
 const sections = [1, 2].map(number => ({
   id: edition.id + "-" + number, number: String(number), title: "Chapter " + number,
   durationSeconds: 12, enclosureUrl: `${origin}/fixture/chapter-${number}.wav`,
@@ -39,16 +46,27 @@ function deferred() {
   return { promise, release };
 }
 
+async function waitForFixtureReady(page, ui) {
+  await page.waitForFunction(() => typeof window.beginNewPlaybackQuality === "function" &&
+    typeof window.setMode === "function" && window.YTStreamerAudiobooks &&
+    document.querySelector(".everyday-controls"));
+  if (ui === "new") await page.locator('html[data-ui="new"]').waitFor({ state: "attached" });
+}
+
 async function createFixture(browser, ui, width, height, tesla) {
   const context = await browser.newContext({
     viewport: { width, height },
     hasTouch: !tesla,
     isMobile: !tesla,
     serviceWorkers: "block",
-    ...(tesla && { userAgent: "Mozilla/5.0 Tesla Chrome" }),
+    userAgent: tesla ? "Mozilla/5.0 Tesla Chrome" : iphoneUA,
   });
   const page = await context.newPage();
   page.setDefaultTimeout(7000);
+  await page.addInitScript(fixtureOrigin => {
+    // Keep TeslaMon's startup overlay out of these playback and keyboard flows.
+    if (location.origin === fixtureOrigin) localStorage.setItem("ytStreamerTeslaMonDisabledV1", "1");
+  }, origin);
   if (!tesla) {
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: width > height
@@ -56,7 +74,7 @@ async function createFixture(browser, ui, width, height, tesla) {
       : { left: 0, right: 0, top: 24, bottom: 34 } });
   }
   let history = [older, completed];
-  let playlists = [];
+  const playlists = [];
   let historyGate;
   const mediaGate = deferred();
   const records = [];
@@ -65,8 +83,9 @@ async function createFixture(browser, ui, width, height, tesla) {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin !== origin) return route.abort();
+    const method = request.method();
     const json = (payload, status = 200) => route.fulfill({ status, json: payload });
-    if (url.pathname === "/api/watch-history" && request.method() === "GET") {
+    if (url.pathname === "/api/watch-history" && method === "GET") {
       const gate = historyGate;
       historyGate = undefined;
       if (gate) {
@@ -75,27 +94,53 @@ async function createFixture(browser, ui, width, height, tesla) {
       }
       return json(history);
     }
-    if (url.pathname === "/api/watch-history") {
+    if (url.pathname === "/api/watch-history" && method === "POST") {
       const entry = request.postDataJSON();
       records.push(entry);
       const prior = history.find(item => item.id === entry.id);
-      const next = { ...prior, ...entry, session: "fixture-session", lastPlayedAt: Date.now() };
-      if (entry.restartProgress) Object.assign(next, { positionSeconds: 0, completed: false });
+      const next = {
+        ...prior, ...entry, lastPlayedAt: Date.now(), progressSequence: -1,
+        positionSeconds: entry.restartProgress ? 0 : (prior?.positionSeconds ?? 0),
+        completed: entry.restartProgress ? false : (prior?.completed ?? false),
+      };
       history = [next, ...history.filter(item => item.id !== entry.id)];
-      return json(next);
+      return json(next, 201);
+    }
+    const progressRoute = /^\/api\/watch-history\/([^/]+)\/progress$/.exec(url.pathname);
+    if (progressRoute && method === "PATCH") {
+      const entry = history.find(item => item.id === decodeURIComponent(progressRoute[1]));
+      if (!entry) return json({ error: "History entry not found" }, 404);
+      const progress = request.postDataJSON();
+      if (entry.playbackSessionId !== progress.playbackSessionId || progress.sequence <= entry.progressSequence) {
+        return json({ error: "Stale watch progress" }, 409);
+      }
+      const duration = progress.duration ?? entry.duration;
+      const positionSeconds = Math.min(progress.positionSeconds, duration);
+      Object.assign(entry, {
+        duration, positionSeconds, progressSequence: progress.sequence,
+        completed: positionSeconds >= duration * 0.98 || (duration > 10 && duration - positionSeconds <= 5),
+      });
+      return json(entry);
     }
     if (url.pathname === "/api/youtube/search") return json({ items: [older, newer, completed, live] });
+    if (url.pathname === "/api/health") return json({ ok: true, activeStreams: 0 });
     if (url.pathname === "/api/playlists") {
-      if (request.method() === "POST") playlists = [{ id: "fixture", name: request.postDataJSON().name, items: [] }];
-      return json(playlists);
+      if (method === "GET") return json(playlists);
+      if (method === "POST") {
+        const playlist = { id: "fixture", name: request.postDataJSON().name, items: [] };
+        playlists.push(playlist);
+        return json(playlist, 201);
+      }
     }
     if (url.pathname === "/api/audiobooks/editions") return json({ editions: [edition] });
-    if (url.pathname === "/api/audiobooks/editions/" + edition.id) return json({ edition, sections });
-    if (url.pathname.startsWith("/fixture/")) {
-      if (url.pathname.endsWith("chapter-2.wav")) chapterTwoRequests++;
+    if (url.pathname === "/api/audiobooks/editions/nietzsche-zarathustra") return json({ edition, sections });
+    const chapter = sections.find(section => section.enclosureUrl === url.href);
+    if (chapter) {
+      if (chapter === sections[1]) chapterTwoRequests++;
       const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers().range || "");
       const start = range ? Number(range[1]) : 0;
       const end = range?.[2] ? Math.min(wav.length - 1, Number(range[2])) : wav.length - 1;
+      if (start > end) return route.fulfill({ status: 416, headers: { "Content-Range": `bytes */${wav.length}` } });
       return route.fulfill({ status: range ? 206 : 200, contentType: "audio/wav", body: wav.subarray(start, end + 1),
         headers: { "Accept-Ranges": "bytes", ...(range && { "Content-Range": `bytes ${start}-${end}/${wav.length}` }) } });
     }
@@ -104,6 +149,9 @@ async function createFixture(browser, ui, width, height, tesla) {
       return route.abort().catch(() => {});
     }
     if (url.pathname.startsWith("/api/")) return json({ ok: true, items: [], sessions: [], data: [] });
+    if (url.pathname === "/vendor/mpegts.js") {
+      return route.fulfill({ contentType: types[".js"], body: await readFile(mpegtsPath) });
+    }
     const full = path.resolve(root, url.pathname === "/" ? "index.html" : "." + url.pathname);
     if (!full.startsWith(root + path.sep)) return route.abort();
     try {
@@ -113,7 +161,7 @@ async function createFixture(browser, ui, width, height, tesla) {
     }
   });
   await page.goto(`${origin}/?ui=${ui}`, { waitUntil: "domcontentloaded" });
-  await page.waitForFunction(() => window.YTStreamerAudiobooks && document.querySelector(".everyday-controls"));
+  await waitForFixtureReady(page, ui);
   await page.evaluate(() => {
     const original = playStream;
     window.fixtureStarts = [];
@@ -121,14 +169,28 @@ async function createFixture(browser, ui, width, height, tesla) {
       window.fixtureStarts.push({ sources, title, position: meta.startAt, isLive: meta.isLive });
       return original(sources, title, meta);
     };
+    // Track the handler through its stale-intent check, not just the HTTP reply.
+    const searchPlayback = streamYoutubeSearchResult;
+    window.fixturePendingSearchPlays = 0;
+    streamYoutubeSearchResult = async (...args) => {
+      window.fixturePendingSearchPlays++;
+      try {
+        return await searchPlayback(...args);
+      } finally {
+        window.fixturePendingSearchPlays--;
+      }
+    };
     playbackRecovery.request = () => false;
     youtubePlaybackMethod = "mjpeg";
   });
   return {
-    page, records,
+    page, records, ui,
     holdHistory() {
       const gate = {
-        waiting: page.waitForRequest(request => request.url().startsWith(origin + "/api/watch-history?") && request.method() === "GET"),
+        waiting: page.waitForRequest(request => {
+          const url = new URL(request.url());
+          return url.origin === origin && url.pathname === "/api/watch-history" && request.method() === "GET";
+        }),
         reply: deferred(),
       };
       historyGate = gate;
@@ -151,7 +213,7 @@ async function checkOverflow(page) {
 
 async function revealPlayerControls(page) {
   const stop = page.locator("#stopBtn");
-  if (!(await stop.isVisible())) await page.locator("#playerDropdownBtn").click();
+  if (!(await stop.isVisible())) await page.locator("#watch-playback-toggle").click();
   await stop.waitFor({ state: "visible" });
 }
 
@@ -227,6 +289,7 @@ async function verifyVideoFlows(fixture) {
   await page.locator("#ytSearchTab").click();
   await page.locator("#ytSearchBtn").click();
   await savedRow.getByRole("button", { name: "Resume 3:17", exact: true }).waitFor();
+  await page.waitForFunction(() => state.youtubeHistoryReadUpdates === null);
   await target(savedRow.getByRole("button", { name: "Start over" }));
   await completeRow.getByRole("button", { name: "Stream", exact: true }).waitFor();
   assert.equal(await completeRow.getByRole("button", { name: "Start over" }).count(), 0);
@@ -237,6 +300,8 @@ async function verifyVideoFlows(fixture) {
   await savedRow.getByRole("button", { name: "Start over" }).click();
   await waitStarts(4);
   delayedResume.reply.release({ body: [older], status: 200 });
+  await page.waitForFunction(() => window.fixturePendingSearchPlays === 0);
+  assert.equal((await starts()).length, 4);
   assert.equal((await starts())[3].position, 0);
   await savedRow.getByRole("button", { name: "Stream", exact: true }).waitFor();
   assert.equal(fixture.records.filter(entry => entry.id === older.id && entry.restartProgress).length, 1);
@@ -274,10 +339,10 @@ async function verifySavedChannels(page) {
 async function verifyChapterStop(fixture) {
   const { page } = fixture;
   const openBook = async () => {
-    if (await page.locator("#menuToggle").isVisible()) await page.locator("#menuToggle").click();
+    const menu = page.locator('#menuToggle[aria-expanded="false"]');
+    if (await menu.isVisible()) await menu.click();
     await page.locator("#audiobooksTab").click();
-    const libraryPlayer = page.locator("#audiobookLibraryPlayer");
-    if (await libraryPlayer.isVisible()) await libraryPlayer.click();
+    await page.locator("#audiobookChapterList").waitFor();
     await page.locator("#audiobookPlay").waitFor();
   };
   const arm = page.getByRole("button", { name: "Stop after this chapter" });
@@ -289,6 +354,7 @@ async function verifyChapterStop(fixture) {
   await arm.press("Space");
   assert.equal(await arm.getAttribute("aria-pressed"), "true");
   await page.reload({ waitUntil: "domcontentloaded" });
+  await waitForFixtureReady(page, fixture.ui);
   await openBook();
   assert.equal(await arm.getAttribute("aria-pressed"), "true");
   assert.equal(await page.locator("#audiobookAudio").evaluate(audio => audio.paused), true);
@@ -309,16 +375,21 @@ async function verifyChapterStop(fixture) {
 
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  headless: true, args: ["--disable-gpu", "--autoplay-policy=no-user-gesture-required"],
+  headless: true, args: ["--disable-gpu", "--autoplay-policy=no-user-gesture-required",
+    "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
 });
 let passed = 0;
 try {
   for (const [width, height] of [[320, 568], [375, 812], [390, 844], [430, 932], [768, 1024], [844, 390], [1280, 720]]) {
     for (const ui of ["classic", "new"]) {
       const label = `${ui} ${width}×${height}`;
-      const fixture = await createFixture(browser, ui, width, height, width === 1280);
+      let fixture;
       try {
-        assert.equal(await fixture.page.locator("html").getAttribute("data-ui"), ui);
+        fixture = await createFixture(browser, ui, width, height, width === 1280);
+        const { page } = fixture;
+        // Classic is the base stylesheet. Only New adds a data-ui marker.
+        assert.equal(await page.locator("html").getAttribute("data-ui"), ui === "new" ? "new" : null);
+        assert.equal(await page.locator(`#uiSwitch [data-ui-mode="${ui}"]`).getAttribute("aria-pressed"), "true");
         await verifyVideoFlows(fixture);
         await verifySavedChannels(fixture.page);
         await verifyChapterStop(fixture);
@@ -327,7 +398,7 @@ try {
       } catch (error) {
         throw new Error(`${label} failed`, { cause: error });
       } finally {
-        await fixture.close();
+        await fixture?.close();
       }
     }
   }
