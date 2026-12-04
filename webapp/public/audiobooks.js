@@ -1,5 +1,5 @@
 import { knownDuration, mergeIntervals, chapterGroups, restoreProgress, chapterRecord, reconcileChapterProgress, timeSummary, rowProgress } from "./audiobook-progress.js?v=5";
-import { SEED_EDITION, createAudiobookVoiceRouter, normalizeAudiobookText, resolveAudiobookRequest } from "./teslamon-audiobook-command.js?v=5";
+import { SEED_EDITION, createAudiobookVoiceRouter, normalizeAudiobookText, parseAudiobookRequest, resolveAudiobookRequest } from "./teslamon-audiobook-command.js?v=6";
 import { readAudiobookRecency, recordAudiobookPlay, observedAudiobookAdvance } from "./audiobook-recency.js";
 import { createAudiobookProgressStore } from "./audiobook-storage.js?v=5";
 const EDITIONS_URL = "/api/audiobooks/editions";
@@ -178,6 +178,7 @@ function renderSummary(current) {
 }
 function chooseChapter(item, focus=false) {
   if (!item.enclosureUrl) return;
+  shell.beginPlaybackIntent();
   if (blockedTarget || pendingPlay || voiceStartup) yieldPlayback();
   voiceRouter?.clearChoice();
   if (item !== section || missingBookmark) {
@@ -323,6 +324,7 @@ function stepBy(delta) {
 function navigate(delta) {
   const target = neighbor(delta);
   if (!target) return;
+  shell.beginPlaybackIntent();
   const playing = wantPlaying;
   voiceRouter?.clearChoice();
   intent++;
@@ -577,21 +579,24 @@ function applyEdition(data) {
 
 async function loadEdition(id, { refresh = false, current = () => true } = {}) {
   if (catalog?.edition.id === id && !refresh) return current();
+  const selection = shell.playbackIntent;
   const expected = intent;
   const view = viewRevision;
+  const stillCurrent = () => openView && intent === expected && viewRevision === view &&
+    shell.isPlaybackIntentCurrent(selection) && current();
   retry.hidden = true;
   const inLibrary = !library.hidden;
   const notice = inLibrary ? libraryStatus : status;
   notice.textContent = "Loading audiobook…";
   try {
     const data = await fetchEdition(id, refresh);
-    if (!openView || intent !== expected || viewRevision !== view || !current()) return false;
+    if (!stillCurrent()) return false;
     checkpoint();
     if (inLibrary) libraryStatus.textContent = "";
     applyEdition(data);
     return true;
   } catch {
-    if (!openView || intent !== expected || viewRevision !== view || !current()) return false;
+    if (!stillCurrent()) return false;
     notice.textContent = "Couldn’t load audiobook chapters from LibriVox.";
     metadataRetry = () => loadEdition(id, { refresh, current: () => !inLibrary || browsedEdition?.id === id });
     retry.hidden = false;
@@ -641,7 +646,7 @@ function renderBooks() {
   libraryStatus.textContent = results.length ? "" : "No audiobooks match your filter.";
 }
 
-async function showLibrary() {
+function showLibraryView() {
   if (library.hidden) viewRevision++;
   library.hidden = false;
   editionView.hidden = true;
@@ -652,13 +657,22 @@ async function showLibrary() {
   retry.hidden = true;
   libraryHeading.focus();
   renderBooks();
-  if (!await loadRegistry() && openView && !library.hidden) {
-    libraryStatus.textContent = "Couldn’t load the full audiobook library.";
-    metadataRetry = showLibrary;
-    retry.hidden = false;
-  } else if (openView && !library.hidden) {
-    renderBooks();
-  }
+}
+
+function showLibraryLoadFailure() {
+  libraryStatus.textContent = "Couldn’t load the full audiobook library.";
+  metadataRetry = showLibrary;
+  retry.hidden = false;
+}
+
+async function showLibrary() {
+  showLibraryView();
+  if (!registryReady) libraryStatus.textContent = "Loading audiobook library…";
+  const view = viewRevision;
+  const ready = await loadRegistry();
+  if (!openView || library.hidden || viewRevision !== view) return;
+  if (ready) renderBooks();
+  else showLibraryLoadFailure();
 }
 
 libraryFilter.addEventListener("input", () => {
@@ -676,15 +690,29 @@ libraryPlayer.addEventListener("click", () => {
 byId("audiobookOpenBook").addEventListener("click", async () => {
   const selected = browsedEdition;
   if (!selected) return;
+  const selection = shell.beginPlaybackIntent();
   if (catalog?.edition.id !== selected.id) {
     yieldPlayback();
-    if (!await loadEdition(selected.id, { current: () => browsedEdition === selected && !library.hidden })) return;
+    const ready = await loadEdition(selected.id, { current: () => browsedEdition === selected && !library.hidden });
+    if (!ready || !shell.isPlaybackIntentCurrent(selection)) return;
   }
   showPlayer();
   revealPlayer();
   chapter.focus({ preventScroll: true });
 });
-byId("audiobookContinue").addEventListener("click", () => {
+byId("audiobookContinue").addEventListener("click", async () => {
+  const selection = shell.beginPlaybackIntent();
+  const expected = intent;
+  const view = viewRevision;
+  retry.hidden = true;
+  if (!registryReady) libraryStatus.textContent = "Loading audiobook library…";
+  const ready = await loadRegistry();
+  if (!openView || library.hidden || intent !== expected || viewRevision !== view ||
+      !shell.isPlaybackIntentCurrent(selection)) return;
+  if (!ready) {
+    showLibraryLoadFailure();
+    return;
+  }
   const choice = resolveAudiobookRequest({ kind: "generic" }, editions, voiceProgress);
   if (choice.status !== "resolved") {
     libraryStatus.textContent = choice.message;
@@ -811,6 +839,7 @@ function startPlayback(context, { automatic = false } = {}) {
 }
 
 function resume() {
+  const selection = shell.beginPlaybackIntent();
   const ready = open();
   if (catalog) {
     revealPlayer();
@@ -818,7 +847,7 @@ function resume() {
   }
   const expected = intent;
   return ready.then((ok) => {
-    if (!openView || intent !== expected) return { status: "cancelled" };
+    if (!openView || intent !== expected || !shell.isPlaybackIntentCurrent(selection)) return { status: "cancelled" };
     if (!ok) return { status: "error" };
     revealPlayer();
     return startPlayback();
@@ -833,7 +862,7 @@ function voiceProgress(id) {
 }
 async function resumeVoiceEdition(id,context) {
   if (!validVoice(context)) return {status:"cancelled"};
-  if (voiceStartup?.id === id) return voiceStartup.result;
+  const selection = shell.playbackIntent;
   if (catalog?.edition.id !== id || context.replay) yieldPlayback();
   shell.open();
   openView = true;
@@ -842,11 +871,12 @@ async function resumeVoiceEdition(id,context) {
     return {status:"blocked",...blockedTarget};
   }
   const expected = intent;
-  const request = { id, result: null };
+  const current = () => openView && intent === expected && validVoice(context) && shell.isPlaybackIntentCurrent(selection);
+  const request = {};
   voiceStartup = request;
-  request.result = (async () => {
-    const ready = catalog?.edition.id === id || await loadEdition(id, { current: () => validVoice(context) });
-    if (!openView || intent !== expected || !validVoice(context)) return {status:"cancelled"};
+  try {
+    const ready = catalog?.edition.id === id || await loadEdition(id, { current });
+    if (!current()) return {status:"cancelled"};
     if (!ready) return {status:"error"};
     if (context.replay) {
       const first = catalog.sections.find(item => item.enclosureUrl);
@@ -863,10 +893,10 @@ async function resumeVoiceEdition(id,context) {
       }
     }
     revealPlayer();
-    return startPlayback(context);
-  })();
-  try { return await request.result; }
-  finally { if (voiceStartup === request) voiceStartup = undefined; }
+    return await startPlayback(context);
+  } finally {
+    if (voiceStartup === request) voiceStartup = undefined;
+  }
 }
 voiceRouter = createAudiobookVoiceRouter({
   editions:()=>editions, progress:voiceProgress, resume:resumeVoiceEdition
@@ -1048,7 +1078,6 @@ audio.addEventListener("ended", () => {
   }
   const next = neighbor(1);
   if (next) {
-    intent++;
     selectSection(next);
     saveBookmark();
     void startPlayback(undefined, { automatic: true });
@@ -1087,12 +1116,14 @@ byId("audiobookRefresh").addEventListener("click", () => {
   void loadEdition(catalog.edition.id, { refresh: true });
 });
 startOver.addEventListener("click", () => {
+  shell.beginPlaybackIntent();
   position = 0;
   audio.currentTime = 0;
   void startPlayback();
 });
 playAction.addEventListener("click", () => {
   if (wantPlaying) {
+    shell.beginPlaybackIntent();
     yieldPlayback();
     status.textContent = "Paused";
   } else void resume();
@@ -1119,7 +1150,22 @@ window.YTStreamerAudiobooks = {
   },
   clearVoiceChoice:()=>voiceRouter.clearChoice(),
   async voice(text, context) {
-    await loadRegistry();
+    if (!validVoice(context)) return { status: "cancelled" };
+    const generic = parseAudiobookRequest(text, editions)?.kind === "generic";
+    const selection = shell.beginPlaybackIntent();
+    const expected = intent;
+    const view = viewRevision;
+    const ready = await loadRegistry();
+    if (!validVoice(context) || intent !== expected || viewRevision !== view ||
+        !shell.isPlaybackIntentCurrent(selection)) return { status: "cancelled" };
+    if (generic && !ready) {
+      voiceRouter.clearChoice();
+      shell.open();
+      openView = true;
+      if (library.hidden) showLibraryView();
+      showLibraryLoadFailure();
+      return { status: "library-unavailable" };
+    }
     return voiceRouter.run(text, context);
   },
   active:()=>openView && !!section,

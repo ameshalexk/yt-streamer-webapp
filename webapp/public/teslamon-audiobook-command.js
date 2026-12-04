@@ -90,6 +90,6 @@ export async function resumeTeslaMonAudiobook(api=globalThis.YTStreamerAudiobook
   try{
     const result=text&&typeof api?.voice==='function'?await api.voice(text,context):await api?.resume?.();
     if(context.signal?.aborted||context.isCurrent?.()===false)return {status:'cancelled'};
-    return ['playing','already-playing','blocked','error','cancelled','unknown','choice'].includes(result?.status)?result:{status:'error'};
+    return ['playing','already-playing','blocked','error','cancelled','unknown','choice','library-unavailable'].includes(result?.status)?result:{status:'error'};
   }catch{return {status:'error'};}
 }

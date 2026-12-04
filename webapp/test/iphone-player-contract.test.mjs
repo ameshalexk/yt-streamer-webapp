@@ -17,7 +17,7 @@ test("all playback modes share one persistent, accessible quality entry and pane
  assert.match(css, /\.screen:not\(\.playing\) > \.player-quality-trigger/);
 });
 test("phone playback autoscrolls on a new selection, not on replay or quality changes",()=>{
- assert.match(app,/function beginNewPlaybackQuality\(\) \{\s*scheduleMobilePlayerReveal\(\);/);
+ assert.match(app,/function beginNewPlaybackQuality\([^)]*\) \{\s*scheduleMobilePlayerReveal\(\);/);
  assert.match(app,/function maybeRevealMobilePlayer\(/);
  assert.match(app,/screen\.scrollIntoView\(\{ block: "start"/);
  assert.match(app,/new MutationObserver\(maybeRevealMobilePlayer\)/);

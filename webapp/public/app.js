@@ -1447,9 +1447,15 @@ function resetStreamSettings({ persist = true } = {}) {
   applyStreamSettings(STREAM_QUALITY_PROFILES[AUTO_STREAM_INITIAL_TIER]);
 }
 
-function beginNewPlaybackQuality() {
+function beginPlaybackIntent() {
+  // The previous player's queue must not advance while this selection resolves.
+  setAutoplayContext();
+  return ++mediaSelectionEpoch;
+}
+
+function beginNewPlaybackQuality({ automatic = false } = {}) {
   scheduleMobilePlayerReveal();
-  const selection = ++mediaSelectionEpoch;
+  const selection = automatic ? mediaSelectionEpoch : beginPlaybackIntent();
   window.YTStreamerAudiobooks?.yieldPlayback();
   cancelAutoQualityTransition();
   awaitingRecoveredFrame = failedRecoveryPosition = null;
@@ -1974,6 +1980,7 @@ async function handleAutoplayEnd({ naturalEnd = false } = {}) {
   }
 
   autoplayAdvancing = true;
+  const selection = mediaSelectionEpoch;
   toast(`Up next: ${next.title || "Video"}`);
   try {
     if (context.kind === "recommendations") await streamRecommendation(next, context.queue);
@@ -1981,6 +1988,7 @@ async function handleAutoplayEnd({ naturalEnd = false } = {}) {
     else if (context.kind === "library") playLegacyItem(next, null, 0, context.queue);
     else if (context.kind === "library-playlist") await streamLegacyPlaylistVideo(next, context.queue);
   } catch (e) {
+    if (selection !== mediaSelectionEpoch) return;
     autoplayAdvancing = false;
     toast(e.message || "Could not autoplay next video", true);
   }
@@ -4351,7 +4359,7 @@ async function playItem(item) {
 }
 
 function stopPlayback() {
-  ++mediaSelectionEpoch;
+  if (!audiobookClaimingPlayback) beginPlaybackIntent();
   cancelAutoQualityTransition();
   awaitingRecoveredFrame = failedRecoveryPosition = null;
   preserveBufferedCanvasUntilFrame = false;
@@ -6114,7 +6122,7 @@ async function prepareLegacyCdn(item) {
 }
 
 async function streamLegacyPlaylistVideo(video, autoplayQueue = null) {
-  const selection = beginNewPlaybackQuality();
+  const selection = beginNewPlaybackQuality({ automatic: autoplayQueue !== null });
   void watchProgress.stop();
   const url = video.url;
   if (!video.duration) {
@@ -6181,7 +6189,7 @@ function legacyStreamUrl(startAt = 0) {
 }
 
 function playLegacyItem(item, resolution = null, startAt = 0, autoplayQueue = null, options = {}) {
-  if (!options.skipHistory) beginNewPlaybackQuality();
+  if (!options.skipHistory) beginNewPlaybackQuality({ automatic: autoplayQueue !== null });
   if (!options.skipHistory) void watchProgress.stop();
   cleanupMedia(Boolean(options.skipHistory && watchProgress.session?.key === watchHistoryKey(item)));
   stopStreamSeekTimer(true);
@@ -6369,18 +6377,21 @@ function watchHistoryKey(item) {
   return payload.youtubeId || payload.url;
 }
 
-async function watchResumePlan(item) {
+async function watchResumePlan(item, { refresh = false } = {}) {
   if (!item || item.isLive || item.isUpcoming) return { position: 0, restartProgress: false };
   const key = watchHistoryKey(item);
   if (!key) return { position: 0, restartProgress: false };
 
-  let history = state.youtubeHistoryLoaded ? state.youtubeHistory : null;
-  if (!history) {
+  const cachedHistory = state.youtubeHistoryLoaded ? state.youtubeHistory : null;
+  let history = cachedHistory;
+  if (refresh || !history) {
     try {
       history = await api.get(`/api/watch-history?_=${Date.now()}`);
+      if (!Array.isArray(history)) throw new Error("Invalid watch history response");
     } catch (error) {
       console.warn("watch history resume lookup failed:", error.message);
-      return { position: 0, restartProgress: false };
+      const cached = cachedHistory?.find((entry) => watchHistoryKey(entry) === key);
+      return { position: window.WatchProgress.resumePosition(cached), restartProgress: false };
     }
   }
 
@@ -6604,9 +6615,9 @@ async function performYoutubeSearch() {
 
 async function streamYoutubeSearchResult(item, autoplayQueue = null) {
   if (!item) return;
-  const selection = beginNewPlaybackQuality();
+  const selection = beginNewPlaybackQuality({ automatic: autoplayQueue !== null });
   void watchProgress.stop();
-  const resumePlan = await watchResumePlan(item);
+  const resumePlan = await watchResumePlan(item, { refresh: autoplayQueue === null });
   if (selection !== mediaSelectionEpoch) return false;
   const startupTrace = beginPlaybackStartupTrace("youtube-search", item);
   refreshYoutubeMetadataInBackground(item, startupTrace, {
@@ -6656,8 +6667,12 @@ async function streamYoutubeSearchResult(item, autoplayQueue = null) {
 
 async function streamYoutubeHistoryItem(item, { restart = false } = {}) {
   if (!item) return;
-  beginNewPlaybackQuality();
+  const selection = beginNewPlaybackQuality();
   void watchProgress.stop();
+  const resumePlan = restart
+    ? { position: 0, restartProgress: true }
+    : await watchResumePlan(item, { refresh: true });
+  if (selection !== mediaSelectionEpoch) return false;
   const startupTrace = beginPlaybackStartupTrace("youtube-history", item);
   refreshYoutubeMetadataInBackground(item, startupTrace, {
     active: () => state.youtubeHistoryPlayingId === item.id,
@@ -6695,8 +6710,8 @@ async function streamYoutubeHistoryItem(item, { restart = false } = {}) {
       startupTrace: trace,
     });
   };
-  replayFn(restart ? 0 : window.WatchProgress.resumePosition(item));
-  void recordWatchHistory(item, "history", { restartProgress: restart || Boolean(item.completed) });
+  replayFn(resumePlan.position);
+  void recordWatchHistory(item, "history", { restartProgress: resumePlan.restartProgress });
 }
 
 function recommendationMeta(item) {
@@ -7004,7 +7019,7 @@ async function disconnectYoutube() {
 
 async function streamRecommendation(item, autoplayQueue = null) {
   if (!item) return;
-  const selection = beginNewPlaybackQuality();
+  const selection = beginNewPlaybackQuality({ automatic: autoplayQueue !== null });
   void watchProgress.stop();
   const resumePlan = await watchResumePlan(item);
   if (selection !== mediaSelectionEpoch) return;
@@ -9356,6 +9371,9 @@ document.querySelectorAll(".mode-tab").forEach((tab) => {
 });
 
 window.YTStreamerAudiobookShell = {
+  beginPlaybackIntent,
+  get playbackIntent() { return mediaSelectionEpoch; },
+  isPlaybackIntentCurrent(selection) { return selection === mediaSelectionEpoch; },
   open() {
     if (state.mode === "audiobooks") return;
     audiobookPreviousMode = state.mode;
@@ -9368,7 +9386,6 @@ window.YTStreamerAudiobookShell = {
     (isMobileMode() ? $("#menuToggle") : $("#audiobooksTab"))?.focus();
   },
   claimPlayback() {
-    ++mediaSelectionEpoch;
     if ($("#stopBtn").disabled && !screenIsPlaying()) return;
     audiobookClaimingPlayback = true;
     try { stopPlayback(); } finally { audiobookClaimingPlayback = false; }
