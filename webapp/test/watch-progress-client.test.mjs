@@ -91,37 +91,105 @@ test("startup/live snapshots are skipped and a failed save does not poison later
   assert.deepEqual(errors, ["temporary failure"]);
 });
 
-test("reopening History sends the same persisted timestamp to video and separate audio", async () => {
+function playbackResumeFixture() {
   const calls = [];
   const records = [];
+  const reads = [];
+  const item = { id: "video", url: "https://youtu.be/video", duration: 400, positionSeconds: 42 };
   const context = vm.createContext({
-    window: { WatchProgress: loadModule() }, state: {}, replayFn: null,
-    watchProgress: { stop() {} },
-    mediaSelectionEpoch:0, beginNewPlaybackQuality() {return 0;},
+    window: { WatchProgress: loadModule() },
+    state: { youtubeHistoryLoaded: true, youtubeHistory: [item], youtubeSearchResults: [] },
+    api: { get: async url => {
+      reads.push(url);
+      return [{ ...item, positionSeconds: 197 }];
+    } },
+    URL, replayFn: null, watchProgress: { stop() {} },
+    mediaSelectionEpoch: 0, beginNewPlaybackQuality() { return ++context.mediaSelectionEpoch; },
     beginPlaybackStartupTrace: () => ({}), refreshYoutubeMetadataInBackground() {},
     renderItems() {}, renderLegacyLibrary() {}, renderRecommendations() {},
     renderYoutubeSearch() {}, renderYoutubeHistory() {}, showAttemptedUrl() {},
-    isMobileMode: () => false, watchHistoryKey: item => item.id,
-    recordWatchHistory: (...args) => records.push(args), playStream: (sources, _label, meta) => calls.push({ sources, meta }),
+    isMobileMode: () => false,
+    recordWatchHistory: (...args) => records.push(args),
+    playStream: (sources, _label, meta) => calls.push({ sources, meta }),
     streamQuery: time => `timestamp=${time}`, audioQuery: time => `timestamp=${time}`,
-    encodeURIComponent,
+    encodeURIComponent, console: { warn() {} },
   });
-  const start = app.indexOf("async function streamYoutubeHistoryItem(");
-  const end = app.indexOf("\nfunction recommendationMeta", start);
-  vm.runInContext(app.slice(start, end), context);
-  const item = { id: "video", url: "https://www.youtube.com/watch?v=video", duration: 100, positionSeconds: 42 };
-  await context.streamYoutubeHistoryItem(item);
-  assert.equal(calls[0].meta.startAt, 42);
-  assert.equal(records[0][2].restartProgress, false);
-  for (const url of Object.values(calls[0].sources)) {
-    assert.equal(new URL(url, "http://localhost").searchParams.get("timestamp"), "42");
+  const lookupStart = app.indexOf("function youtubeIdFromUrl(");
+  const lookupEnd = app.indexOf("\nconst watchProgress", lookupStart);
+  vm.runInContext(app.slice(lookupStart, lookupEnd), context);
+  const playbackStart = app.indexOf("async function streamYoutubeSearchResult(");
+  const playbackEnd = app.indexOf("\nfunction recommendationMeta", playbackStart);
+  vm.runInContext(app.slice(playbackStart, playbackEnd), context);
+  return { context, item, calls, records, reads };
+}
+
+function assertPlaybackTimestamp(call, expected) {
+  assert.equal(call.meta.startAt, expected);
+  for (const url of Object.values(call.sources)) {
+    assert.equal(new URL(url, "http://localhost").searchParams.get("timestamp"), String(expected));
   }
+}
+
+for (const entryPoint of ["streamYoutubeSearchResult", "streamYoutubeHistoryItem"]) {
+  test(`${entryPoint} uses the current persisted bookmark for video and audio`, async () => {
+    const { context, item, calls, records, reads } = playbackResumeFixture();
+    await context[entryPoint](item);
+    assertPlaybackTimestamp(calls[0], 197);
+    assert.equal(records[0][2].restartProgress, false);
+    assert.match(reads[0], /^\/api\/watch-history\?/);
+
+    context.api.get = async () => [{ ...item, positionSeconds: 15 }];
+    await context[entryPoint](item);
+    assertPlaybackTimestamp(calls[1], 15);
+    assert.equal(records[1][2].restartProgress, false);
+
+    context.api.get = async () => { throw new Error("offline"); };
+    await context[entryPoint](item);
+    assertPlaybackTimestamp(calls[2], 42);
+    assert.equal(records[2][2].restartProgress, false);
+  });
+}
+
+test("History Start over bypasses the read, while a current completed row restarts", async () => {
+  const { context, item, calls, records, reads } = playbackResumeFixture();
   await context.streamYoutubeHistoryItem(item, { restart: true });
-  assert.equal(calls[1].meta.startAt, 0);
+  assert.equal(reads.length, 0);
+  assertPlaybackTimestamp(calls[0], 0);
+  assert.equal(records[0][2].restartProgress, true);
+
+  context.api.get = async () => [{ ...item, completed: true }];
+  await context.streamYoutubeHistoryItem(item);
+  assertPlaybackTimestamp(calls[1], 0);
   assert.equal(records[1][2].restartProgress, true);
-  await context.streamYoutubeHistoryItem({ ...item, completed: true });
-  assert.equal(calls[2].meta.startAt, 0);
-  assert.equal(records[2][2].restartProgress, true);
+
+  // A successful read with no row must discard the cached resume position.
+  context.api.get = async () => [];
+  await context.streamYoutubeHistoryItem(item);
+  assertPlaybackTimestamp(calls[2], 0);
+  assert.equal(records[2][2].restartProgress, false);
+
+  context.state.youtubeHistory = [{ ...item, completed: true }];
+  context.api.get = async () => { throw new Error("offline"); };
+  await context.streamYoutubeHistoryItem(context.state.youtubeHistory[0]);
+  assertPlaybackTimestamp(calls[3], 0);
+  assert.equal(records[3][2].restartProgress, false, "a failed read cannot confirm completion");
+});
+
+test("a delayed History lookup cannot replace a newer Search selection", async () => {
+  const { context, item, calls, records } = playbackResumeFixture();
+  const newer = { ...item, id: "second", url: "https://youtu.be/second" };
+  let release;
+  context.api.get = () => new Promise(resolve => { release = resolve; });
+  const earlier = context.streamYoutubeHistoryItem(item);
+  assert.equal(calls.length, 0);
+  context.api.get = async () => [{ ...newer, positionSeconds: 80 }];
+  await context.streamYoutubeSearchResult(newer);
+  release([{ ...item, positionSeconds: 197 }]);
+  assert.equal(await earlier, false);
+  assert.equal(calls.length, 1);
+  assert.equal(records.length, 1);
+  assert.match(calls[0].sources.audioUrl, /second/);
+  assertPlaybackTimestamp(calls[0], 80);
 });
 
 test("runtime WebCodecs resumes through the shared timestamp and exposes its absolute playback clock", async () => {

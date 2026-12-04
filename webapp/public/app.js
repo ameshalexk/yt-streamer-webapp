@@ -6369,18 +6369,21 @@ function watchHistoryKey(item) {
   return payload.youtubeId || payload.url;
 }
 
-async function watchResumePlan(item) {
+async function watchResumePlan(item, { refresh = false } = {}) {
   if (!item || item.isLive || item.isUpcoming) return { position: 0, restartProgress: false };
   const key = watchHistoryKey(item);
   if (!key) return { position: 0, restartProgress: false };
 
-  let history = state.youtubeHistoryLoaded ? state.youtubeHistory : null;
-  if (!history) {
+  const cachedHistory = state.youtubeHistoryLoaded ? state.youtubeHistory : null;
+  let history = cachedHistory;
+  if (refresh || !history) {
     try {
       history = await api.get(`/api/watch-history?_=${Date.now()}`);
+      if (!Array.isArray(history)) throw new Error("Invalid watch history response");
     } catch (error) {
       console.warn("watch history resume lookup failed:", error.message);
-      return { position: 0, restartProgress: false };
+      const cached = cachedHistory?.find((entry) => watchHistoryKey(entry) === key);
+      return { position: window.WatchProgress.resumePosition(cached), restartProgress: false };
     }
   }
 
@@ -6606,7 +6609,7 @@ async function streamYoutubeSearchResult(item, autoplayQueue = null) {
   if (!item) return;
   const selection = beginNewPlaybackQuality();
   void watchProgress.stop();
-  const resumePlan = await watchResumePlan(item);
+  const resumePlan = await watchResumePlan(item, { refresh: autoplayQueue === null });
   if (selection !== mediaSelectionEpoch) return false;
   const startupTrace = beginPlaybackStartupTrace("youtube-search", item);
   refreshYoutubeMetadataInBackground(item, startupTrace, {
@@ -6656,8 +6659,12 @@ async function streamYoutubeSearchResult(item, autoplayQueue = null) {
 
 async function streamYoutubeHistoryItem(item, { restart = false } = {}) {
   if (!item) return;
-  beginNewPlaybackQuality();
+  const selection = beginNewPlaybackQuality();
   void watchProgress.stop();
+  const resumePlan = restart
+    ? { position: 0, restartProgress: true }
+    : await watchResumePlan(item, { refresh: true });
+  if (selection !== mediaSelectionEpoch) return false;
   const startupTrace = beginPlaybackStartupTrace("youtube-history", item);
   refreshYoutubeMetadataInBackground(item, startupTrace, {
     active: () => state.youtubeHistoryPlayingId === item.id,
@@ -6695,8 +6702,8 @@ async function streamYoutubeHistoryItem(item, { restart = false } = {}) {
       startupTrace: trace,
     });
   };
-  replayFn(restart ? 0 : window.WatchProgress.resumePosition(item));
-  void recordWatchHistory(item, "history", { restartProgress: restart || Boolean(item.completed) });
+  replayFn(resumePlan.position);
+  void recordWatchHistory(item, "history", { restartProgress: resumePlan.restartProgress });
 }
 
 function recommendationMeta(item) {
