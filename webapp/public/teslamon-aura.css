@@ -191,3 +191,17 @@
 /* URL-command text is shown only during that command, never on idle/wake screens. */
 #tmAura .ta-transcript{max-height:min(23dvh,170px);overflow:auto;overscroll-behavior:contain}
 #tmAura .ta-transcript p{max-height:130px;white-space:normal;overflow-wrap:anywhere;word-break:break-word}
+
+/* Animate the offer once, not every time the countdown text updates. */
+@media (prefers-reduced-motion: no-preference) {
+  .tmcp-candidate:not([hidden]) { animation: tmcp-offer-in 160ms ease-out both; }
+  .tmcp-actions button { transition: background-color 140ms ease-out, border-color 140ms ease-out; }
+}
+@media (hover: hover) {
+  .tmcp-actions .tmcp-play:hover { background-color: #1f606e; }
+  .tmcp-actions .tmcp-retry:hover { background-color: #2c3851; }
+}
+@keyframes tmcp-offer-in {
+  from { opacity: .65; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}

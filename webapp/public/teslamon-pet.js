@@ -3,7 +3,7 @@ import {interpretTeslaMon,parseTeslaMonVideoPreview} from './teslamon-intent.js?
 import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=6';
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
 import {parseTeslaMonVideoUrl} from './teslamon-video-url.js?v=20261105-universal1';
-import {createTeslaMonAura,createTeslaMonCommandPreviewView} from './teslamon-aura.js?v=20261204-command-preview';
+import {createTeslaMonAura,createTeslaMonCommandPreviewView} from './teslamon-aura.js?v=20261205-fullscreen-motion';
 import {createTeslaMonCommandPreview} from './teslamon-command-preview.js';
 import {createTeslaMonAutoSend} from './teslamon-auto-send.js';
 import {createTeslaMonCapture} from './teslamon-capture.js?v=20261204-command-preview';
@@ -336,6 +336,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     captureBinding=null,speech=null,speechMode=null,generation=0,micEpoch=0,voiceAvailable=false,
     wakeInputChanged=false,wakeHandled=false,autoWakeWanted=!userDisabled&&!urlVideoCommand&&!urlDeviceCommand,autoWakeBlocked=false,
     panelRevision=0,fullscreenSeen=false,dismissedForSuccess=false,auraVoiceFlow=false;
+  let previewExpandedPlayer=false;
   const WAKE_KEY='ytStreamerTeslaMonWakePhrasesV1';
   let selectedWakeKeywords=[...TESLAMON_WAKE_KEYWORDS];
   try {
@@ -433,7 +434,8 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       hidePet({fullscreen:true});
     }else if(!now&&fullscreenSeen) {
       fullscreenSeen=false;
-      if(!dismissedForSuccess||!handsFree.enabled)pet.hidden=false;
+      if(!userDisabled&&(previewExpandedPlayer||!dismissedForSuccess||!handsFree.enabled))pet.hidden=false;
+      previewExpandedPlayer=false;
     }
   }
   function dismissAfterSuccess(response,tool,requestRevision) {
@@ -1361,6 +1363,10 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         status('Video playing in this tab.','ok');
         if(entry!==null&&entry===activeAuraEntry)closeAura();
         else dismissAfterSuccess(confirmed,'search_and_play',requestRevision);
+        // The attempt still owns this selection. Expand only after observing
+        // playback, never while retrying, cancelled, or superseded.
+        const fullscreen=globalThis.YTStreamerTeslaMonFullscreen;
+        if(fullscreen?.kind?.()==='none')previewExpandedPlayer=fullscreen.expandAfterPlayback?.()===true;
       }else if(confirmed.status==='needs_user_gesture'||(
         playerState()?.media_id===mediaId&&playerState()?.playback_phase==='needs_user_gesture')){
         askForTap();

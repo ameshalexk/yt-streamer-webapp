@@ -1037,6 +1037,7 @@ function setBrowserStreamActive(active) {
 let syntheticFullscreen = false;
 let fullscreenRequestSerial = 0;
 let fullscreenExitRequested = false;
+let expandedFromTeslaMon = false;
 let activeEmbedCode = "";
 let activeEmbedHeight = "";
 let streamAttempt = 0;
@@ -4707,6 +4708,7 @@ function updateFullscreenButton() {
 
 function setSyntheticFullscreen(enabled) {
   syntheticFullscreen = enabled;
+  if (!enabled) expandedFromTeslaMon = false;
   $("#screen").classList.toggle("synthetic-fullscreen", enabled);
   updateFullscreenButton();
 }
@@ -4799,6 +4801,20 @@ async function exitScreenFullscreen() {
   }
 }
 
+// Playback confirmation happens after async search and decoding. A native
+// fullscreen request here would require a gesture that may have expired.
+function expandAfterTeslaMonPlayback() {
+  if (isScreenFullscreen()) return true;
+  if (fullscreenElement()) return false;
+  hideFullscreenFallbackNotice();
+  ++fullscreenRequestSerial;
+  fullscreenExitRequested = false;
+  expandedFromTeslaMon = true;
+  setSyntheticFullscreen(true);
+  $("#fullscreenBtn")?.focus({ preventScroll: true });
+  return true;
+}
+
 function toggleScreenFullscreen() {
   if (isScreenFullscreen()) exitScreenFullscreen();
   else enterScreenFullscreen();
@@ -4809,6 +4825,7 @@ function toggleScreenFullscreen() {
 // in-page fullscreen fallback is used when native fullscreen is unavailable.
 globalThis.YTStreamerTeslaMonFullscreen=Object.freeze({
   enter:()=>enterScreenFullscreen(),
+  expandAfterPlayback:expandAfterTeslaMonPlayback,
   exit:()=>exitScreenFullscreen(),
   kind:()=>isScreenFullscreen()?(syntheticFullscreen?'in_page':'native'):'none'
 });
@@ -9735,7 +9752,10 @@ $("#qualityOptions").addEventListener("click", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
-  if (state.downloadsDrawerOpen) setDownloadsDrawerOpen(false);
+  if (expandedFromTeslaMon && !e.defaultPrevented) {
+    e.preventDefault();
+    void exitScreenFullscreen();
+  } else if (state.downloadsDrawerOpen) setDownloadsDrawerOpen(false);
   else if (state.savedDrawerOpen) closePlaylistDrawer();
   else if (state.mode !== "watch") setPlayerDropdownOpen(true);
 });
