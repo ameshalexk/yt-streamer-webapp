@@ -159,6 +159,8 @@
   height: auto;
 }
 .audiobook-rate { display: flex; align-items: center; gap: 10px; }
+#audiobookStopAfterChapter { margin-block: 0 8px; }
+#audiobookStopAfterChapter[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 #audiobookRate {
   min-height: 44px;
   min-width: 88px;

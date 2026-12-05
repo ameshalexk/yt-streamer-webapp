@@ -1,4 +1,4 @@
-import { knownDuration, mergeIntervals, chapterGroups, restoreProgress, chapterRecord, reconcileChapterProgress, timeSummary, rowProgress } from "./audiobook-progress.js?v=5";
+import { knownDuration, mergeIntervals, chapterGroups, restoreProgress, chapterRecord, reconcileChapterProgress, timeSummary, rowProgress } from "./audiobook-progress.js?v=6";
 import { SEED_EDITION, createAudiobookVoiceRouter, normalizeAudiobookText, parseAudiobookRequest, resolveAudiobookRequest } from "./teslamon-audiobook-command.js?v=6";
 import { readAudiobookRecency, recordAudiobookPlay, observedAudiobookAdvance } from "./audiobook-recency.js";
 import { createAudiobookProgressStore } from "./audiobook-storage.js?v=5";
@@ -34,6 +34,7 @@ const progress = byId("audiobookProgress");
 const elapsed = byId("audiobookElapsed");
 const durationLabel = byId("audiobookDuration");
 const playAction = byId("audiobookPlay");
+const stopAfterChapter = byId("audiobookStopAfterChapter");
 const seek = byId("audiobookSeek");
 const track = seek.querySelector(".audiobook-seek-track");
 const thumb = byId("audiobookThumb");
@@ -443,6 +444,8 @@ function showPlayAction(text = "Play") {
   playAction.textContent = text;
   playAction.hidden = false;
   playAction.disabled = missingBookmark || !section?.enclosureUrl;
+  stopAfterChapter.disabled = playAction.disabled || finished;
+  stopAfterChapter.setAttribute("aria-pressed", String(!!section && bookProgress?.stopAfterSectionId === section.id));
   audio.hidden = true;
 }
 
@@ -465,6 +468,7 @@ function resetSource() {
 
 function selectSection(next, offset = chapterRecord(bookProgress,next.id).position) {
   const old=section;
+  if (old && old !== next) delete bookProgress.stopAfterSectionId;
   cancelGesture();
   wantPlaying = false;
   playbackFailed = false;
@@ -902,7 +906,7 @@ voiceRouter = createAudiobookVoiceRouter({
   editions:()=>editions, progress:voiceProgress, resume:resumeVoiceEdition
 });
 
-function yieldPlayback({capture=false}={}) {
+function yieldPlayback({capture=false, preserveChapterStop=false}={}) {
   // A blocked gesture remains pending across another voice capture. New
   // selections, explicit pause and navigation invalidate it instead.
   if (capture && blockedTarget && !pendingPlay) return;
@@ -914,6 +918,11 @@ function yieldPlayback({capture=false}={}) {
   clockBaseline = null;
   clockConfirmed = false;
   cancelGesture();
+  if (!capture && !preserveChapterStop && bookProgress?.stopAfterSectionId) {
+    delete bookProgress.stopAfterSectionId;
+    saveBookmark();
+    stopAfterChapter.setAttribute("aria-pressed", "false");
+  }
   if (!loadedSection) return;
   checkpoint();
   const wasPending = !!pendingPlay;
@@ -1064,6 +1073,8 @@ audio.addEventListener("ended", () => {
   if (!isActiveSource() || !audio.ended || endedHandled) return;
   endedHandled = true;
   const advance = wantPlaying;
+  const stopHere = bookProgress.stopAfterSectionId === section.id;
+  delete bookProgress.stopAfterSectionId;
   wantPlaying = false;
   cancelGesture();
   stopSaveTimer();
@@ -1080,7 +1091,8 @@ audio.addEventListener("ended", () => {
   if (next) {
     selectSection(next);
     saveBookmark();
-    void startPlayback(undefined, { automatic: true });
+    if (stopHere) status.textContent = "Stopped after the previous chapter.";
+    else void startPlayback(undefined, { automatic: true });
   } else {
     finished = true;
     saveBookmark();
@@ -1112,7 +1124,7 @@ audio.addEventListener("error", () => {
 back.addEventListener("click", () => shell.back());
 retry.addEventListener("click", () => void metadataRetry?.());
 byId("audiobookRefresh").addEventListener("click", () => {
-  yieldPlayback();
+  yieldPlayback({ preserveChapterStop: true });
   void loadEdition(catalog.edition.id, { refresh: true });
 });
 startOver.addEventListener("click", () => {
@@ -1124,18 +1136,27 @@ startOver.addEventListener("click", () => {
 playAction.addEventListener("click", () => {
   if (wantPlaying) {
     shell.beginPlaybackIntent();
-    yieldPlayback();
+    yieldPlayback({ preserveChapterStop: true });
     status.textContent = "Paused";
   } else void resume();
 });
+stopAfterChapter.addEventListener("click", () => {
+  if (stopAfterChapter.disabled) return;
+  claimProgress();
+  const enabled = bookProgress.stopAfterSectionId !== section.id;
+  if (enabled) bookProgress.stopAfterSectionId = section.id;
+  else delete bookProgress.stopAfterSectionId;
+  stopAfterChapter.setAttribute("aria-pressed", String(enabled));
+  saveBookmark();
+});
 window.addEventListener("pagehide", () => {
   checkpoint();
-  if (voiceStartup || pendingPlay?.context || blockedTarget) yieldPlayback();
+  if (voiceStartup || pendingPlay?.context || blockedTarget) yieldPlayback({ preserveChapterStop: true });
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     checkpoint();
-    if (voiceStartup || pendingPlay?.context) yieldPlayback();
+    if (voiceStartup || pendingPlay?.context) yieldPlayback({ preserveChapterStop: true });
     voiceRouter.clearChoice();
   }
 });

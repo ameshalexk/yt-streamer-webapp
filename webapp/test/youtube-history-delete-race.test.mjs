@@ -4,13 +4,13 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-const refresh = source.slice(source.indexOf('async function loadYoutubeHistory() {'), source.indexOf('\nasync function performYoutubeSearch()'));
+const refresh = source.slice(source.indexOf('async function loadYoutubeHistory('), source.indexOf('\nasync function performYoutubeSearch()'));
 const mutations = source.slice(source.indexOf('async function removeYoutubeHistoryItem(item) {'), source.indexOf('\n// ---- Channels browser', source.indexOf('async function removeYoutubeHistoryItem(item) {')));
 
 function setup() {
   const gets = [], deletes = [], toasts = [], barriers = [];
   const state = { youtubeHistory: [{ id: 'old' }], youtubeHistoryLoaded: true, youtubeHistoryLoading: false, youtubeHistoryError: '', youtubeHistoryPlayingId: 'old' };
-  const context = vm.createContext({ state, watchProgress: { runHistoryMutation(mutation, options) { barriers.push(options?.clearAll ? 'clear' : options?.deletedEntry?.id); return mutation(); } }, Date, encodeURIComponent, confirm: () => true, toast: msg => toasts.push(msg), renderYoutubeHistory: () => {}, api: {
+  const context = vm.createContext({ state, watchProgress: { runHistoryMutation(mutation, options) { barriers.push(options?.clearAll ? 'clear' : options?.deletedEntry?.id); return mutation(); } }, Date, encodeURIComponent, confirm: () => true, toast: msg => toasts.push(msg), renderYoutubeHistory: () => {}, updateYoutubeSearchBookmarks() {}, api: {
     get: () => new Promise((resolve, reject) => gets.push({ resolve, reject })),
     del: () => new Promise((resolve, reject) => deletes.push({ resolve, reject })),
   } });

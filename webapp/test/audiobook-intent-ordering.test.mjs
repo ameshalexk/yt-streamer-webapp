@@ -76,6 +76,7 @@ const range = (start, end) => ({ length: 1, start: () => start, end: () => end }
 
 class AudioElement extends Element {
   paused = true;
+  ended = false;
   currentTime = 0;
   duration = 600;
   readyState = 0;
@@ -90,6 +91,7 @@ class AudioElement extends Element {
     if (key === "src") this.src = "";
   }
   load() {
+    this.ended = false;
     this.readyState = 0;
     this.seekable = this.played = { length: 0 };
   }
@@ -103,6 +105,7 @@ class AudioElement extends Element {
     if (this.blockPlay) {
       throw Object.assign(new Error("Gesture required"), { name: "NotAllowedError" });
     }
+    this.ended = false;
     this.paused = false;
     await this.emit("play");
   }
@@ -117,6 +120,11 @@ class AudioElement extends Element {
     this.played = range(start, this.currentTime);
     await this.emit("timeupdate");
   }
+  async finishChapter() {
+    this.currentTime = this.duration;
+    this.ended = this.paused = true;
+    await this.emit("ended");
+  }
 }
 
 function evaluateAppBlock(context, startMarker, endMarker, { includeEnd = false } = {}) {
@@ -126,8 +134,7 @@ function evaluateAppBlock(context, startMarker, endMarker, { includeEnd = false 
   vm.runInContext(app.slice(start, end + (includeEnd ? endMarker.length : 0)), context, { filename: "app.js" });
 }
 
-function harness({ registry = [], dickensChapters = ok(saved), bookmark = null } = {}) {
-  const entries = new Map();
+function harness({ registry = [], dickensChapters = ok(saved), bookmark = null, seedCatalog = seed, entries = new Map() } = {}) {
   const localStorage = {
     getItem: key => entries.get(key) ?? null,
     setItem: (key, value) => entries.set(key, String(value)),
@@ -160,14 +167,14 @@ function harness({ registry = [], dickensChapters = ok(saved), bookmark = null }
     fetch: async url => {
       requests.push(url);
       if (url === registryUrl) return registry.shift() ?? unavailable;
-      if (url === nietzscheUrl) return ok(seed);
+      if (url === nietzscheUrl) return ok(seedCatalog);
       if (url === dickensUrl) return dickensChapters;
       throw new Error("Unexpected fetch " + url);
     },
     state: { mode: "browse" }, setMode: mode => { context.state.mode = mode; },
     isScreenFullscreen: () => false, screenIsPlaying: () => false,
     mediaSelectionEpoch: 0, autoplayContext: null, autoplayAdvancing: false,
-    scheduleMobilePlayerReveal: noop, cancelAutoQualityTransition: noop,
+    clearHomeResume: noop, scheduleMobilePlayerReveal: noop, cancelAutoQualityTransition: noop,
     awaitingRecoveredFrame: null, failedRecoveryPosition: null, autoQualityController: null,
     resetStreamSettings: noop, renderFpsPresets: noop, renderQuickQuality: noop,
     renderSettingOptions: noop, updateBwHint: noop,
@@ -194,6 +201,7 @@ function harness({ registry = [], dickensChapters = ok(saved), bookmark = null }
   return {
     api: window.YTStreamerAudiobooks, context, audio, element, requests, videoStarts, videoRecords,
     bookmark: edition => storage.createAudiobookProgressStore({ storage: localStorage }).peek(edition.id).legacy,
+    progress: edition => storage.createAudiobookProgressStore({ storage: localStorage }).peek(edition.id).modern,
   };
 }
 
@@ -295,4 +303,81 @@ test("an old voice registry 503 cannot replace the chapter started by Play with 
   assert.equal(audio.paused, false);
   assert.equal(bookmark(nietzsche).position, 1);
   assert.equal(result.status, "cancelled");
+});
+
+const nextChapter = { ...seed.sections[0], number: "02", id: nietzsche.id + "-02", title: "Next chapter",
+  enclosureUrl: "https://audio.invalid/fixture-next.mp3" };
+const twoChapters = { ...seed, sections: [...seed.sections, nextChapter] };
+
+async function playAudiobook({ audio, api }) {
+  void api.resume();
+  await flushEvents();
+  await audio.advanceOneSecond();
+}
+
+test("chapter stop survives reload, consumes once, and resumes the next chapter at its saved entry", async () => {
+  const firstChapter = seed.sections[0];
+  const initial = { version: 2, editionId: nietzsche.id, activeSectionId: firstChapter.id,
+    chapters: { [nextChapter.id]: { position: 47, intervals: [[0, 47]] } } };
+  const entries = new Map([[storage.AUDIOBOOK_PROGRESS_KEY, JSON.stringify(initial)]]);
+  const before = harness({ seedCatalog: twoChapters, entries });
+  await playAudiobook(before);
+  await before.element("audiobookStopAfterChapter").click();
+  assert.equal(before.progress(nietzsche).stopAfterSectionId, firstChapter.id);
+
+  const reloaded = harness({ seedCatalog: twoChapters, entries });
+  await reloaded.api.open();
+  const toggle = reloaded.element("audiobookStopAfterChapter");
+  assert.equal(toggle.attributes.get("aria-pressed"), "true");
+  assert.equal(reloaded.audio.attempts.length, 0);
+  await playAudiobook(reloaded);
+  await reloaded.audio.finishChapter();
+  await reloaded.audio.emit("ended");
+  assert.equal(reloaded.audio.attempts.length, 1);
+  assert.equal(toggle.attributes.get("aria-pressed"), "false");
+  assert.equal(reloaded.progress(nietzsche).stopAfterSectionId, undefined);
+  assert.equal(reloaded.progress(nietzsche).chapters[firstChapter.id].finished, true);
+  assert.equal(reloaded.bookmark(nietzsche).sectionId, nextChapter.id);
+  assert.equal(reloaded.bookmark(nietzsche).position, 47);
+
+  const afterStop = harness({ seedCatalog: twoChapters, entries });
+  await afterStop.api.open();
+  assert.deepEqual(afterStop.audio.attempts, []);
+  await afterStop.element("audiobookPlay").click();
+  assert.deepEqual(afterStop.audio.attempts, [{ src: nextChapter.enclosureUrl, position: 47 }]);
+});
+
+test("chapter stop can be disarmed and cancels when changing chapters or playback source", async () => {
+  const fixture = harness({ seedCatalog: twoChapters });
+  await playAudiobook(fixture);
+  const toggle = fixture.element("audiobookStopAfterChapter");
+  await toggle.click();
+  await toggle.click();
+  assert.equal(toggle.attributes.get("aria-pressed"), "false");
+  await fixture.audio.finishChapter();
+  assert.equal(fixture.audio.attempts.at(-1).src, nextChapter.enclosureUrl);
+
+  await fixture.audio.advanceOneSecond();
+  await toggle.click();
+  await fixture.element("audiobookPrevious").click();
+  assert.equal(toggle.attributes.get("aria-pressed"), "false");
+  assert.equal(fixture.progress(nietzsche).stopAfterSectionId, undefined);
+
+  await toggle.click();
+  fixture.api.yieldPlayback();
+  assert.equal(toggle.attributes.get("aria-pressed"), "false");
+  assert.equal(fixture.progress(nietzsche).stopAfterSectionId, undefined);
+});
+
+test("chapter stop on the final chapter preserves the finished book bookmark", async () => {
+  const fixture = harness();
+  await playAudiobook(fixture);
+  const toggle = fixture.element("audiobookStopAfterChapter");
+  await toggle.click();
+  await fixture.audio.finishChapter();
+  assert.equal(fixture.audio.attempts.length, 1);
+  assert.equal(fixture.bookmark(nietzsche).finished, true);
+  assert.equal(toggle.disabled, true);
+  assert.equal(toggle.attributes.get("aria-pressed"), "false");
+  assert.equal(fixture.element("audiobookPlay").textContent, "Replay book");
 });

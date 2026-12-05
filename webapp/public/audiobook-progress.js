@@ -53,6 +53,10 @@ export function restoreProgress(catalog, modern, legacy) {
     state.historicalUnknown ||= legacy.position>0 || !!legacy.finished;
   }
   if (!sections.has(state.activeSectionId)) state.unavailableSectionId=state.activeSectionId;
+  if (modern?.editionId === editionId && modern.version === 2 && !state.bookFinished &&
+      modern.stopAfterSectionId === state.activeSectionId && sections.get(state.activeSectionId)?.enclosureUrl) {
+    state.stopAfterSectionId = state.activeSectionId;
+  }
   return state;
 }
 export function chapterRecord(state,id) {

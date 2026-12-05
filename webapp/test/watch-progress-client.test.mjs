@@ -218,7 +218,7 @@ for (const entryPoint of ["streamYoutubeHistoryItem", "streamYoutubeSearchResult
       const intentStart = app.indexOf("function beginPlaybackIntent(");
       const intentEnd = app.indexOf("function qualityProfilesAvailableForCurrentMode()", intentStart);
       Object.assign(context, {
-        scheduleMobilePlayerReveal() {}, cancelAutoQualityTransition() {},
+        scheduleMobilePlayerReveal() {}, cancelAutoQualityTransition() {}, clearHomeResume() {},
         awaitingRecoveredFrame: null, failedRecoveryPosition: null, autoQualityController: null,
         resetStreamSettings() {}, renderFpsPresets() {}, renderQuickQuality() {},
         renderSettingOptions() {}, updateBwHint() {},
@@ -381,9 +381,10 @@ test("History refresh failure clears the loaded flag so navigation can retry", a
       return [{ id: "recovered" }];
     } },
     renderYoutubeHistory: () => renders.push(state.youtubeHistoryLoaded),
+    updateYoutubeSearchBookmarks() {},
     toast: () => {},
   });
-  const start = app.indexOf("async function loadYoutubeHistory()");
+  const start = app.indexOf("async function loadYoutubeHistory(");
   const end = app.indexOf("\nasync function performYoutubeSearch", start);
   assert.ok(start > -1 && end > start);
   vm.runInContext(app.slice(start, end), context);
@@ -700,4 +701,23 @@ test("successful Remove followed by same-video replay does not invalidate the ne
   assert.deepEqual(events.map(event => event.split(":")[0]), [
     "record", "record", "update",
   ]);
+});
+
+test("Search Start over bypasses History and beats a delayed same-video Resume", async () => {
+  const { context, item, calls, records } = playbackResumeFixture();
+  let release;
+  let reads = 0;
+  context.api.get = () => {
+    reads++;
+    return new Promise(resolve => { release = resolve; });
+  };
+  const resume = context.streamYoutubeSearchResult(item);
+  await context.streamYoutubeSearchResult(item, null, { restart: true });
+  release([{ ...item, positionSeconds: 197 }]);
+  assert.equal(await resume, false);
+  assert.equal(reads, 1);
+  assert.equal(calls.length, 1);
+  assertPlaybackTimestamp(calls[0], 0);
+  assert.equal(records.length, 1);
+  assert.equal(records[0][2].restartProgress, true);
 });
