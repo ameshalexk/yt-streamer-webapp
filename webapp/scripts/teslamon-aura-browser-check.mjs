@@ -80,7 +80,9 @@ const fixtureBootstrap=()=>{
       }
       if(action==='play_media'){
         window.__fixtureCalls.play++;
-        window.__fixturePlayback=options?.intentOwner==='preview'?'playing':'buffering';
+        window.__fixturePlayback=options?.intentOwner==='preview'?(window.__fixturePreviewPhase||'playing'):'buffering';
+        if(options?.intentOwner==='preview'&&window.__fixtureFullscreenTest&&window.__fixturePlayback==='playing')
+          document.querySelector('#screen').classList.add('playing');
         window.__fixtureSelectedMedia=args.media_id||window.__fixtureSelectedMedia;
         window.__fixtureRevision++;
         window.dispatchEvent(new CustomEvent('yt-streamer:playback-intent',{detail:{revision:window.YTStreamerMediaAgent.get_playback_revision(),owner:options?.signal}}));
@@ -548,10 +550,11 @@ try{
   }
   // Aura hold and panel microphone keep the transcript visible before a
   // gated local search and offer the newest seeded MKBHD feed item.
-  for(const ui of (process.env.TESLAMON_AURA_FAST==='1'?['classic']:['classic','new'])){
+  for(const [ui,width,height] of (process.env.TESLAMON_AURA_FAST==='1'?
+    [['classic',390,844]]:[['classic',390,844],['new',390,844],['new',1280,720]])){
     await fetch(origin+'/__fixture/config',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({scenario:'search_play'})});
-    const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+    const context=await browser.newContext({viewport:{width,height},isMobile:width<600,hasTouch:true});
     const page=await context.newPage();page.setDefaultTimeout(12000);
     page.on('pageerror',error=>errors.push(ui+' startup transcript '+error.message));
     await page.addInitScript(fixtureBootstrap);
@@ -581,6 +584,12 @@ try{
     await page.evaluate(()=>window.__fixtureSearchRelease());
     await page.waitForFunction(()=>document.querySelector('#tmAuraCommandPreview .tmcp-title')?.textContent==='MKBHD Latest Phone Review');
     assert.equal(await auraPreview.locator('.tmcp-creator').textContent(),'Marques Brownlee','newest MKBHD candidate selected');
+    const candidate=auraPreview.locator('.tmcp-candidate');
+    assert.equal(await candidate.evaluate(el=>getComputedStyle(el).animationName),'tmcp-offer-in');
+    await page.emulateMedia({reducedMotion:'reduce'});
+    assert.equal(await candidate.evaluate(el=>getComputedStyle(el).animationName),'none');
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.evaluate(()=>{window.__fixtureFullscreenTest=true;window.__fixturePreviewPhase='buffering';});
     await page.clock.runFor(4999);
     assert.equal(await page.evaluate(()=>window.__fixtureCalls.play),0,'countdown stays pending at 4999ms');
     assert.match(await auraPreview.locator('.tmcp-countdown').textContent(),/1/);
@@ -590,6 +599,12 @@ try{
     await page.waitForFunction(()=>window.__fixtureCalls.play===1,null,{timeout:5000});
     assert.equal(await page.evaluate(()=>window.__fixtureSelectedMedia),'newmkbhd001','Play now commits the newest candidate');
     await page.clock.runFor(1000);
+    assert.equal(await page.evaluate(()=>window.YTStreamerTeslaMonFullscreen.kind()),'none','buffering must not expand a blank player');
+    await page.evaluate(()=>{
+      window.__fixturePreviewPhase=null;window.__fixturePlayback='playing';
+      document.querySelector('#screen').classList.add('playing');
+    });
+    await page.clock.runFor(1000);
     await page.waitForFunction(()=>document.querySelector('#tmAura')?.hidden===true,null,{timeout:5000});
     await page.waitForFunction(()=>window.__fixtureWakeState==='listening',null,{timeout:8000});
     assert.equal(await page.evaluate(()=>window.__fixtureRecorderStarts),1,'one hold starts one recorder');
@@ -597,6 +612,14 @@ try{
     assert.equal(await page.evaluate(()=>window.__fixtureMicRequests),1,'Aura hold requests microphone once');
     assert.equal(await page.evaluate(()=>window.__fixturePlanRequests),0,'spoken preview does not call the planner');
     assert.equal(await page.evaluate(()=>window.__fixtureCalls.search),1,'Aura hold performs one search');
+    await page.waitForFunction(()=>window.YTStreamerTeslaMonFullscreen.kind()==='in_page');
+    assert.equal(await page.evaluate(()=>document.activeElement?.id),'fullscreenBtn','playback hands keyboard focus to the exit control');
+    const fullBounds=await page.locator('#screen').boundingBox();
+    const visibleSize=await page.evaluate(()=>({width:innerWidth,height:innerHeight}));
+    assert.ok(fullBounds&&fullBounds.width>=visibleSize.width-2&&fullBounds.height>=visibleSize.height-2,
+      'the expanded screen fills the visible browser viewport');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(()=>window.YTStreamerTeslaMonFullscreen.kind()==='none');
 
     // The panel path uses the same display and deadline. Its 2-second edit
     // grace leaves the transcript visible before the local lookup starts.
@@ -619,6 +642,11 @@ try{
     await page.waitForFunction(target=>window.__fixtureCalls.play===target,playsBefore+1,{timeout:5000});
     assert.equal(await page.evaluate(()=>window.__fixtureSelectedMedia),'newmkbhd001','panel deadline commits at 5000ms');
     assert.equal(await page.evaluate(()=>window.__fixtureSearchRequests),2,'panel performs one local lookup');
+    await page.clock.runFor(1000);
+    await page.waitForFunction(()=>window.YTStreamerTeslaMonFullscreen.kind()==='in_page');
+    await page.locator('#fullscreenBtn').click();
+    await page.waitForFunction(()=>window.YTStreamerTeslaMonFullscreen.kind()==='none');
+    await page.locator('#tmFace').click();
 
     // Stop & retry starts exactly one recorder. A zero-energy fake analyzer
     // verifies silence returns to an actionable retry state without searching.
@@ -635,6 +663,10 @@ try{
     await page.clock.runFor(3500);
     await page.waitForFunction(()=>document.querySelector('#tmPanelCommandPreview')?.textContent.includes('No speech detected'),null,{timeout:5000});
     assert.equal(await page.evaluate(()=>window.__fixtureSearchRequests),3,'silence retry does not launch a search');
+    await page.clock.runFor(2000);
+    assert.equal(await page.evaluate(()=>window.__fixtureCalls.play),playsBefore+1,'cancelled countdown never commits');
+    assert.equal(await page.evaluate(()=>window.YTStreamerTeslaMonFullscreen.kind()),'none','cancelled offer never expands');
+    console.log('PASS TeslaMon preview fullscreen handoff',ui,width+'x'+height);
     await context.close();
   }
   // Short single taps stay in the command-ready Aura; only the second quick

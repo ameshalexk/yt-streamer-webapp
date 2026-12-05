@@ -328,7 +328,7 @@ export function createTeslaMonCommandPreviewView({container}={}){
     write(creator,String(item.creator||''));
     candidate.hidden=!item.title&&!item.creator;
     const seconds=view.seconds;
-    write(countdown,seconds==null?'':`Playing in ${seconds} ${seconds===1?'second':'seconds'}`);
+    write(countdown,seconds==null?'':`Fullscreen in ${seconds} ${seconds===1?'second':'seconds'}`);
     countdown.hidden=seconds==null;
     write(play,view.playLabel||'Play now');
     write(retry,view.retryLabel||'Stop & retry');
