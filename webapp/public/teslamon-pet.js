@@ -1,10 +1,10 @@
-import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261205-preview-buffering';
+import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261205-alternate-matches';
 import {interpretTeslaMon,parseTeslaMonVideoPreview} from './teslamon-intent.js?v=20261204-command-preview';
 import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=6';
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
 import {parseTeslaMonVideoUrl} from './teslamon-video-url.js?v=20261105-universal1';
-import {createTeslaMonAura,createTeslaMonCommandPreviewView} from './teslamon-aura.js?v=20261205-fullscreen-motion';
-import {createTeslaMonCommandPreview} from './teslamon-command-preview.js';
+import {createTeslaMonAura,createTeslaMonCommandPreviewView} from './teslamon-aura.js?v=20261205-alternate-matches';
+import {createTeslaMonCommandPreview} from './teslamon-command-preview.js?v=20261205-alternate-matches';
 import {createTeslaMonAutoSend} from './teslamon-auto-send.js';
 import {createTeslaMonCapture} from './teslamon-capture.js?v=20261204-command-preview';
 import {createTeslaMonLocalStt} from './teslamon-local-stt.js?v=20261204-command-preview';
@@ -1281,6 +1281,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   function showCommandRetry(attempt,message){
     commandPreview.stopLookup(attempt);
     commandPreview.update(attempt,{message,seconds:null,onPlay:null,
+      onShowAlternates:null,choices:null,
       onRetry:()=>retryCommand(attempt),retryLabel:'Retry'});
     if(attempt.entry!==null){
       aura.setPhase('error',{entry:attempt.entry});
@@ -1295,7 +1296,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   function acceptNonVideoRoute(attempt){
     attempt.watchPlayback=false;
     commandPreview.stopLookup(attempt);
-    commandPreview.update(attempt,{message:'',onRetry:null});
+    commandPreview.update(attempt,{message:'',onRetry:null,onShowAlternates:null,choices:null});
   }
   async function resolveVideoPreview(attempt,intent){
     const {entry,signal}=attempt;
@@ -1320,9 +1321,19 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       showCommandRetry(attempt,message);
       return false;
     }
-    commandPreview.offer(attempt,result.preview,()=>{
-      if(isCurrent())void startPreviewPlayback(attempt,result.preview);
-    },retry);
+    const candidates=Array.isArray(result.candidates)&&result.candidates.length?result.candidates:[result.preview].filter(Boolean);
+    const commitSelected=selected=>{
+      if(!isCurrent()){
+        if(commandPreview.owns(attempt))commandPreview.cancel();
+        return;
+      }
+      void startPreviewPlayback(attempt,selected);
+    };
+    if(result.autoPlay&&result.preview){
+      commandPreview.offer(attempt,result.preview,commitSelected,retry,{alternates:candidates.slice(1)});
+    }else{
+      commandPreview.offerChoices(attempt,candidates,commitSelected,retry);
+    }
     return true;
   }
   async function startPreviewPlayback(attempt,preview,{tap=false}={}){

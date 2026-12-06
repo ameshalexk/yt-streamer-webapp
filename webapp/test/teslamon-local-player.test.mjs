@@ -452,8 +452,103 @@ test('latest topic requires both creator and topic, and filters upcoming, unavai
   ]});
   const result=await x.player.resolvePreview({tool:'preview_search',args:{query:'MKBHD AirPods'}});
   assert.equal(result.status,'resolved');
+  assert.equal(result.autoPlay,true);
   assert.equal(result.preview.media_id,'airpodsmax1');
+  assert.deepEqual(result.candidates.map(c=>c.media_id),['airpodsmax1']);
   const empty=mk({results:[]});
   assert.equal((await empty.player.resolvePreview({tool:'preview_search',args:{query:'MKBHD AirPods'}})).code,
     'preview_no_results');
+});
+
+test('latest MKBHD preview preserves feed order up to 3 eligible items and pins each choice once',async()=>{
+  const pin1={id:1},pin2={id:2},pin3={id:3},pin4={id:4};
+  const playCalls=[];
+  const facade={
+    execute:async(action,args,options)=>{
+      if(action==='get_player_state')return {status:'completed',state:{media_id:'',playback_phase:'idle',current_time:0}};
+      if(action==='search_media')return {status:'completed',result:{results:[
+        {media_id:'unavail0001',title:'[Video unavailable]',creator:'MKBHD'},
+        {media_id:'otherchan01',title:'Newest upload',creator:'Other Channel'},
+        {media_id:'mkbhd000001',title:'Newest MKBHD upload',creator:'Marques Brownlee',adapterPin:pin1},
+        {media_id:'mkbhd000001',title:'Duplicate MKBHD upload',creator:'MKBHD',adapterPin:{dup:true}},
+        {media_id:'mkbhd000002',title:'Second MKBHD upload',creator:'MKBHD',adapterPin:pin2},
+        {media_id:'mkbhd000003',title:'Third MKBHD upload',creator:'Marques Brownlee',adapterPin:pin3},
+        {media_id:'mkbhd000004',title:'Fourth MKBHD upload',creator:'MKBHD',adapterPin:pin4},
+      ]}};
+      if(action==='play_media'){playCalls.push({args,options});return {status:'accepted'};}
+      return {status:'failed'};
+    }
+  };
+  const player=createTeslaMonLocalPlayer({getPlayer:()=>facade});
+  const resolved=await player.resolvePreview({tool:'preview_search',args:{query:'MKBHD latest videos',source:'latest_mkbhd'}},{playbackRevision:11});
+  assert.equal(resolved.status,'resolved');
+  assert.equal(resolved.autoPlay,true);
+  assert.equal(resolved.preview.media_id,'mkbhd000001');
+  assert.deepEqual(resolved.candidates.map(c=>c.media_id),['mkbhd000001','mkbhd000002','mkbhd000003']);
+  assert.ok(resolved.candidates.every(c=>c.playbackRevision===11));
+  const committed=await player.commitPreview(resolved.candidates[1],{expectedPlaybackRevision:11});
+  assert.equal(committed.status,'accepted');
+  assert.equal(committed.mediaId,'mkbhd000002');
+  assert.equal(playCalls.length,1);
+  assert.equal(playCalls[0].options.previewPin,pin2);
+  assert.equal(playCalls[0].options.expectedPlaybackRevision,11);
+  assert.equal((await player.commitPreview(resolved.candidates[0],{expectedPlaybackRevision:11})).code,'invalid_preview_selection');
+  assert.equal((await player.commitPreview(resolved.candidates[1],{expectedPlaybackRevision:11})).code,'invalid_preview_selection');
+  assert.equal(playCalls.length,1);
+});
+
+test('generic preview returns strong match with up to 2 grounded alternates and filters unrelated hits',async()=>{
+  const pin1={id:1},pin2={id:2},pin3={id:3};
+  const x=mk({results:[
+    {media_id:'unrelated01',title:'Cooking pasta',creator:'Kitchen'},
+    {media_id:'unavail0002',title:'AirPods Max Review',creator:'Studio',availability:'unavailable'},
+    {media_id:'alt00000001',title:'AirPods Max Review 2026',creator:'Studio A',adapterPin:pin2},
+    {media_id:'best0000001',title:'AirPods Max Review',creator:'Studio B',adapterPin:pin1},
+    {media_id:'alt00000002',title:'AirPods Max Review Long Term',creator:'Studio C',adapterPin:pin3},
+    {media_id:'alt00000003',title:'AirPods Max Review Followup',creator:'Studio D'},
+  ]});
+  const resolved=await x.player.resolvePreview({tool:'preview_search',args:{query:'AirPods Max Review'}},{playbackRevision:5});
+  assert.equal(resolved.status,'resolved');
+  assert.equal(resolved.autoPlay,true);
+  assert.equal(resolved.preview.media_id,'best0000001');
+  assert.deepEqual(resolved.candidates.map(c=>c.media_id),['best0000001','alt00000001','alt00000002']);
+});
+
+test('generic ambiguous top tie never auto-selects and caps grounded choices at 3',async()=>{
+  const pin1={id:1},pin2={id:2},pin3={id:3};
+  const playCalls=[];
+  const facade={
+    execute:async(action,args,options)=>{
+      if(action==='get_player_state')return {status:'completed',state:{media_id:'',playback_phase:'idle',current_time:0}};
+      if(action==='search_media')return {status:'completed',result:{results:[
+        {media_id:'unrelated01',title:'Phone review',creator:'MKBHD'},
+        {media_id:'blocked0001',title:'AirPods Max',creator:'MKBHD',availability:'private'},
+        {media_id:'airpods0001',title:'AirPods Max Review',creator:'MKBHD',adapterPin:pin1},
+        {media_id:'airpods0002',title:'AirPods Pro 2 Review',creator:'Marques Brownlee',adapterPin:pin2},
+        {media_id:'airpods0003',title:'AirPods 4 First Look',creator:'MKBHD',adapterPin:pin3},
+        {media_id:'airpods0004',title:'AirPods 3 Impressions',creator:'MKBHD'},
+      ]}};
+      if(action==='play_media'){playCalls.push({args,options});return {status:'accepted'};}
+      return {status:'failed'};
+    }
+  };
+  const player=createTeslaMonLocalPlayer({getPlayer:()=>facade});
+  const resolved=await player.resolvePreview({tool:'preview_search',args:{query:'MKBHD AirPods'}},{playbackRevision:4});
+  assert.equal(resolved.status,'resolved');
+  assert.equal(resolved.autoPlay,false);
+  assert.equal(resolved.preview,null);
+  assert.deepEqual(resolved.candidates.map(c=>c.media_id),['airpods0001','airpods0002','airpods0003']);
+  const stale=await player.commitPreview(resolved.candidates[0],{expectedPlaybackRevision:5});
+  assert.equal(stale.code,'playback_changed_since_preview');
+  assert.equal(playCalls.length,0);
+  // Fresh resolution for valid commit of choice #3.
+  const fresh=await player.resolvePreview({tool:'preview_search',args:{query:'MKBHD AirPods'}},{playbackRevision:5});
+  assert.equal(fresh.autoPlay,false);
+  const committed=await player.commitPreview(fresh.candidates[2],{expectedPlaybackRevision:5});
+  assert.equal(committed.status,'accepted');
+  assert.equal(committed.mediaId,'airpods0003');
+  assert.equal(playCalls.length,1);
+  assert.equal(playCalls[0].options.previewPin,pin3);
+  assert.equal((await player.commitPreview(fresh.candidates[0],{expectedPlaybackRevision:5})).code,'invalid_preview_selection');
+  assert.equal(playCalls.length,1);
 });

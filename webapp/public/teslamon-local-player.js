@@ -12,6 +12,7 @@ const MODES=new Set(['native','in_page','none','unknown']);
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const PREVIEW_ACTION='preview_search';
 const PREVIEW_MAX_POLLS=30;
+const PREVIEW_MAX_CANDIDATES=3;
 // Only explicit, locally parsed "play <title>" commands may skip Codex
 // candidate selection. Require a strong literal match to the FIRST ranked
 // result; ambiguous titles, generic searches, and assistant-generated plans
@@ -127,34 +128,61 @@ export function createTeslaMonLocalPlayer({
       if(found?.status==='unavailable')return fail('preview_search_unavailable','offline');
       if(found?.status!=='completed'||!Array.isArray(found?.result?.results))return fail('preview_search_failed');
       if(!found.result.results.length)return fail('preview_no_results');
-      const candidates=found.result.results.slice(0,8).filter(eligiblePreviewItem);
+      const seen=new Set();
+      const candidates=[];
+      for(const item of found.result.results.slice(0,8)){
+        if(!eligiblePreviewItem(item)||seen.has(item.media_id))continue;
+        seen.add(item.media_id);
+        candidates.push(item);
+      }
       if(!candidates.length)return fail('preview_no_eligible_results');
-      let selected;
+      let ranked=[],autoPlay=false;
       if(intent.args.source==='latest_mkbhd'){
-        selected=candidates.find(item=>isMkbhdCreator(item.creator));
+        ranked=candidates.filter(item=>isMkbhdCreator(item.creator)).slice(0,PREVIEW_MAX_CANDIDATES);
+        autoPlay=ranked.length>0;
       }else{
         const words=[...new Set(previewWords(intent.args.query).filter(word=>!previewIgnored.has(word)))];
-        let bestScore=-1;
+        const wordSet=new Set(words);
+        const scored=[];
         for(const item of candidates){
           if(words.includes('mkbhd')&&!isMkbhdCreator(item.creator))continue;
-          const title=new Set(previewWords(item.title)),creator=new Set(previewWords(item.creator));
+          const titleTokens=previewWords(item.title);
+          const title=new Set(titleTokens),creator=new Set(previewWords(item.creator));
           if(!words.length||!words.every(word=>title.has(word)||creator.has(word)))continue;
-          const score=words.reduce((total,word)=>total+(title.has(word)?2:0)+(creator.has(word)?1:0),0);
-          if(score>bestScore){selected=item;bestScore=score;}
+          const base=words.reduce((total,word)=>total+(title.has(word)?4:2),0);
+          const titleMeaningful=[...new Set(titleTokens.filter(word=>!previewIgnored.has(word)))];
+          const exactTitle=titleMeaningful.length>0&&
+            titleMeaningful.every(word=>wordSet.has(word))&&
+            words.some(word=>title.has(word))?1:0;
+          scored.push({item,score:base+exactTitle});
         }
+        scored.sort((a,b)=>b.score-a.score);
+        const top=scored.slice(0,PREVIEW_MAX_CANDIDATES);
+        ranked=top.map(entry=>entry.item);
+        autoPlay=top.length===1||(top.length>1&&top[0].score>top[1].score);
       }
-      if(!selected)return fail('preview_no_relevant_results');
-      const preview=Object.freeze({media_id:selected.media_id,title:selected.title.trim().slice(0,180),
-        creator:typeof selected.creator==='string'?selected.creator.trim().slice(0,120):'',
-        query:intent.args.query.trim(),playbackRevision:baseline});
-      previewPins.set(preview,{media_id:selected.media_id,baseline,adapterPin:selected.adapterPin});
-      return {status:'resolved',preview};
+      if(!ranked.length)return fail('preview_no_relevant_results');
+      const query=intent.args.query.trim();
+      const group={committed:false,items:[]};
+      const pinnedCandidates=Object.freeze(ranked.map(item=>{
+        const preview=Object.freeze({media_id:item.media_id,title:item.title.trim().slice(0,180),
+          creator:typeof item.creator==='string'?item.creator.trim().slice(0,120):'',
+          query,playbackRevision:baseline});
+        previewPins.set(preview,{media_id:item.media_id,baseline,adapterPin:item.adapterPin,group});
+        group.items.push(preview);
+        return preview;
+      }));
+      return {status:'resolved',autoPlay,preview:autoPlay?pinnedCandidates[0]:null,candidates:pinnedCandidates};
     }catch{return fail('preview_resolution_uncertain','uncertain');}
   }
   async function commitPreview(preview,{signal,isCurrent=()=>true,expectedPlaybackRevision}={}){
     if(!plain(preview)||!previewPins.has(preview))return fail('invalid_preview_selection');
     const pin=previewPins.get(preview);
-    previewPins.delete(preview);
+    if(pin.group?.committed)return fail('invalid_preview_selection');
+    if(pin.group){
+      pin.group.committed=true;
+      for(const item of pin.group.items)previewPins.delete(item);
+    }else previewPins.delete(preview);
     if(signal?.aborted||!isCurrent())return fail('preview_cancelled','uncertain');
     if(expectedPlaybackRevision!==undefined&&!sameRevision(pin.baseline,expectedPlaybackRevision))
       return fail('playback_changed_since_preview','uncertain');
