@@ -1152,6 +1152,25 @@ export async function audioCapturePids(id) {
   return [...new Set([session.proc?.pid, ...profilePids].map(Number).filter((pid) => Number.isInteger(pid) && pid > 1))];
 }
 
+// Page.captureScreenshot clip coordinates are document-relative CSS pixels, so a
+// fixed {x:0,y:0} clip keeps showing the top of the document after the page
+// scrolls. Anchor the clip at the visual viewport's document offset (the same
+// framing Playwright uses) while keeping the stream size and scale unchanged.
+function viewportCaptureClip(session, layoutMetrics, scale = 1) {
+  const viewport = layoutMetrics?.cssVisualViewport || layoutMetrics?.visualViewport || {};
+  const offset = (value) => {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? number : 0;
+  };
+  return {
+    x: offset(viewport.pageX),
+    y: offset(viewport.pageY),
+    width: session.width,
+    height: session.height,
+    scale: scale || 1,
+  };
+}
+
 async function capture(session) {
   if (session.capturing || session.closed || !session.clients.size) return { ok: false, skipped: true, elapsedMs: 0 };
   const cdp = session.cdp;
@@ -1159,11 +1178,19 @@ async function capture(session) {
   session.capturing = true;
   const startedAt = Date.now();
   try {
+    // One extra local CDP round trip per frame on the same pinned target. A
+    // timeout, closed socket, or target swap takes the existing transition/
+    // backoff path below, so a stuck target never waits for two command timeouts
+    // in one attempt. Any other metrics refusal keeps the old origin framing.
+    const layoutMetrics = await cdp.call("Page.getLayoutMetrics", {}, CAPTURE_COMMAND_TIMEOUT_MS).catch((err) => {
+      if (session.closed || session.cdp !== cdp || /timed out|WebSocket/i.test(String(err?.message))) throw err;
+      return null;
+    });
     const result = await cdp.call("Page.captureScreenshot", {
       format: "jpeg",
       quality: screenshotQuality(session.quality),
       fromSurface: true,
-      clip: { x: 0, y: 0, width: session.width, height: session.height, scale: cdp.captureScale || 1 },
+      clip: viewportCaptureClip(session, layoutMetrics, cdp.captureScale || 1),
     }, CAPTURE_COMMAND_TIMEOUT_MS);
     const frame = Buffer.from(result.data || "", "base64");
     if (!frame.length) return { ok: false, empty: true, elapsedMs: Date.now() - startedAt };
