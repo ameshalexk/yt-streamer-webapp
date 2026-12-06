@@ -181,6 +181,7 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
   const events = new EventTarget();
   const requests = [], matches = [], lookups = [], plays = [], tracks = [], transcripts = [], plans = [], books = [], controls = [];
   const ui = {aura: null, panel: null};
+  const expansions = [];
   let phase = 'standby', entry = 0, active = false, revision = 0, recorderStarts = 0, monitor;
   const initialPlayer = {playback_phase: 'idle', fullscreen_kind: 'none'};
   let playerState = initialPlayer;
@@ -244,7 +245,16 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
     },
     createTeslaMonLocalPlayer: options => player.createTeslaMonLocalPlayer({
       ...options, getPlayer: () => context.YTStreamerMediaAgent,
-      sleep: delay => new Promise(resolve => clock.setTimeout(resolve, delay)),
+      sleep: (delay,signal) => new Promise(resolve => {
+        const finish=()=>{
+          clock.clearTimeout(timer);
+          signal?.removeEventListener('abort',finish);
+          resolve();
+        };
+        const timer=clock.setTimeout(finish,delay);
+        if(signal?.aborted)finish();
+        else signal?.addEventListener('abort',finish,{once:true});
+      }),
     }),
     createTeslaMonLocalStt: () => ({
       getState: () => ({selectedModelId: 'whisper-tiny.en', selectedModel: {label:'Fixture Whisper'}}),
@@ -256,6 +266,10 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
         return reply.promise;
       },
     }),
+    YTStreamerTeslaMonFullscreen: {
+      kind: () => 'none',
+      expandAfterPlayback() { expansions.push(playerState.media_id); return true; },
+    },
     YTStreamerMediaAgent: {
       get_playback_revision: () => revision,
       get_player_state: () => playerState,
@@ -320,7 +334,7 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
   vm.runInContext(petSource, context, {filename:'teslamon-pet.js'});
   if(panel)$('#tmFace').dispatchEvent(new Event('click'));
   await flush();
-  const f = {clock, ui, requests, tracks, matches, lookups, plays, transcripts, plans, books, controls, $, grant,
+  const f = {clock, ui, requests, tracks, matches, lookups, plays, transcripts, plans, books, controls, expansions, $, grant,
     get view(){ return panel ? ui.panel : ui.aura; },
     get recorderStarts(){ return recorderStarts; },
     get monitor(){ return monitor; },
@@ -331,6 +345,16 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
     dismiss() { active = false;auraCallbacks.onDismiss(entry, 'keyboard'); },
     pagehide() { events.dispatchEvent(new Event('pagehide')); },
     manualPlayback: () => setRevision(null),
+    updatePlayback: fields => { playerState={...playerState,...fields}; },
+    async poll(seconds) {
+      for(let i=0;i<seconds;i++){clock.advance(1000);await flush();}
+    },
+    async startPreview() {
+      await f.record();
+      await f.completeTranscript(0);
+      lookups[0].resolve(results(newest));await flush();
+      clock.advance(5000);await flush();
+    },
     async record() { f.press();grant();await flush();f.release();await flush(); },
     async completeTranscript(index, text = reportedPhrase) {
       transcripts[index].resolve({text});await flush();
@@ -546,8 +570,85 @@ test('Tap Play continues the selected ID after autoplay is blocked without anoth
   assert.deepEqual(f.controls,['resume_preview']);
   f.clock.advance(1000);await flush();
   assert.equal(f.view,null);
+  assert.deepEqual(f.expansions,[newest.media_id]);
   assert.equal(f.lookups.length,1);
   assert.deepEqual(f.plays,[newest.media_id]);
+});
+
+for(const panel of [false,true]){
+  test(`${panel?'panel':'Aura'} preview waits for advancing MJPEG frames after 15 seconds`,async()=>{
+    const f=await petFixture({panel});
+    await f.startPreview();
+    f.updatePlayback({mode:'buffered_mjpeg',rendered_frames:4});
+    await f.poll(12);
+    assert.equal(f.view.message,'Buffering…');
+    assert.equal(f.view.retryLabel,'Stop & retry');
+    assert.equal(typeof f.view.onRetry,'function');
+    f.updatePlayback({playback_phase:'playing'});
+    await f.poll(4);
+    assert.equal(f.view.message,'Buffering…');
+    assert.deepEqual(f.expansions,[]);
+    f.updatePlayback({rendered_frames:5});
+    await f.poll(1);
+    assert.equal(f.view,null);
+    await f.poll(15);
+    assert.deepEqual(f.expansions,[newest.media_id]);
+    assert.deepEqual(f.plays,[newest.media_id]);
+    assert.deepEqual(f.controls,[]);
+  });
+}
+
+for(const change of ['retry','manual selection','different media']){
+  test(`late ${change} prevents the old preview from fullscreening`,async()=>{
+    const f=await petFixture();
+    await f.startPreview();
+    await f.poll(17);
+    assert.equal(f.view.message,'Buffering…');
+    if(change==='retry')f.view.onRetry();
+    if(change==='manual selection')f.manualPlayback();
+    f.updatePlayback({playback_phase:'playing',
+      ...(change==='different media'?{media_id:'another0001'}:{})});
+    await f.poll(14);
+    assert.deepEqual(f.expansions,[]);
+    assert.deepEqual(f.plays,[newest.media_id]);
+    assert.deepEqual(f.controls,[]);
+    if(change==='retry')assert.equal(f.requests.length,2);
+    if(change==='manual selection')assert.equal(f.view,null);
+    if(change==='different media')assert.match(f.view.message,/Could not confirm playback/);
+  });
+}
+
+test('stalled buffered MJPEG reaches Retry at 30 seconds and late frames stay inert',async()=>{
+  const f=await petFixture();
+  await f.startPreview();
+  f.updatePlayback({mode:'buffered_mjpeg',playback_phase:'playing',rendered_frames:4});
+  await f.poll(29);
+  assert.equal(f.view.message,'Buffering…');
+  assert.equal(f.view.retryLabel,'Stop & retry');
+  await f.poll(1);
+  assert.match(f.view.message,/Could not confirm playback/);
+  assert.equal(f.view.retryLabel,'Retry');
+  f.updatePlayback({rendered_frames:5});
+  await f.poll(5);
+  assert.deepEqual(f.expansions,[]);
+  assert.deepEqual(f.controls,[]);
+});
+
+test('autoplay blocked during grace keeps Tap Play on the same selection',async()=>{
+  const f=await petFixture();
+  await f.startPreview();
+  await f.poll(16);
+  f.updatePlayback({playback_phase:'needs_user_gesture'});
+  await f.poll(1);
+  assert.equal(f.view.playLabel,'Tap Play');
+  assert.equal(f.view.retryLabel,'Stop & retry');
+  assert.deepEqual(f.expansions,[]);
+  f.view.onPlay();
+  await flush();
+  await f.poll(1);
+  assert.deepEqual(f.controls,['resume_preview']);
+  assert.deepEqual(f.plays,[newest.media_id]);
+  assert.deepEqual(f.expansions,[newest.media_id]);
 });
 
 test('manual playback during the offer wins before the countdown or a stale Play now click',async()=>{

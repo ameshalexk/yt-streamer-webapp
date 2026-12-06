@@ -222,6 +222,57 @@ test('post-selection observation reports failed streams instead of success',asyn
   });
 });
 
+test('only preview observation grants up to 30 seconds for a buffering selection',async()=>{
+  let elapsed=0;
+  const state={media_id:A,playback_phase:'buffering'};
+  const player=createTeslaMonLocalPlayer({
+    getPlayer:()=>({get_player_state:()=>state}),
+    sleep:async ms=>{elapsed+=ms;},
+  });
+  for(const [options,phase,expectedMs] of [
+    [{},'buffering',12_000],
+    [{attempts:90},'buffering',90_000],
+    [{preview:true},'paused',12_000],
+    [{preview:true},'buffering',30_000],
+    [{preview:true,attempts:90},'buffering',30_000],
+  ]){
+    elapsed=0;
+    state.playback_phase=phase;
+    assert.equal((await player.observe(A,options)).code,'playback_not_confirmed');
+    assert.equal(elapsed,expectedMs);
+  }
+});
+
+test('preview grace ends when buffering stops or the selected media changes',async()=>{
+  for(const [lateState,code] of [
+    [{media_id:A,playback_phase:'paused'},'playback_not_confirmed'],
+    [{media_id:B,playback_phase:'playing'},'playback_interrupted'],
+    [{media_id:A,playback_phase:'failed'},'playback_stream_failed'],
+  ]){
+    let elapsed=0;
+    const player=createTeslaMonLocalPlayer({
+      getPlayer:()=>({get_player_state:()=>elapsed<17_000?
+        {media_id:A,playback_phase:'buffering'}:lateState}),
+      sleep:async ms=>{elapsed+=ms;},
+    });
+    assert.equal((await player.observe(A,{preview:true})).code,code);
+    assert.equal(elapsed,17_000);
+  }
+});
+
+test('preview confirmation requires two real MJPEG frame samples across the initial budget',async()=>{
+  let elapsed=0;
+  const player=createTeslaMonLocalPlayer({
+    getPlayer:()=>({get_player_state:()=>({
+      media_id:A,mode:'buffered_mjpeg',playback_phase:'playing',
+      rendered_frames:elapsed<12_000?null:elapsed===12_000?4:5,
+    })}),
+    sleep:async ms=>{elapsed+=ms;},
+  });
+  assert.equal((await player.observe(A,{preview:true})).status,'observed');
+  assert.equal(elapsed,13_000);
+});
+
 test('preview resolves the first eligible item in the fixed MKBHD feed without playback',async()=>{
   const x=mk({results:[
     {media_id:'invalid',title:'Bad',creator:'Marques Brownlee'},

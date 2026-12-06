@@ -1,4 +1,4 @@
-import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261204-command-preview';
+import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261205-preview-buffering';
 import {interpretTeslaMon,parseTeslaMonVideoPreview} from './teslamon-intent.js?v=20261204-command-preview';
 import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=6';
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
@@ -1337,8 +1337,11 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       if(!isCurrent())return;
       if(entry!==null)aura.setPhase('acting',{entry});
       const askForTap=()=>{
+        const play=()=>{
+          if(attempt.view.onPlay===play)void startPreviewPlayback(attempt,preview,{tap:true});
+        };
         commandPreview.update(attempt,{message:'Playback needs a tap.',playLabel:'Tap Play',
-          onPlay:()=>void startPreviewPlayback(attempt,preview,{tap:true})});
+          onPlay:play});
       };
       if(tap&&playerState()?.media_id!==mediaId){
         showCommandRetry(attempt,'That video is no longer selected. Try again.');
@@ -1354,11 +1357,15 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         showCommandRetry(attempt,'Video could not start. Try again.');
         return;
       }
-      const confirmed=result.status==='observed'?result:
-        await localPlayer.observe(mediaId,{isCurrent,signal,preview:true});
+      const confirmed=await localPlayer.observe(mediaId,{isCurrent,signal,preview:true,
+        onBufferingChange:buffering=>{
+          if(isCurrent())commandPreview.update(attempt,{message:buffering?'Buffering…':'Waiting for playback…'});
+        }});
       if(!isCurrent())return;
-      if(confirmed.status==='observed'){
+      const live=playerState();
+      if(confirmed.status==='observed'&&live?.media_id===mediaId){
         const requestRevision=attempt.panelRevision;
+        const revision=attempt.playbackRevision;
         commandPreview.cancel();
         status('Video playing in this tab.','ok');
         if(entry!==null&&entry===activeAuraEntry)closeAura();
@@ -1366,9 +1373,10 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         // The attempt still owns this selection. Expand only after observing
         // playback, never while retrying, cancelled, or superseded.
         const fullscreen=globalThis.YTStreamerTeslaMonFullscreen;
-        if(fullscreen?.kind?.()==='none')previewExpandedPlayer=fullscreen.expandAfterPlayback?.()===true;
-      }else if(confirmed.status==='needs_user_gesture'||(
-        playerState()?.media_id===mediaId&&playerState()?.playback_phase==='needs_user_gesture')){
+        if(!commandPreview.active&&playbackRevision()===revision&&playerState()?.media_id===mediaId&&
+           fullscreen?.kind?.()==='none')previewExpandedPlayer=fullscreen.expandAfterPlayback?.()===true;
+      }else if(live?.media_id===mediaId&&(
+        confirmed.status==='needs_user_gesture'||live.playback_phase==='needs_user_gesture')){
         askForTap();
       }else showCommandRetry(attempt,'Could not confirm playback. Try again or check the player.');
     }catch{
