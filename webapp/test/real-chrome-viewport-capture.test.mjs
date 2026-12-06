@@ -259,17 +259,55 @@ for (const { deviceScale, sizes } of [
           if (url.origin !== ORIGIN || !PAGES[url.pathname]) return route.abort();
           return route.fulfill({ contentType: "text/html", body: PAGES[url.pathname] });
         });
-        // Track DOM scroll lifecycle so wheel readiness waits for Chromium's
-        // scroll animation and macOS elastic overscroll bounce-back to finish;
-        // scrollY and Page.getLayoutMetrics clamp to maxY while the compositor
-        // is still rubber-banding past the edge.
+        // Track document lifecycle and wheel-initiated scroll completion
+        // separately: real wheel input must wait for scrollend (including
+        // macOS elastic overscroll bounce-back), whereas navigation and
+        // history scroll restoration may emit scroll without scrollend on some
+        // Chrome versions (or restore directly via bfcache pageshow).
         await context.addInitScript(() => {
           if (window.__ytScrollTracker) return;
-          const tracker = { scrolling: false, scrollEnds: 0, supported: "onscrollend" in window };
-          window.addEventListener("scroll", () => { tracker.scrolling = true; }, true);
+          const tracker = {
+            supported: "onscrollend" in window,
+            pageShows: 0,
+            pageVisible: false,
+            persisted: false,
+            scrolls: 0,
+            scrollEnds: 0,
+            wheelPending: false,
+            wheelScrolling: false,
+            wheelOrigin: null,
+            wheelScrollEnds: 0,
+          };
+          const clearWheel = () => {
+            tracker.wheelPending = false;
+            tracker.wheelScrolling = false;
+            tracker.wheelOrigin = null;
+          };
+          window.addEventListener("pageshow", (event) => {
+            tracker.pageShows += 1;
+            tracker.pageVisible = true;
+            tracker.persisted = Boolean(event.persisted);
+            clearWheel();
+          });
+          window.addEventListener("pagehide", () => {
+            tracker.pageVisible = false;
+            clearWheel();
+          });
+          window.addEventListener("scroll", () => {
+            tracker.scrolls += 1;
+            if (tracker.wheelPending) tracker.wheelScrolling = true;
+          }, true);
           window.addEventListener("scrollend", () => {
-            tracker.scrolling = false;
             tracker.scrollEnds += 1;
+            if (tracker.wheelPending) {
+              const origin = tracker.wheelOrigin;
+              if (!origin || scrollX !== origin.x || scrollY !== origin.y) {
+                tracker.wheelScrollEnds += 1;
+                clearWheel();
+              }
+            } else {
+              tracker.wheelScrolling = false;
+            }
           }, true);
           window.__ytScrollTracker = tracker;
         });
@@ -296,70 +334,109 @@ for (const { deviceScale, sizes } of [
         await renderer.preparePage(session);
         assert.equal(await page.evaluate(() => devicePixelRatio), deviceScale, `${label} device scale`);
 
-        const readState = () => page.evaluate(() => ({
-          x: scrollX,
-          y: scrollY,
-          maxX: document.documentElement.scrollWidth - innerWidth,
-          maxY: document.documentElement.scrollHeight - innerHeight,
-          w: innerWidth,
-          h: innerHeight,
-          scrolling: Boolean(window.__ytScrollTracker?.scrolling),
-          scrollEnds: Number(window.__ytScrollTracker?.scrollEnds || 0),
-        }));
-        const settle = async ({ waitForScrollEndAfter = null, previousPos = null } = {}) => {
-          if (waitForScrollEndAfter !== null) {
-            await page.waitForFunction(({ prevEnds, prevPos }) => {
+        const settle = async ({ waitForWheelEndAfter = null, previousPos = null, expectedPath = null } = {}) => {
+          if (waitForWheelEndAfter !== null) {
+            await page.waitForFunction(({ prevWheelEnds, prevPos }) => {
               const tracker = window.__ytScrollTracker;
               const moved = !prevPos || scrollX !== prevPos.x || scrollY !== prevPos.y;
-              const ended = !tracker?.supported || (tracker.scrollEnds > prevEnds && !tracker.scrolling);
+              const ended = !tracker?.supported || (
+                tracker.wheelScrollEnds > prevWheelEnds
+                && !tracker.wheelPending
+                && !tracker.wheelScrolling
+              );
               return moved && ended;
-            }, { prevEnds: waitForScrollEndAfter, prevPos: previousPos }, { timeout: 3000 });
+            }, { prevWheelEnds: waitForWheelEndAfter, prevPos: previousPos }, { timeout: 3000 });
           } else {
-            await page.waitForFunction(
-              () => !window.__ytScrollTracker?.supported || !window.__ytScrollTracker?.scrolling,
-              undefined,
-              { timeout: 3000 },
-            );
+            await page.waitForFunction((targetPath) => {
+              const tracker = window.__ytScrollTracker;
+              const pathOk = !targetPath || location.pathname === targetPath;
+              const lifecycleReady = document.readyState === "complete"
+                && Boolean(tracker?.pageShows > 0)
+                && Boolean(tracker?.pageVisible);
+              const wheelIdle = !tracker?.supported || (!tracker?.wheelPending && !tracker?.wheelScrolling);
+              return pathOk && lifecycleReady && wheelIdle;
+            }, expectedPath, { timeout: 3000 });
           }
 
           let previous = "";
           let settled = null;
+          let lastSample = null;
+          let lastViewport = null;
           for (let i = 0; i < 40; i += 1) {
-            const sample = await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve({
-              x: scrollX,
-              y: scrollY,
-              maxX: document.documentElement.scrollWidth - innerWidth,
-              maxY: document.documentElement.scrollHeight - innerHeight,
-              w: innerWidth,
-              h: innerHeight,
-              scrolling: Boolean(window.__ytScrollTracker?.scrolling),
-              scrollEnds: Number(window.__ytScrollTracker?.scrollEnds || 0),
-            })))));
-            const key = `${sample.x},${sample.y},${sample.scrollEnds}`;
-            if (!sample.scrolling && key === previous) {
+            const sample = await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => {
+              const tracker = window.__ytScrollTracker;
+              resolve({
+                path: location.pathname,
+                x: scrollX,
+                y: scrollY,
+                maxX: document.documentElement.scrollWidth - innerWidth,
+                maxY: document.documentElement.scrollHeight - innerHeight,
+                w: innerWidth,
+                h: innerHeight,
+                readyState: document.readyState,
+                pageShows: Number(tracker?.pageShows || 0),
+                pageVisible: Boolean(tracker?.pageVisible),
+                persisted: Boolean(tracker?.persisted),
+                scrollEndSupported: Boolean(tracker?.supported),
+                scrolls: Number(tracker?.scrolls || 0),
+                scrollEnds: Number(tracker?.scrollEnds || 0),
+                wheelPending: Boolean(tracker?.wheelPending),
+                wheelScrolling: Boolean(tracker?.wheelScrolling),
+                wheelScrollEnds: Number(tracker?.wheelScrollEnds || 0),
+              });
+            }))));
+            const key = `${sample.path},${sample.x},${sample.y},${sample.maxX},${sample.maxY},${sample.w},${sample.h},${sample.pageShows},${sample.scrolls},${sample.scrollEnds}`;
+            const ready = (!expectedPath || sample.path === expectedPath)
+              && sample.readyState === "complete"
+              && sample.pageShows > 0
+              && sample.pageVisible
+              && (!sample.scrollEndSupported || (!sample.wheelPending && !sample.wheelScrolling));
+            if (ready && key === previous) {
               const metrics = await target.send("Page.getLayoutMetrics");
               const viewport = metrics?.cssVisualViewport || metrics?.visualViewport || {};
               const pageX = Number(viewport.pageX || 0);
               const pageY = Number(viewport.pageY || 0);
+              lastViewport = { pageX, pageY };
               if (Math.abs(pageX - sample.x) <= 0.5 && Math.abs(pageY - sample.y) <= 0.5) {
                 settled = sample;
                 break;
               }
             }
+            lastSample = sample;
             previous = key;
           }
-          assert.ok(settled, `${label} scroll/viewport did not settle`);
+          assert.ok(
+            settled,
+            `${label} scroll/viewport did not settle (sample=${JSON.stringify(lastSample)}, viewport=${JSON.stringify(lastViewport)})`,
+          );
           return settled;
         };
         const wheel = async (dx, dy) => {
-          const before = await readState();
-          const expectsScroll = (dy > 0 && before.y < before.maxY)
-            || (dy < 0 && before.y > 0)
-            || (dx > 0 && before.x < before.maxX)
-            || (dx < 0 && before.x > 0);
+          const before = await page.evaluate(({ deltaX, deltaY }) => {
+            const x = scrollX;
+            const y = scrollY;
+            const maxX = document.documentElement.scrollWidth - innerWidth;
+            const maxY = document.documentElement.scrollHeight - innerHeight;
+            const expectsScroll = (deltaY > 0 && y < maxY)
+              || (deltaY < 0 && y > 0)
+              || (deltaX > 0 && x < maxX)
+              || (deltaX < 0 && x > 0);
+            const tracker = window.__ytScrollTracker;
+            if (tracker?.supported && expectsScroll) {
+              tracker.wheelPending = true;
+              tracker.wheelScrolling = false;
+              tracker.wheelOrigin = { x, y };
+            }
+            return {
+              x,
+              y,
+              expectsScroll,
+              wheelScrollEnds: Number(tracker?.wheelScrollEnds || 0),
+            };
+          }, { deltaX: dx, deltaY: dy });
           await renderer.input(label, { type: "scroll", x: 0.5, y: 0.5, dx, dy });
-          return settle(expectsScroll
-            ? { waitForScrollEndAfter: before.scrollEnds, previousPos: { x: before.x, y: before.y } }
+          return settle(before.expectsScroll
+            ? { waitForWheelEndAfter: before.wheelScrollEnds, previousPos: { x: before.x, y: before.y } }
             : {});
         };
         const frame = async () => {
@@ -417,7 +494,7 @@ for (const { deviceScale, sizes } of [
         };
 
         // Top, then trusted wheel scrolls through the real input queue.
-        let state = await settle();
+        let state = await settle({ expectedPath: "/tall" });
         assert.equal(state.y, 0);
         await expectVertical(state, "top");
         state = await wheel(0, 270);
@@ -449,7 +526,7 @@ for (const { deviceScale, sizes } of [
         assert.ok(state.y > 0);
         await renderer.navigate(label, { url: `${ORIGIN}/wide` });
         await page.waitForURL(`${ORIGIN}/wide`);
-        state = await settle();
+        state = await settle({ expectedPath: "/wide" });
         assert.deepEqual([state.x, state.y], [0, 0]);
         await expectHorizontal(state, "navigated");
 
@@ -467,9 +544,13 @@ for (const { deviceScale, sizes } of [
         // History back restores whatever scroll position Chrome chooses; frames follow it.
         await page.goBack();
         await page.waitForURL(`${ORIGIN}/tall`);
-        state = await settle();
+        state = await settle({ expectedPath: "/tall" });
+        assert.equal(state.x, 0, `${label} history back horizontal offset`);
+        assert.ok(state.y >= 0 && state.y <= state.maxY && state.maxY > 0, `${label} history back restored viewport in bounds`);
         await expectVertical(state, "history back");
+        const restoredY = state.y;
         state = await wheel(0, 270);
+        assert.ok(state.y > restoredY, `${label} wheel scrolled further after history back`);
         await expectVertical(state, "scroll after history back");
 
         await context.close();
