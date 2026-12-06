@@ -11,6 +11,7 @@ const PHASES=new Set(['idle','playing','paused','buffering','ended','failed','ne
 const MODES=new Set(['native','in_page','none','unknown']);
 const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const PREVIEW_ACTION='preview_search';
+const PREVIEW_MAX_POLLS=30;
 // Only explicit, locally parsed "play <title>" commands may skip Codex
 // candidate selection. Require a strong literal match to the FIRST ranked
 // result; ambiguous titles, generic searches, and assistant-generated plans
@@ -268,15 +269,16 @@ export function createTeslaMonLocalPlayer({
   }
   // An accepted play action only selects a stream. Watch the SAME browser
   // tab for actual advancing video frames without blocking voice commands.
-  async function observe(mediaId,{attempts=12,intervalMs=1000,isCurrent=()=>true,preview=false,signal}={}){
+  async function observe(mediaId,{attempts=12,intervalMs=1000,isCurrent=()=>true,preview=false,signal,onBufferingChange}={}){
     if(!VIDEO.test(mediaId)||typeof isCurrent!=='function')
       return fail('invalid_playback_observation');
     let player;
     try{player=getPlayer();}catch{return fail('local_player_not_ready','offline');}
     if(!player||typeof player.get_player_state!=='function')
       return fail('local_player_not_ready','offline');
-    let priorFrames=null;
-    for(let n=0;n<attempts;n++){
+    const initialLimit=preview?Math.min(attempts,PREVIEW_MAX_POLLS):attempts;
+    let priorFrames=null,buffering=false,limit=initialLimit;
+    for(let n=0;n<limit;n++){
       await sleep(intervalMs,signal);
       if(signal?.aborted||!isCurrent())return fail('playback_superseded','uncertain');
       let state;
@@ -287,15 +289,30 @@ export function createTeslaMonLocalPlayer({
         return fail('needs_user_gesture','needs_user_gesture');
       if(state.playback_phase==='failed'||state.playback_phase==='needs_user_gesture')
         return fail('playback_stream_failed');
+      const bufferedMjpeg=state.mode==='buffered_mjpeg';
+      const frames=preview?state.rendered_frames:Number(state.rendered_frames);
       if(state.playback_phase==='playing'){
-        if(state.mode!=='buffered_mjpeg')
+        if(!bufferedMjpeg)
           return {status:'observed',playbackPhase:'playing'};
-        const frames=Number(state.rendered_frames);
         if(Number.isFinite(frames)&&frames>0&&priorFrames!==null&&frames>priorFrames)
           return {status:'observed',playbackPhase:'playing'};
       }
-      if(state.mode==='buffered_mjpeg'&&Number.isFinite(Number(state.rendered_frames)))
-        priorFrames=Number(state.rendered_frames);
+      if(bufferedMjpeg&&Number.isFinite(frames))priorFrames=frames;
+      else if(preview)priorFrames=null;
+      if(preview){
+        const waiting=state.playback_phase==='buffering'||
+          (bufferedMjpeg&&state.playback_phase==='playing');
+        if(waiting!==buffering){
+          buffering=waiting;
+          onBufferingChange?.(buffering);
+        }
+        // Keep the initial budget. Extend it only while this preview is
+        // buffering or its MJPEG frame counter has yet to advance.
+        if(n+1>=initialLimit){
+          if(!waiting)break;
+          limit=PREVIEW_MAX_POLLS;
+        }
+      }
     }
     return fail('playback_not_confirmed','uncertain');
   }
