@@ -259,6 +259,20 @@ for (const { deviceScale, sizes } of [
           if (url.origin !== ORIGIN || !PAGES[url.pathname]) return route.abort();
           return route.fulfill({ contentType: "text/html", body: PAGES[url.pathname] });
         });
+        // Track DOM scroll lifecycle so wheel readiness waits for Chromium's
+        // scroll animation and macOS elastic overscroll bounce-back to finish;
+        // scrollY and Page.getLayoutMetrics clamp to maxY while the compositor
+        // is still rubber-banding past the edge.
+        await context.addInitScript(() => {
+          if (window.__ytScrollTracker) return;
+          const tracker = { scrolling: false, scrollEnds: 0, supported: "onscrollend" in window };
+          window.addEventListener("scroll", () => { tracker.scrolling = true; }, true);
+          window.addEventListener("scrollend", () => {
+            tracker.scrolling = false;
+            tracker.scrollEnds += 1;
+          }, true);
+          window.__ytScrollTracker = tracker;
+        });
         const page = await context.newPage();
         await page.goto(`${ORIGIN}/tall`);
         const target = await context.newCDPSession(page);
@@ -282,21 +296,71 @@ for (const { deviceScale, sizes } of [
         await renderer.preparePage(session);
         assert.equal(await page.evaluate(() => devicePixelRatio), deviceScale, `${label} device scale`);
 
-        const settle = async () => {
-          let previous = "";
-          for (let i = 0; i < 40; i += 1) {
-            const now = await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(`${scrollX},${scrollY}`)))));
-            if (now === previous) break;
-            previous = now;
+        const readState = () => page.evaluate(() => ({
+          x: scrollX,
+          y: scrollY,
+          maxX: document.documentElement.scrollWidth - innerWidth,
+          maxY: document.documentElement.scrollHeight - innerHeight,
+          w: innerWidth,
+          h: innerHeight,
+          scrolling: Boolean(window.__ytScrollTracker?.scrolling),
+          scrollEnds: Number(window.__ytScrollTracker?.scrollEnds || 0),
+        }));
+        const settle = async ({ waitForScrollEndAfter = null, previousPos = null } = {}) => {
+          if (waitForScrollEndAfter !== null) {
+            await page.waitForFunction(({ prevEnds, prevPos }) => {
+              const tracker = window.__ytScrollTracker;
+              const moved = !prevPos || scrollX !== prevPos.x || scrollY !== prevPos.y;
+              const ended = !tracker?.supported || (tracker.scrollEnds > prevEnds && !tracker.scrolling);
+              return moved && ended;
+            }, { prevEnds: waitForScrollEndAfter, prevPos: previousPos }, { timeout: 3000 });
+          } else {
+            await page.waitForFunction(
+              () => !window.__ytScrollTracker?.supported || !window.__ytScrollTracker?.scrolling,
+              undefined,
+              { timeout: 3000 },
+            );
           }
-          return page.evaluate(() => ({
-            x: scrollX, y: scrollY, maxX: document.documentElement.scrollWidth - innerWidth,
-            maxY: document.documentElement.scrollHeight - innerHeight, w: innerWidth, h: innerHeight,
-          }));
+
+          let previous = "";
+          let settled = null;
+          for (let i = 0; i < 40; i += 1) {
+            const sample = await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve({
+              x: scrollX,
+              y: scrollY,
+              maxX: document.documentElement.scrollWidth - innerWidth,
+              maxY: document.documentElement.scrollHeight - innerHeight,
+              w: innerWidth,
+              h: innerHeight,
+              scrolling: Boolean(window.__ytScrollTracker?.scrolling),
+              scrollEnds: Number(window.__ytScrollTracker?.scrollEnds || 0),
+            })))));
+            const key = `${sample.x},${sample.y},${sample.scrollEnds}`;
+            if (!sample.scrolling && key === previous) {
+              const metrics = await target.send("Page.getLayoutMetrics");
+              const viewport = metrics?.cssVisualViewport || metrics?.visualViewport || {};
+              const pageX = Number(viewport.pageX || 0);
+              const pageY = Number(viewport.pageY || 0);
+              if (Math.abs(pageX - sample.x) <= 0.5 && Math.abs(pageY - sample.y) <= 0.5) {
+                settled = sample;
+                break;
+              }
+            }
+            previous = key;
+          }
+          assert.ok(settled, `${label} scroll/viewport did not settle`);
+          return settled;
         };
         const wheel = async (dx, dy) => {
+          const before = await readState();
+          const expectsScroll = (dy > 0 && before.y < before.maxY)
+            || (dy < 0 && before.y > 0)
+            || (dx > 0 && before.x < before.maxX)
+            || (dx < 0 && before.x > 0);
           await renderer.input(label, { type: "scroll", x: 0.5, y: 0.5, dx, dy });
-          return settle();
+          return settle(expectsScroll
+            ? { waitForScrollEndAfter: before.scrollEnds, previousPos: { x: before.x, y: before.y } }
+            : {});
         };
         const frame = async () => {
           const chunks = [];
@@ -368,7 +432,9 @@ for (const { deviceScale, sizes } of [
         const bottom = await expectVertical(state, "bottom");
         const endStart = END_TOP - state.y;
         assert.equal(bottom[height - 6], "END", `${label} END marker at the bottom edge: ${bottom.slice(endStart - 2, endStart + 4).join(",")} … ${bottom.slice(height - 12).join(",")}`);
-        assert.ok(bottom.slice(endStart + 6, height - 4).every((name) => name === "END"), `${label} END marker spans its rows`);
+        const endSpan = bottom.slice(endStart + 6, height - 4);
+        const badEndIndex = endSpan.findIndex((name) => name !== "END");
+        assert.equal(badEndIndex, -1, `${label} END marker spans its rows (first mismatch at y=${endStart + 6 + badEndIndex}: ${endSpan[badEndIndex]}, tail=${bottom.slice(height - 12).join(",")})`);
 
         // Partway back up, then all the way back to the top.
         state = await wheel(0, -270);
