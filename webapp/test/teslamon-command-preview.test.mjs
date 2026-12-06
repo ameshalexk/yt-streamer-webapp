@@ -179,7 +179,7 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
   const document = Object.assign(new EventTarget(), {body, hidden: false,
     createElement: () => pet, querySelector: () => null});
   const events = new EventTarget();
-  const requests = [], matches = [], lookups = [], plays = [], tracks = [], transcripts = [], plans = [], books = [], controls = [];
+  const requests = [], matches = [], lookups = [], plays = [], playCalls = [], tracks = [], transcripts = [], plans = [], books = [], controls = [];
   const ui = {aura: null, panel: null};
   const expansions = [];
   let phase = 'standby', entry = 0, active = false, revision = 0, recorderStarts = 0, monitor;
@@ -288,6 +288,7 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
         if(action==='play_media'){
           assert.equal(options.signal.aborted, false);
           plays.push(args.media_id);
+          playCalls.push({media_id:args.media_id, options});
           setRevision(options.signal);
           playerState = {...initialPlayer, media_id:args.media_id,
             playback_phase:blockAutoplay?'needs_user_gesture':'buffering'};
@@ -334,7 +335,7 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
   vm.runInContext(petSource, context, {filename:'teslamon-pet.js'});
   if(panel)$('#tmFace').dispatchEvent(new Event('click'));
   await flush();
-  const f = {clock, ui, requests, tracks, matches, lookups, plays, transcripts, plans, books, controls, expansions, $, grant,
+  const f = {clock, ui, requests, tracks, matches, lookups, plays, playCalls, transcripts, plans, books, controls, expansions, $, grant,
     get view(){ return panel ? ui.panel : ui.aura; },
     get recorderStarts(){ return recorderStarts; },
     get monitor(){ return monitor; },
@@ -664,3 +665,195 @@ test('manual playback during the offer wins before the countdown or a stale Play
   assert.equal(f.view,null);
   assert.deepEqual(f.plays,[]);
 });
+
+test('Other matches stops the countdown immediately and allows exactly one pinned choice', () => {
+  const f = fixture();
+  const second = {title: 'Second match', creator: 'MKBHD', media_id: 'second12345'};
+  const third = {title: 'Third match', creator: 'MKBHD', media_id: 'third123456'};
+  const fourth = {title: 'Fourth match', creator: 'MKBHD', media_id: 'fourth12345'};
+  const committed = [];
+  const attempt = f.command.begin({});
+  f.command.offer(attempt, newest, chosen => committed.push(chosen.media_id), () => f.command.cancel(), {
+    alternates: [second, third, fourth],
+  });
+  assert.equal(f.view.seconds, 5);
+  assert.equal(typeof f.view.onShowAlternates, 'function');
+  const stalePlay = f.view.onPlay;
+  f.clock.advance(4999);
+  f.view.onShowAlternates();
+  assert.equal(f.view.seconds, null);
+  assert.equal(f.view.onPlay, null);
+  assert.equal(f.view.onShowAlternates, null);
+  assert.deepEqual(f.view.choices.map(c => c.candidate.media_id), [newest.media_id, second.media_id, third.media_id]);
+  stalePlay();
+  f.clock.advance(30_000);
+  assert.deepEqual(committed, []);
+  const [pickFirst, pickSecond, pickThird] = f.view.choices.map(c => c.onSelect);
+  pickSecond();
+  pickSecond();
+  pickFirst();
+  pickThird();
+  assert.deepEqual(committed, [second.media_id]);
+  assert.equal(f.view.candidate, second);
+  assert.equal(f.view.choices, null);
+  assert.equal(f.view.message, 'Waiting for playback…');
+});
+
+test('offerChoices never auto-plays and rejects repeated or stale choice clicks', () => {
+  const f = fixture();
+  const optA = {title: 'AirPods Max Review', creator: 'MKBHD', media_id: 'airpods0001'};
+  const optB = {title: 'AirPods Pro 2 Review', creator: 'MKBHD', media_id: 'airpods0002'};
+  const committed = [];
+  const first = f.command.begin({});
+  f.command.offerChoices(first, [optA, optB], chosen => committed.push(chosen.media_id), () => f.command.cancel());
+  assert.equal(f.view.seconds, null);
+  assert.equal(f.view.onPlay, null);
+  assert.equal(f.view.retryLabel, 'Retry');
+  const staleChoice = f.view.choices[0].onSelect;
+  f.clock.advance(60_000);
+  assert.deepEqual(committed, []);
+  f.hide();
+  staleChoice();
+  assert.deepEqual(committed, []);
+  f.show();
+  const second = f.command.begin({});
+  f.command.offerChoices(second, [optA, optB], chosen => committed.push(chosen.media_id), () => f.command.cancel());
+  staleChoice();
+  assert.deepEqual(committed, []);
+  const [chooseA, chooseB] = f.view.choices.map(c => c.onSelect);
+  chooseB();
+  chooseA();
+  chooseB();
+  assert.deepEqual(committed, [optB.media_id]);
+});
+
+for(const panel of [false,true]){
+  test(`${panel?'panel':'Aura'} latest MKBHD strong match keeps 5s countdown and Other matches selects an alternate pinned video`,async()=>{
+    const f=await petFixture({panel});
+    const pin1={id:'mkbhd-1'},pin2={id:'mkbhd-2'},pin3={id:'mkbhd-3'},pin4={id:'mkbhd-4'};
+    const item1={title:'Newest MKBHD Upload',creator:'Marques Brownlee',media_id:'mkbhdnew001',adapterPin:pin1};
+    const item2={title:'Previous MKBHD Upload',creator:'MKBHD',media_id:'mkbhdold002',adapterPin:pin2};
+    const item3={title:'Earlier MKBHD Upload',creator:'Marques Brownlee',media_id:'mkbhdold003',adapterPin:pin3};
+    const item4={title:'Fourth MKBHD Upload',creator:'MKBHD',media_id:'mkbhdold004',adapterPin:pin4};
+    await f.record();
+    await f.completeTranscript(0,reportedPhrase);
+    assert.equal(f.lookups[0].args.source,'latest_mkbhd');
+    f.lookups[0].resolve(results(
+      {title:'[Video unavailable]',creator:'MKBHD',media_id:'unavail0001'},
+      {title:'Other Channel Latest',creator:'Other Tech',media_id:'othertech01'},
+      item1,item2,item3,item4
+    ));
+    await flush();
+    assert.equal(f.view.candidate.media_id,item1.media_id);
+    assert.equal(f.view.seconds,5);
+    assert.equal(typeof f.view.onShowAlternates,'function');
+    const stalePlay=f.view.onPlay;
+    f.clock.advance(4999);
+    assert.deepEqual(f.plays,[]);
+    f.view.onShowAlternates();
+    assert.equal(f.view.seconds,null);
+    assert.equal(f.view.onPlay,null);
+    assert.deepEqual(f.view.choices.map(c=>c.candidate.media_id),[item1.media_id,item2.media_id,item3.media_id]);
+    stalePlay();
+    f.clock.advance(20_000);await flush();
+    assert.deepEqual(f.plays,[]);
+    const [select1,select2,select3]=f.view.choices.map(c=>c.onSelect);
+    select2();select2();select1();select3();
+    await flush();
+    assert.deepEqual(f.plays,[item2.media_id]);
+    assert.equal(f.playCalls[0].options.previewPin,pin2);
+    assert.equal(f.view.candidate.media_id,item2.media_id);
+    assert.equal(f.view.choices,null);
+    f.updatePlayback({playback_phase:'playing'});
+    await f.poll(1);
+    assert.equal(f.view,null);
+    assert.deepEqual(f.expansions,[item2.media_id]);
+    assert.equal(f.lookups.length,1);
+  });
+}
+
+for(const panel of [false,true]){
+  test(`${panel?'panel':'Aura'} ambiguous grounded matches never auto-play and commit one exact choice with Tap Play recovery`,async()=>{
+    const f=await petFixture({panel,blockAutoplay:true});
+    const pin1={id:'ap-1'},pin2={id:'ap-2'},pin3={id:'ap-3'};
+    const ap1={title:'AirPods Max Review',creator:'MKBHD',media_id:'airpods0001',adapterPin:pin1};
+    const ap2={title:'AirPods Pro 2 Review',creator:'Marques Brownlee',media_id:'airpods0002',adapterPin:pin2};
+    const ap3={title:'AirPods 4 First Look',creator:'MKBHD',media_id:'airpods0003',adapterPin:pin3};
+    const ap4={title:'AirPods 3 Impressions',creator:'MKBHD',media_id:'airpods0004'};
+    await f.record();
+    await f.completeTranscript(0,'Play MKBHD AirPods');
+    f.lookups[0].resolve(results(
+      {title:'Phone review',creator:'MKBHD',media_id:'unrelated01'},
+      {title:'Video unavailable',creator:'MKBHD',media_id:'unavail0002'},
+      ap1,ap2,ap3,ap4
+    ));
+    await flush();
+    assert.equal(f.view.candidate,null);
+    assert.equal(f.view.seconds,null);
+    assert.equal(f.view.onPlay,null);
+    assert.equal(f.view.retryLabel,'Retry');
+    assert.deepEqual(f.view.choices.map(c=>c.candidate.media_id),[ap1.media_id,ap2.media_id,ap3.media_id]);
+    f.clock.advance(30_000);await flush();
+    assert.deepEqual(f.plays,[]);
+    const [pick1,pick2,pick3]=f.view.choices.map(c=>c.onSelect);
+    pick2();pick2();pick1();pick3();
+    await flush();
+    assert.deepEqual(f.plays,[ap2.media_id]);
+    assert.equal(f.playCalls[0].options.previewPin,pin2);
+    await f.poll(1);
+    assert.equal(f.view.playLabel,'Tap Play');
+    assert.equal(f.view.candidate.media_id,ap2.media_id);
+    f.view.onPlay();
+    await flush();
+    await f.poll(1);
+    assert.deepEqual(f.controls,['resume_preview']);
+    assert.equal(f.view,null);
+    assert.deepEqual(f.expansions,[ap2.media_id]);
+    assert.equal(f.lookups.length,1);
+    assert.deepEqual(f.plays,[ap2.media_id]);
+  });
+}
+
+for(const [label,items] of [
+  ['empty results',[]],
+  ['video unavailable only',[{title:'[Video unavailable]',creator:'MKBHD',media_id:'unavail0001'}]],
+  ['unrelated mismatches',[{title:'Cooking pasta',creator:'Chef',media_id:'cooking0001'}]],
+]){
+  test(`${label} fall back to Retry with no choices and no playback`,async()=>{
+    const f=await petFixture();
+    await f.record();
+    await f.completeTranscript(0,'Play MKBHD AirPods');
+    f.lookups[0].resolve(results(...items));
+    await flush();
+    assert.equal(f.view.choices,null);
+    assert.equal(f.view.onShowAlternates,null);
+    assert.equal(f.view.onPlay,null);
+    assert.equal(f.view.seconds,null);
+    assert.equal(f.view.retryLabel,'Retry');
+    assert.deepEqual(f.plays,[]);
+    f.view.onRetry();
+    assert.equal(f.requests.length,2);
+  });
+}
+
+for(const invalidation of ['manual','retry','hide','pagehide','dismiss']){
+  test(`stale choice clicks after ${invalidation} stay completely inert`,async()=>{
+    const f=await petFixture();
+    const ap1={title:'AirPods Max Review',creator:'MKBHD',media_id:'airpods0001',adapterPin:{id:1}};
+    const ap2={title:'AirPods Pro 2 Review',creator:'MKBHD',media_id:'airpods0002',adapterPin:{id:2}};
+    await f.record();
+    await f.completeTranscript(0,'Play MKBHD AirPods');
+    f.lookups[0].resolve(results(ap1,ap2));
+    await flush();
+    const staleSelect=f.view.choices[1].onSelect;
+    if(invalidation==='manual')f.manualPlayback();
+    if(invalidation==='retry')f.view.onRetry();
+    if(invalidation==='hide')f.hide();
+    if(invalidation==='pagehide')f.pagehide();
+    if(invalidation==='dismiss')f.dismiss();
+    staleSelect();
+    f.clock.advance(10_000);await flush();
+    assert.deepEqual(f.plays,[]);
+    assert.deepEqual(f.expansions,[]);
+  });
+}

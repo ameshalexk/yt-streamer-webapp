@@ -64,7 +64,7 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
     }
     const button=event.target.closest?.('button');
     if(event.key==='Tab'){
-      const stops=[root,...root.querySelectorAll('.tmcp-actions button:not([hidden])')]
+      const stops=[root,...root.querySelectorAll('.tmcp-choices button:not([hidden]), .tmcp-actions button:not([hidden])')]
         .filter(node=>!node.closest('[hidden]'));
       const index=stops.indexOf(doc.activeElement);
       const next=(index+(event.shiftKey?-1:1)+stops.length)%stops.length;
@@ -306,13 +306,18 @@ export function createTeslaMonCommandPreviewView({container}={}){
   const title=doc.createElement('strong');title.className='tmcp-title';
   const creator=doc.createElement('span');creator.className='tmcp-creator';
   candidate.append(title,creator);
+  const choicesEl=doc.createElement('div');choicesEl.className='tmcp-choices';
+  choicesEl.setAttribute('role','group');choicesEl.setAttribute('aria-label','Video matches');
+  choicesEl.hidden=true;
   const countdown=doc.createElement('p');countdown.className='tmcp-countdown';
   const actions=doc.createElement('div');actions.className='tmcp-actions';
   const play=doc.createElement('button');play.type='button';play.className='tmcp-play';
+  const alternates=doc.createElement('button');alternates.type='button';alternates.className='tmcp-alternates';
   const retry=doc.createElement('button');retry.type='button';retry.className='tmcp-retry';
-  actions.append(play,retry);container.replaceChildren(heading,transcript,progress,candidate,countdown,actions);
-  let latest=null;
+  actions.append(play,retry);container.replaceChildren(heading,transcript,progress,candidate,choicesEl,countdown,actions);
+  let latest=null,renderedChoices=null;
   play.addEventListener('click',()=>latest?.onPlay?.());
+  alternates.addEventListener('click',()=>latest?.onShowAlternates?.());
   retry.addEventListener('click',()=>latest?.onRetry?.());
   const write=(node,text)=>{if(node.textContent!==text)node.textContent=text;};
   return function render(view){
@@ -327,12 +332,47 @@ export function createTeslaMonCommandPreviewView({container}={}){
     write(title,String(item.title||''));
     write(creator,String(item.creator||''));
     candidate.hidden=!item.title&&!item.creator;
+    const nextChoices=Array.isArray(view.choices)&&view.choices.length?view.choices:null;
+    if(nextChoices!==renderedChoices){
+      renderedChoices=nextChoices;
+      if(nextChoices){
+        const nodes=nextChoices.slice(0,3).map(choice=>{
+          const choiceItem=choice?.candidate||{};
+          const choiceTitle=String(choiceItem.title||'');
+          const choiceCreator=String(choiceItem.creator||'');
+          const button=doc.createElement('button');
+          button.type='button';button.className='tmcp-choice';
+          button.setAttribute('aria-label',choiceCreator?`Play ${choiceTitle} by ${choiceCreator}`:`Play ${choiceTitle}`);
+          const t=doc.createElement('strong');t.className='tmcp-title';t.textContent=choiceTitle;
+          button.append(t);
+          if(choiceCreator){
+            const c=doc.createElement('span');c.className='tmcp-creator';c.textContent=choiceCreator;
+            button.append(c);
+          }
+          button.addEventListener('click',()=>{if(latest?.choices===nextChoices)choice?.onSelect?.();});
+          return button;
+        });
+        choicesEl.replaceChildren(...nodes);
+        choicesEl.hidden=false;
+      }else{
+        choicesEl.hidden=true;
+        if(choicesEl.childElementCount)choicesEl.replaceChildren();
+      }
+    }
     const seconds=view.seconds;
     write(countdown,seconds==null?'':`Fullscreen in ${seconds} ${seconds===1?'second':'seconds'}`);
     countdown.hidden=seconds==null;
     write(play,view.playLabel||'Play now');
+    write(alternates,view.alternatesLabel||'Other matches');
     write(retry,view.retryLabel||'Stop & retry');
-    play.hidden=typeof view.onPlay!=='function';retry.hidden=typeof view.onRetry!=='function';
-    actions.hidden=play.hidden&&retry.hidden;
+    play.hidden=typeof view.onPlay!=='function';
+    const hasAlternates=typeof view.onShowAlternates==='function';
+    if(hasAlternates){
+      if(alternates.parentNode!==actions)actions.insertBefore(alternates,retry);
+    }else if(alternates.parentNode){
+      alternates.remove();
+    }
+    retry.hidden=typeof view.onRetry!=='function';
+    actions.hidden=play.hidden&&!hasAlternates&&retry.hidden;
   };
 }
