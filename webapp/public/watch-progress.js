@@ -13,6 +13,11 @@
     return position;
   }
 
+  function isStaleSessionError(error) {
+    if (error?.status === 409 || error?.status === 404) return true;
+    return /playback session does not match|progress sequence must increase|history entry not found/i.test(error?.message || "");
+  }
+
   class Tracker {
     constructor({ record, update, capture, onSaved = () => {}, onError = () => {} }) {
       Object.assign(this, { record, update, capture, onSaved, onError });
@@ -70,7 +75,17 @@
       const payload = { ...snapshot, playbackSessionId: session.token, sequence: session.sequence++ };
       return this.enqueue(async () => {
         if (session.historyInvalidated || !session.entry || session.entry.isLive) return null;
-        const entry = await this.update(session.entry.id, payload, keepalive);
+        let entry;
+        try {
+          entry = await this.update(session.entry.id, payload, keepalive);
+        } catch (error) {
+          if (isStaleSessionError(error)) {
+            session.historyInvalidated = true;
+            if (this.session === session) this.session = null;
+            return null;
+          }
+          throw error;
+        }
         if (this.session === session) {
           session.entry = entry;
         }
