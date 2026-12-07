@@ -76,7 +76,13 @@ jobs:
         if: matrix.suite == 'all' || matrix.suite == 'core'
         working-directory: webapp
       - run: npm test
-        if: matrix.suite == 'all' || matrix.suite == 'core'
+        if: matrix.suite == 'all'
+        working-directory: webapp
+      - name: Run full Node tests serially on Intel macOS
+        if: matrix.suite == 'core'
+        # Concurrent browser and native subprocess fixtures timed out on
+        # hosted Intel runners. Run the same test files without contention.
+        run: node --test --test-concurrency=1 test/*.test.mjs
         working-directory: webapp
       - name: Smart Adaptive quality switch fixture (baseline and candidate)
         if: matrix.suite == 'all' || matrix.suite == 'core'
