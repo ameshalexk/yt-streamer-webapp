@@ -177,10 +177,11 @@
 #teslamonPet .tm-gemini-transcript p:last-child{margin-bottom:0}
 #teslamonPet .tm-gemini-transcript p[hidden]{display:none!important}
 
+/* Keep the fullscreen Voice dock clear of the bottom player transport bar and #fullscreenBtn. */
 .tm-fullscreen-talk {
   position: fixed;
   z-index: 2147482900;
-  bottom: max(12px, env(safe-area-inset-bottom));
+  top: max(12px, env(safe-area-inset-top));
   right: max(12px, env(safe-area-inset-right));
   min-height: 44px;
   padding: 8px 16px;
