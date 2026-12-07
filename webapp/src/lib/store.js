@@ -13,6 +13,7 @@ const MAX_BROWSER_HISTORY = 100;
 const GENERIC_BROWSER_TITLES = new Set(["real chrome", "chrome", "browser", "about:blank"]);
 
 let cache = null;
+let loadPromise = null;
 let writeChain = Promise.resolve();
 
 function id() {
@@ -107,25 +108,32 @@ async function ensureDirs() {
 
 async function load() {
   if (cache) return cache;
-  await ensureDirs();
-  try {
-    const raw = await fs.readFile(STORE_FILE, "utf8");
-    const parsed = JSON.parse(raw);
-    cache = { ...DEFAULT_DATA, ...parsed };
-    if (!Array.isArray(cache.playlists)) cache.playlists = [];
-    if (!Array.isArray(cache.savedEmbeds)) cache.savedEmbeds = [];
-    if (!Array.isArray(cache.watchHistory)) cache.watchHistory = [];
-    if (!Array.isArray(cache.browserHistory)) cache.browserHistory = [];
-    cache.version = DEFAULT_DATA.version;
-    if (dedupeItems(cache)) await persist();
-  } catch (err) {
-    if (err.code !== "ENOENT") {
-      console.error("[store] could not read store, starting fresh:", err.message);
-    }
-    cache = structuredClone(DEFAULT_DATA);
-    await persist();
+  if (!loadPromise) {
+    loadPromise = (async () => {
+      await ensureDirs();
+      try {
+        const raw = await fs.readFile(STORE_FILE, "utf8");
+        const parsed = JSON.parse(raw);
+        cache = { ...DEFAULT_DATA, ...parsed };
+        if (!Array.isArray(cache.playlists)) cache.playlists = [];
+        if (!Array.isArray(cache.savedEmbeds)) cache.savedEmbeds = [];
+        if (!Array.isArray(cache.watchHistory)) cache.watchHistory = [];
+        if (!Array.isArray(cache.browserHistory)) cache.browserHistory = [];
+        cache.version = DEFAULT_DATA.version;
+        if (dedupeItems(cache)) await persist();
+      } catch (err) {
+        if (err.code !== "ENOENT") {
+          console.error("[store] could not read store, starting fresh:", err.message);
+        }
+        cache = structuredClone(DEFAULT_DATA);
+        await persist();
+      }
+      return cache;
+    })().finally(() => {
+      loadPromise = null;
+    });
   }
-  return cache;
+  return loadPromise;
 }
 
 // Serialize writes so concurrent requests can't corrupt the file.

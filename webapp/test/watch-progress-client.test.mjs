@@ -721,3 +721,70 @@ test("Search Start over bypasses History and beats a delayed same-video Resume",
   assert.equal(records.length, 1);
   assert.equal(records[0][2].restartProgress, true);
 });
+
+test("Tracker invalidates superseded session on HTTP 409/404 and stops periodic save spam", async () => {
+  const { Tracker } = loadModule();
+  for (const failure of [
+    Object.assign(new Error("playback session does not match"), { status: 409 }),
+    new Error("playback session does not match"),
+    Object.assign(new Error("progress sequence must increase"), { status: 409 }),
+    Object.assign(new Error("history entry not found"), { status: 404 }),
+  ]) {
+    let updates = 0;
+    const errors = [];
+    let releaseFirst;
+    const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+    const tracker = new Tracker({
+      record: async (payload) => ({ id: payload.youtubeId, ...payload }),
+      update: async (_id, payload) => {
+        updates += 1;
+        if (updates === 1) {
+          await firstGate;
+          throw failure;
+        }
+        return payload;
+      },
+      capture: () => ({ positionSeconds: 42, duration: 200, isLive: false }),
+      onError: (error) => errors.push(error.message),
+    });
+
+    await tracker.begin({ youtubeId: "superseded-video" });
+    const session = tracker.session;
+    const firstSave = tracker.save();
+    const queuedSave = tracker.save();
+    releaseFirst();
+    assert.equal(await firstSave, null);
+    assert.equal(await queuedSave, null);
+    assert.equal(session.historyInvalidated, true);
+    assert.equal(tracker.session, null);
+    assert.equal(updates, 1, "queued save for invalidated session must not hit update");
+    assert.deepEqual(errors, [], "expected 409/404 invalidation must not spam onError");
+
+    // Subsequent periodic saves must be no-ops.
+    await tracker.save();
+    assert.equal(updates, 1);
+
+    // Starting a brand-new playback session still works cleanly.
+    await tracker.begin({ youtubeId: "superseded-video" });
+    await tracker.save();
+    assert.equal(updates, 2);
+  }
+});
+
+test("api.parse attaches HTTP status on non-OK JSON responses", async () => {
+  const start = app.indexOf("const api = {");
+  const end = app.indexOf("\nfunction reportPlaybackEvent", start);
+  assert.ok(start > -1 && end > start);
+  const context = vm.createContext({});
+  vm.runInContext(app.slice(start, end) + "\nthis.api = api;", context);
+  await assert.rejects(
+    context.api.parse({
+      ok: false,
+      status: 409,
+      statusText: "Conflict",
+      headers: { get: () => "application/json" },
+      text: async () => JSON.stringify({ error: "playback session does not match" }),
+    }),
+    (err) => err.status === 409 && err.message === "playback session does not match",
+  );
+});
