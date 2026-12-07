@@ -8,6 +8,7 @@ import * as capture from '../public/teslamon-capture.js';
 import * as awake from '../public/teslamon-wake-phrases.js';
 import * as book from '../public/teslamon-audiobook-command.js';
 import {createTeslaMonCommandPreview} from '../public/teslamon-command-preview.js';
+import {createTeslaMonCommandPreviewView} from '../public/teslamon-aura.js';
 
 function fakeClock() {
   let now = 0, nextId = 0;
@@ -339,6 +340,7 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
     get view(){ return panel ? ui.panel : ui.aura; },
     get recorderStarts(){ return recorderStarts; },
     get monitor(){ return monitor; },
+    setActiveElement(node){ document.activeElement = node; },
     press() { return panel ? panelCapture.start() : auraCallbacks.onHoldStart({entry}); },
     release() { return panel ? panelCapture.release() : auraCallbacks.onHoldEnd({entry}); },
     hide() { document.hidden = true;document.dispatchEvent(new Event('visibilitychange')); },
@@ -857,3 +859,156 @@ for(const invalidation of ['manual','retry','hide','pagehide','dismiss']){
     assert.deepEqual(f.expansions,[]);
   });
 }
+
+test('command preview preserves keyboard focus across Other matches, choice commit, and Play now without stealing external focus', () => {
+  class MiniNode extends EventTarget {
+    constructor(tag, doc) {
+      super();
+      this.tagName = tag.toUpperCase();
+      this.ownerDocument = doc;
+      this.parentNode = null;
+      this.children = [];
+      this.hidden = false;
+      this.className = '';
+      this.textContent = '';
+      this.attrs = new Map();
+      this.classList = {add: name => { if (!this.className.split(/\s+/).includes(name)) this.className = (this.className ? this.className + ' ' : '') + name; }};
+    }
+    get childElementCount() { return this.children.length; }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    append(...nodes) {
+      for (const node of nodes) {
+        if (node.parentNode) node.remove();
+        node.parentNode = this;
+        this.children.push(node);
+      }
+    }
+    insertBefore(node, ref) {
+      if (node.parentNode) node.remove();
+      node.parentNode = this;
+      const idx = this.children.indexOf(ref);
+      if (idx === -1) this.children.push(node);
+      else this.children.splice(idx, 0, node);
+    }
+    replaceChildren(...nodes) {
+      for (const child of this.children) {
+        child.parentNode = null;
+        if (child.contains(this.ownerDocument.activeElement)) this.ownerDocument.activeElement = this.ownerDocument.body;
+      }
+      this.children = [];
+      this.append(...nodes);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const list = this.parentNode.children;
+      const idx = list.indexOf(this);
+      if (idx !== -1) list.splice(idx, 1);
+      this.parentNode = null;
+      if (this.contains(this.ownerDocument.activeElement)) this.ownerDocument.activeElement = this.ownerDocument.body;
+    }
+    contains(target) {
+      for (let node = target; node; node = node.parentNode) if (node === this) return true;
+      return false;
+    }
+    closest(selector) {
+      if (selector !== '[hidden]') return null;
+      for (let node = this; node; node = node.parentNode) if (node.hidden) return node;
+      return null;
+    }
+    querySelector(selector) {
+      const match = node => {
+        if (selector === 'button:not([hidden])') return node.tagName === 'BUTTON' && !node.hidden;
+        if (selector.startsWith('.')) return node.className.split(/\s+/).includes(selector.slice(1));
+        return false;
+      };
+      const walk = root => {
+        for (const child of root.children) {
+          if (match(child)) return child;
+          const nested = walk(child);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      return walk(this);
+    }
+    focus() { this.ownerDocument.activeElement = this; }
+    click() { this.dispatchEvent(new Event('click')); }
+  }
+
+  const doc = {
+    body: null,
+    activeElement: null,
+    createElement(tag) { return new MiniNode(tag, doc); },
+  };
+  doc.body = new MiniNode('body', doc);
+  const external = doc.createElement('button');
+  const container = doc.createElement('div');
+  doc.body.append(external, container);
+  external.focus();
+
+  const clock = fakeClock();
+  const render = createTeslaMonCommandPreviewView({container});
+  const command = createTeslaMonCommandPreview({
+    render: (_, view) => render(view),
+    onEnd: () => {},
+    isVisible: () => true,
+    timers: clock,
+    now: clock.now,
+  });
+  const second = {title: 'Second match', creator: 'MKBHD', media_id: 'second12345'};
+  const committed = [];
+
+  // Initial offer must never steal focus from outside the preview.
+  const firstAttempt = command.begin({});
+  command.offer(firstAttempt, newest, chosen => committed.push(chosen.media_id), () => {}, {alternates: [second]});
+  assert.equal(doc.activeElement, external);
+
+  // Activating Other matches while focused moves focus to the first choice button.
+  const altBtn = container.querySelector('.tmcp-alternates');
+  altBtn.focus();
+  altBtn.click();
+  assert.equal(doc.activeElement?.className, 'tmcp-choice');
+  assert.equal(container.contains(doc.activeElement), true);
+
+  // Activating a choice moves focus to the remaining Stop & retry button.
+  doc.activeElement.click();
+  assert.equal(doc.activeElement?.className, 'tmcp-retry');
+  assert.equal(container.contains(doc.activeElement), true);
+  assert.deepEqual(committed, [newest.media_id]);
+
+  // Activating Play now while focused also moves focus to Stop & retry.
+  const secondAttempt = command.begin({});
+  command.offer(secondAttempt, newest, chosen => committed.push(chosen.media_id), () => {}, {alternates: [second]});
+  const playBtn = container.querySelector('.tmcp-play');
+  playBtn.focus();
+  playBtn.click();
+  assert.equal(doc.activeElement?.className, 'tmcp-retry');
+  assert.equal(container.contains(doc.activeElement), true);
+  assert.deepEqual(committed, [newest.media_id, newest.media_id]);
+});
+
+test('panel preview cancellation returns lost focus to the panel mic button instead of document body or text input', async () => {
+  const f = await petFixture({panel: true});
+  const previewEl = f.$('#tmPanelCommandPreview');
+  const micEl = f.$('#tmMic');
+  let micFocuses = 0;
+  let textFocuses = 0;
+  micEl.focus = () => { micFocuses++; };
+  f.$('#tmText').focus = () => { textFocuses++; };
+  previewEl.contains = node => node === previewEl;
+  f.$('#tmPanel').contains = () => false;
+
+  await f.record();
+  await f.completeTranscript(0);
+  f.lookups[0].resolve(results(newest));
+  await flush();
+  assert.equal(f.view.candidate.media_id, newest.media_id);
+  // Simulate keyboard focus inside the panel preview when manual playback cancels it.
+  previewEl.ownerDocument = null;
+  f.$('#tmPanel').hidden = false;
+  // Trigger cancel via manual playback while activeElement is considered inside preview.
+  f.setActiveElement(previewEl);
+  f.manualPlayback();
+  assert.equal(micFocuses, 1);
+  assert.equal(textFocuses, 0);
+});
