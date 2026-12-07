@@ -148,9 +148,7 @@ try{
      if(['/api/teslamon/transcribe','/api/teslamon/plan'].includes(requested.pathname))apiUploads.push(requested.pathname);
      return route.fulfill({status:403,contentType:'application/json',body:JSON.stringify({status:'failed'})});
    }
-   const target='http://127.0.0.1:'+server.address().port+requested.pathname+requested.search;
-   try{const result=await route.fetch({url:target,timeout:15000});return route.fulfill({response:result});}
-   catch{return route.abort();}
+   return route.continue();
  });
  await page.goto(origin+'/?ui=classic',{waitUntil:'domcontentloaded',timeout:20000});
  await page.locator('#tmAura').waitFor({state:'visible',timeout:7000});
@@ -274,17 +272,17 @@ try{
  assert.ok(Number.isFinite(pawSaved?.x)&&Number.isFinite(pawSaved?.y),'paw position persists');
  assert.deepEqual(JSON.parse(await page.evaluate(()=>localStorage.getItem('ytStreamerTeslaMonPetPositionV1'))),dogPosition,
    'paw drag cannot overwrite the dog position');
- await page.reload({waitUntil:'domcontentloaded'});
+ await page.reload({waitUntil:'load'});
  await dismissStartupAura(page);
  await page.locator('#tmRestore').waitFor({state:'visible'});
  const afterPawReload=await page.locator('#tmRestore').boundingBox();
  assert.ok(Math.abs(afterPawReload.x-pawSaved.x)<=1&&Math.abs(afterPawReload.y-pawSaved.y)<=1,
-   'disabled paw drag position survives reload');
+   `disabled paw drag position survives reload (got ${JSON.stringify(afterPawReload)}, expected ${JSON.stringify(pawSaved)})`);
  await page.locator('#tmRestore').focus();
  await page.keyboard.press('ArrowDown');
  const pawKeyboardSaved=JSON.parse(await page.evaluate(()=>localStorage.getItem('ytStreamerTeslaMonPawPositionV1')));
  assert.ok(pawKeyboardSaved.y>pawSaved.y,'paw arrow keys move and save position');
- await page.reload({waitUntil:'domcontentloaded'});
+ await page.reload({waitUntil:'load'});
  await dismissStartupAura(page);
  await page.locator('#tmRestore').waitFor({state:'visible'});
  const restoreBox=await page.locator('#tmRestore').boundingBox();

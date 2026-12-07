@@ -165,6 +165,7 @@ jobs:
         timeout-minutes: 8
       - name: Save MJPEG recovery fixture evidence
         if: always() && (matrix.suite == 'all' || matrix.suite == 'media')
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: mjpeg-audio-recovery-${{ matrix.os }}-${{ matrix.suite }}-${{ github.run_attempt }}
