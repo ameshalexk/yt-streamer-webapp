@@ -2,6 +2,7 @@
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveReadOnlyToolsConfigFromEnv } from "./lib/teslamon-gemini-live.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -90,9 +91,18 @@ export const config = {
 
   // Opt-in parked-only Gemini 3.8 Live voice relay in TeslaMon.
   // Disabled by default; API secret is loaded lazily at runtime only.
+  // Optional read-only HA/Tesla status tools are also strictly default-off
+  // and require explicit opt-in plus normalized owner issuer + subject.
   teslamonGeminiLive: {
     enabled: process.env.TESLAMON_GEMINI_LIVE_ENABLED === "1",
     googleSearchEnabled: process.env.TESLAMON_GEMINI_LIVE_GOOGLE_SEARCH !== "0",
+    readOnlyTools: resolveReadOnlyToolsConfigFromEnv(process.env),
+  },
+
+  // Separate opt-in Gemini 3.5 Live Transcribe command STT relay in TeslaMon.
+  // Disabled by default; API secret is loaded lazily at runtime only.
+  teslamonGeminiCommandStt: {
+    enabled: process.env.TESLAMON_GEMINI_COMMAND_STT_ENABLED === "1",
   },
 
   // Built-in IPTV catalog (iptv-org). Fetched + parsed + cached on demand.
