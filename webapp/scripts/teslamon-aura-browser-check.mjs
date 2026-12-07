@@ -597,6 +597,7 @@ try{
     assert.equal(await page.evaluate(()=>document.activeElement?.className),'tmcp-play');
     await page.keyboard.press('Enter');
     await page.waitForFunction(()=>window.__fixtureCalls.play===1,null,{timeout:5000});
+    assert.equal(await page.evaluate(()=>document.activeElement?.className),'tmcp-retry','Play now hands focus to Stop & retry while waiting');
     assert.equal(await page.evaluate(()=>window.__fixtureSelectedMedia),'newmkbhd001','Play now commits the newest candidate');
     await page.clock.runFor(1000);
     assert.equal(await page.evaluate(()=>window.YTStreamerTeslaMonFullscreen.kind()),'none','buffering must not expand a blank player');
@@ -666,6 +667,40 @@ try{
     await page.clock.runFor(2000);
     assert.equal(await page.evaluate(()=>window.__fixtureCalls.play),playsBefore+1,'cancelled countdown never commits');
     assert.equal(await page.evaluate(()=>window.YTStreamerTeslaMonFullscreen.kind()),'none','cancelled offer never expands');
+
+    // Keyboard activation of Other matches keeps focus on the first choice
+    // in the panel, then hands focus to Stop & retry when selecting an alternate.
+    await page.evaluate(()=>{window.__fixturePreviewPhase='buffering';window.__fixtureSpeechText='Can you play MKBHD latest videos?';});
+    await panelMic.focus();await page.keyboard.down('Space');await page.clock.runFor(300);
+    await page.waitForFunction(()=>window.__fixtureRecorderStarts===5,null,{timeout:4000});
+    await page.keyboard.up('Space');
+    await page.waitForFunction(()=>window.__fixtureRecorderStops===5,null,{timeout:4000});
+    await page.clock.runFor(2000);
+    await page.waitForFunction(()=>document.querySelector('#tmPanelCommandPreview .tmcp-alternates')!==null);
+    await panelPreview.locator('.tmcp-alternates').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>document.querySelectorAll('#tmPanelCommandPreview .tmcp-choice').length===2);
+    assert.deepEqual(await page.evaluate(()=>({
+      cls:document.activeElement?.className,
+      inside:document.querySelector('#tmPanelCommandPreview')?.contains(document.activeElement),
+      first:document.activeElement===document.querySelector('#tmPanelCommandPreview .tmcp-choice'),
+    })),{cls:'tmcp-choice',inside:true,first:true},'Other matches moves panel keyboard focus to the first video match');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(()=>document.activeElement===document.querySelectorAll('#tmPanelCommandPreview .tmcp-choice')[1]),true,
+      'Tab moves to the second alternate match');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(target=>window.__fixtureCalls.play===target,playsBefore+2,{timeout:5000});
+    assert.equal(await page.evaluate(()=>window.__fixtureSelectedMedia),'oldmkbhd001','second alternate match commits');
+    assert.equal(await page.evaluate(()=>document.activeElement?.className),'tmcp-retry','selecting a choice keeps focus on Stop & retry');
+    await page.evaluate(()=>{
+      window.__fixturePreviewPhase=null;window.__fixturePlayback='playing';
+      document.querySelector('#screen').classList.add('playing');
+    });
+    await page.clock.runFor(1000);
+    await page.waitForFunction(()=>window.YTStreamerTeslaMonFullscreen.kind()==='in_page');
+    assert.equal(await page.evaluate(()=>document.activeElement?.id),'fullscreenBtn','alternate match playback hands focus to exit control');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(()=>window.YTStreamerTeslaMonFullscreen.kind()==='none');
     console.log('PASS TeslaMon preview fullscreen handoff',ui,width+'x'+height);
     await context.close();
   }

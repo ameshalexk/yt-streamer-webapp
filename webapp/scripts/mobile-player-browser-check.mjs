@@ -52,33 +52,51 @@ try{
     document.body.append(panel);
     let plays=0,retries=0;
     const render=createTeslaMonCommandPreviewView({container:panel});
-    const view={transcript:'Play the latest episode from Studio Example',message:'Ready to play · starts in 5 seconds',candidate:{title:'A Long Example Video Title for Narrow Screens',creator:'Studio Example'},seconds:5,onPlay:()=>plays++,onRetry:()=>retries++};
+    const choices=[
+      {candidate:{title:'A Long Example Video Title for Narrow Screens',creator:'Studio Example'},onSelect:()=>{}},
+      {candidate:{title:'Second Example Video Title',creator:'Studio Example'},onSelect:()=>{}},
+    ];
+    const view={transcript:'Play the latest episode from Studio Example',message:'Ready to play · starts in 5 seconds',candidate:choices[0].candidate,seconds:5,onPlay:()=>plays++,onShowAlternates:()=>render({...view,candidate:null,choices,seconds:null,onPlay:null,onShowAlternates:null,message:'Choose a video to play.',retryLabel:'Retry'}),onRetry:()=>retries++};
     render(view);const button=panel.querySelector('.tmcp-play');button.focus();
     render({...view,seconds:4});
     const stable=button===panel.querySelector('.tmcp-play')&&document.activeElement===button;
+    const offerButtonSizes=[...panel.querySelectorAll('button:not([hidden])')].map(b=>{const r=b.getBoundingClientRect();return [r.width,r.height]});
     panel.querySelector('.tmcp-play').click();panel.querySelector('.tmcp-retry').click();
-    const card={stable,plays,retries,buttonSizes:[...panel.querySelectorAll('button')].map(b=>{const r=b.getBoundingClientRect();return [r.width,r.height]}),overflow:panel.scrollWidth-panel.clientWidth};
+    panel.querySelector('.tmcp-alternates').focus();
+    panel.querySelector('.tmcp-alternates').click();
+    const altFocus=document.activeElement===panel.querySelector('.tmcp-choice');
+    const card={stable,altFocus,plays,retries,buttonSizes:[...offerButtonSizes,...[...panel.querySelectorAll('button:not([hidden])')].map(b=>{const r=b.getBoundingClientRect();return [r.width,r.height]})],overflow:panel.scrollWidth-panel.clientWidth};
     panel.remove();
     const aura=createTeslaMonAura({document});const entry=aura.open({phase:'transcribing'});
-    aura.setCommandPreview(view,{entry});
+    const auraView={...view,onShowAlternates:()=>aura.setCommandPreview({...auraView,candidate:null,choices,seconds:null,onPlay:null,onShowAlternates:null,message:'Choose a video to play.',retryLabel:'Retry'},{entry})};
+    aura.setCommandPreview(auraView,{entry});
     const auraNode=aura.element.querySelector('.tm-command-preview');
     aura.element.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));
     const auraFocus=document.activeElement===auraNode.querySelector('.tmcp-play');
+    const auraOfferButtons=[...auraNode.querySelectorAll('button:not([hidden])')].map(b=>{
+      const r=b.getBoundingClientRect();
+      return {width:r.width,height:r.height,inside:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight};
+    });
     auraNode.querySelector('.tmcp-play').click();auraNode.querySelector('.tmcp-retry').click();
+    auraNode.querySelector('.tmcp-alternates').focus();
+    auraNode.querySelector('.tmcp-alternates').click();
+    const auraAltFocus=document.activeElement===auraNode.querySelector('.tmcp-choice');
     const auraInfo={visible:!auraNode.hidden,overflow:document.documentElement.scrollWidth-innerWidth,
-      auraFocus,plays,retries,buttons:[...auraNode.querySelectorAll('button')].map(b=>{
+      auraFocus,auraAltFocus,plays,retries,buttons:[...auraOfferButtons,...[...auraNode.querySelectorAll('button:not([hidden])')].map(b=>{
         const r=b.getBoundingClientRect();
         return {width:r.width,height:r.height,inside:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight};
-      })};
+      })]};
     aura.destroy();
     return {card,aura:auraInfo};
    });
    assert.ok(commandPreview.card.stable,style+' '+width+': preview countdown replaced focused button');
+   assert.ok(commandPreview.card.altFocus,style+' '+width+': Other matches did not focus first panel choice');
    assert.equal(commandPreview.card.plays,1);assert.equal(commandPreview.card.retries,1);
    assert.ok(commandPreview.card.buttonSizes.every(([w,h])=>w>=44&&h>=44),style+' '+width+': preview actions below 44px');
    assert.ok(commandPreview.card.overflow<=2,style+' '+width+': preview panel overflow');
    assert.ok(commandPreview.aura.visible,style+' '+width+': Aura command preview missing');
    assert.ok(commandPreview.aura.auraFocus,style+' '+width+': Aura Tab did not reach Play now');
+   assert.ok(commandPreview.aura.auraAltFocus,style+' '+width+': Other matches did not focus first Aura choice');
    assert.equal(commandPreview.aura.plays,2);assert.equal(commandPreview.aura.retries,2);
    assert.ok(commandPreview.aura.buttons.every(b=>b.width>=44&&b.height>=44&&b.inside),style+' '+width+': Aura actions outside the viewport or below 44px');
    assert.ok(commandPreview.aura.overflow<=2,style+' '+width+': Aura horizontal overflow');

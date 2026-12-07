@@ -3,7 +3,7 @@ import {interpretTeslaMon,parseTeslaMonVideoPreview} from './teslamon-intent.js?
 import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=6';
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
 import {parseTeslaMonVideoUrl} from './teslamon-video-url.js?v=20261105-universal1';
-import {createTeslaMonAura,createTeslaMonCommandPreviewView} from './teslamon-aura.js?v=20261205-alternate-matches';
+import {createTeslaMonAura,createTeslaMonCommandPreviewView} from './teslamon-aura.js?v=20261206-preview-focus';
 import {createTeslaMonCommandPreview} from './teslamon-command-preview.js?v=20261205-alternate-matches';
 import {createTeslaMonAutoSend} from './teslamon-auto-send.js';
 import {createTeslaMonCapture} from './teslamon-capture.js?v=20261204-command-preview';
@@ -190,13 +190,22 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       }
     },
   });
-  const renderPanelPreview=createTeslaMonCommandPreviewView({container:$('#tmPanelCommandPreview')});
+  const panelPreviewContainer=$('#tmPanelCommandPreview');
+  const renderPanelPreview=createTeslaMonCommandPreviewView({container:panelPreviewContainer});
   const commandPreview=createTeslaMonCommandPreview({
     isVisible:attempt=>!document.hidden&&!userDisabled&&(
       attempt.entry===null?opened&&!pet.hidden:attempt.entry===activeAuraEntry&&aura.active),
     render:(attempt,view)=>{
-      if(attempt.entry===null)renderPanelPreview(view);
-      else {
+      if(attempt.entry===null){
+        const focusedInPreview=panelPreviewContainer.contains(document.activeElement);
+        renderPanelPreview(view);
+        if(focusedInPreview&&opened&&!panel.hidden&&!pet.hidden&&
+           (!document.activeElement||!panel.contains(document.activeElement)||
+            document.activeElement.closest?.('[hidden]'))){
+          const target=!mic.disabled?mic:$('#tmClose');
+          try{target.focus({preventScroll:true});}catch{target.focus();}
+        }
+      }else {
         aura.setCommandPreview(view,{entry:attempt.entry});
         if(!view&&!attempt.preserveAuraStatus&&aura.active&&attempt.entry===activeAuraEntry)
           auraStage('standby',auraHoldHint,{entry:attempt.entry});

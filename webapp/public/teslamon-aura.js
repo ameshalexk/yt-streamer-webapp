@@ -320,7 +320,12 @@ export function createTeslaMonCommandPreviewView({container}={}){
   alternates.addEventListener('click',()=>latest?.onShowAlternates?.());
   retry.addEventListener('click',()=>latest?.onRetry?.());
   const write=(node,text)=>{if(node.textContent!==text)node.textContent=text;};
+  const focusControl=node=>{
+    if(!node||typeof node.focus!=='function')return;
+    try{node.focus({preventScroll:true});}catch{node.focus();}
+  };
   return function render(view){
+    const hadFocus=Boolean(doc?.activeElement&&container.contains(doc.activeElement));
     latest=view||null;container.hidden=!view;
     view=view||{};
     const heard=String(view.transcript||'');
@@ -374,5 +379,13 @@ export function createTeslaMonCommandPreviewView({container}={}){
     }
     retry.hidden=typeof view.onRetry!=='function';
     actions.hidden=play.hidden&&!hasAlternates&&retry.hidden;
+    if(hadFocus&&!container.hidden){
+      const active=doc.activeElement;
+      if(!active||!container.contains(active)||Boolean(active.closest?.('[hidden]'))){
+        const next=(!choicesEl.hidden&&choicesEl.querySelector('button:not([hidden])'))
+          ||(!actions.hidden&&actions.querySelector('button:not([hidden])'));
+        if(next)focusControl(next);
+      }
+    }
   };
 }
