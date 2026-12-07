@@ -66,6 +66,7 @@ async function startRelayHarness(t, {
   upstreamUrl,
   keyProvider = async () => ({ key: FAKE_KEY, source: "env" }),
   limits = {},
+  readOnlyTools = undefined,
   withProductionMediaRelay = false,
 } = {}) {
   const diagnostics = [];
@@ -75,6 +76,7 @@ async function startRelayHarness(t, {
     upstreamUrl,
     keyProvider,
     limits,
+    ...(readOnlyTools !== undefined ? { readOnlyTools } : {}),
     onDiagnostic: (evt) => diagnostics.push(evt),
   });
 
@@ -750,4 +752,192 @@ test("relay enforces maxSessionDurationMs, input/output byte caps, and setup tim
   await inOut.next(); // responding
   assert.deepEqual((await inOut.next()).data, { type: "session_limit", code: "max_output_audio_reached" });
   await once(wsOut, "close");
+});
+
+test("relay declares read-only tools only for exact owner, invokes injected fakes, shapes toolResponse, and blocks non-owner", async (t) => {
+  const haCalls = [];
+  const teslaCalls = [];
+  const upstreamSetups = [];
+  const upstreamToolResponses = [];
+  const observedIso = new Date(Date.now() - 12_000).toISOString();
+
+  const upstream = await startMockGeminiUpstream(t, (ws) => {
+    let connSetup = null;
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.setup) {
+        connSetup = msg.setup;
+        upstreamSetups.push(msg.setup);
+        ws.send(Buffer.from(JSON.stringify({ setupComplete: {} })), { binary: true });
+      } else if (msg.realtimeInput?.activityEnd) {
+        // Trigger HA read tool on turn end for both owner and non-owner connections
+        ws.send(Buffer.from(JSON.stringify({
+          toolCall: {
+            functionCalls: [{
+              id: connSetup?.tools ? "call-ha-1" : "call-non-owner-1",
+              name: "get_home_entity_status",
+              args: { label: "Kitchen Light" },
+            }],
+          },
+        })), { binary: true });
+      } else if (msg.toolResponse) {
+        upstreamToolResponses.push(msg.toolResponse);
+        const first = msg.toolResponse.functionResponses?.[0];
+        if (first?.id === "call-ha-1") {
+          ws.send(Buffer.from(JSON.stringify({
+            toolCall: {
+              functionCalls: [{
+                id: "call-tesla-1",
+                name: "get_tesla_charging_status",
+                args: {},
+              }],
+            },
+          })), { binary: true });
+        } else if (first?.id === "call-tesla-1") {
+          ws.send(Buffer.from(JSON.stringify({
+            serverContent: { turnComplete: true },
+          })), { binary: true });
+        }
+      }
+    });
+  });
+
+  const h = await startRelayHarness(t, {
+    enabled: true,
+    upstreamUrl: upstream.url,
+    withProductionMediaRelay: true,
+    readOnlyTools: {
+      enabled: true,
+      haEnabled: true,
+      teslaEnabled: true,
+      ownerPrincipal: { subject: "owner-sub", issuer: ISSUER },
+      haConfig: { "Kitchen Light": "light.kitchen_main" },
+      callHA: async (toolName, args) => {
+        haCalls.push({ toolName, args });
+        return {
+          entity_id: "light.kitchen_main",
+          state: "on",
+          last_updated: observedIso,
+          attributes: {
+            brightness_pct: 80,
+            color_temp_kelvin: 3200,
+            friendly_name: "Secret Home Kitchen",
+            token: "secret-ha-token",
+            address: "123 Private Ln",
+          },
+        };
+      },
+      callTeslaCharging: async () => {
+        teslaCalls.push(true);
+        return {
+          charging_state: "Charging",
+          battery_level: 72,
+          charge_limit_soc: 80,
+          battery_range: 215.4,
+          plugged_in: true,
+          observed_at: observedIso,
+          vin: "5YJ3E1EA1KF000000",
+          vehicle_id: 987654321,
+          display_name: "My Private Car",
+          latitude: 30.2672,
+        };
+      },
+    },
+  });
+
+  // 1) Exact owner receives read-only tool declarations and shaped toolResponses
+  const ownerSession = await h.requestSession({ token: mintJwt({ sub: "owner-sub" }) });
+  assert.equal(ownerSession.status, 200);
+  const ownerWs = h.openClientWs();
+  const ownerInbox = collectMessages(ownerWs);
+  await once(ownerWs, "open");
+  ownerWs.send(JSON.stringify({
+    type: "auth",
+    ticket: ownerSession.body.ticket,
+    parkedAcknowledged: true,
+  }));
+  assert.equal((await ownerInbox.next()).data.type, "ready");
+
+  const ownerDeclarations = upstreamSetups[0].tools?.[0]?.functionDeclarations || [];
+  assert.deepEqual(
+    ownerDeclarations.map((d) => d.name),
+    ["get_home_entity_status", "get_tesla_charging_status"],
+  );
+
+  ownerWs.send(JSON.stringify({ type: "turn_start" }));
+  assert.equal((await ownerInbox.next()).data.type, "listening");
+  ownerWs.send(JSON.stringify({ type: "turn_end" }));
+  assert.equal((await ownerInbox.next()).data.type, "responding");
+  assert.equal((await ownerInbox.next()).data.type, "turn_complete");
+
+  assert.deepEqual(haCalls, [{ toolName: "get_entity_state", args: { entity_id: "light.kitchen_main" } }]);
+  assert.equal(teslaCalls.length, 1);
+  assert.equal(upstreamToolResponses.length, 2);
+
+  const haResp = upstreamToolResponses[0].functionResponses[0];
+  assert.equal(haResp.id, "call-ha-1");
+  assert.equal(haResp.name, "get_home_entity_status");
+  assert.equal(haResp.response.ok, true);
+  assert.equal(haResp.response.domain, "light");
+  assert.equal(haResp.response.label, "Kitchen Light");
+  assert.equal(haResp.response.state, "on");
+  assert.equal(haResp.response.isOn, true);
+  assert.equal(haResp.response.brightnessPct, 80);
+  assert.equal(haResp.response.colorTempKelvin, 3200);
+  assert.equal(haResp.response.observedAt, observedIso);
+  assert.equal(typeof haResp.response.freshnessSeconds, "number");
+
+  const teslaResp = upstreamToolResponses[1].functionResponses[0];
+  assert.equal(teslaResp.id, "call-tesla-1");
+  assert.equal(teslaResp.name, "get_tesla_charging_status");
+  assert.equal(teslaResp.response.ok, true);
+  assert.equal(teslaResp.response.chargingState, "charging");
+  assert.equal(teslaResp.response.batteryLevelPct, 72);
+  assert.equal(teslaResp.response.chargeLimitPct, 80);
+  assert.equal(teslaResp.response.batteryRangeMiles, 215.4);
+  assert.equal(teslaResp.response.pluggedIn, true);
+  assert.equal(teslaResp.response.observedAt, observedIso);
+  assert.equal(typeof teslaResp.response.freshnessSeconds, "number");
+
+  const serializedResponses = JSON.stringify(upstreamToolResponses);
+  for (const forbidden of [
+    "Secret Home Kitchen",
+    "secret-ha-token",
+    "123 Private Ln",
+    "5YJ3E1EA1KF000000",
+    "987654321",
+    "My Private Car",
+    "30.2672",
+  ]) {
+    assert.equal(serializedResponses.includes(forbidden), false, `must not leak ${forbidden}`);
+  }
+
+  ownerWs.send(JSON.stringify({ type: "stop" }));
+  await once(ownerWs, "close");
+
+  // 2) Non-owner gets zero tool declarations and fails closed if upstream emits a toolCall
+  const guestSession = await h.requestSession({ token: mintJwt({ sub: "guest-sub" }) });
+  assert.equal(guestSession.status, 200);
+  const guestWs = h.openClientWs();
+  const guestInbox = collectMessages(guestWs);
+  await once(guestWs, "open");
+  guestWs.send(JSON.stringify({
+    type: "auth",
+    ticket: guestSession.body.ticket,
+    parkedAcknowledged: true,
+  }));
+  assert.equal((await guestInbox.next()).data.type, "ready");
+  assert.equal("tools" in upstreamSetups[1], false);
+
+  guestWs.send(JSON.stringify({ type: "turn_start" }));
+  assert.equal((await guestInbox.next()).data.type, "listening");
+  guestWs.send(JSON.stringify({ type: "turn_end" }));
+  assert.equal((await guestInbox.next()).data.type, "responding");
+  const guestErr = await guestInbox.next();
+  assert.deepEqual(guestErr.data, { type: "error", code: "unsupported_tool_call" });
+  await once(guestWs, "close");
+
+  // Injected fakes were never invoked for the non-owner
+  assert.equal(haCalls.length, 1);
+  assert.equal(teslaCalls.length, 1);
 });

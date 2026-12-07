@@ -7,6 +7,7 @@ import * as player from '../public/teslamon-local-player.js';
 import * as capture from '../public/teslamon-capture.js';
 import * as awake from '../public/teslamon-wake-phrases.js';
 import * as book from '../public/teslamon-audiobook-command.js';
+import * as geminiCommandStt from '../public/teslamon-gemini-command-stt.js';
 import {createTeslaMonCommandPreview} from '../public/teslamon-command-preview.js';
 import {createTeslaMonCommandPreviewView} from '../public/teslamon-aura.js';
 
@@ -144,8 +145,16 @@ test('lookup timeout preserves the transcript and offers Retry while aborting th
   assert.notEqual(f.command.active, attempt);
 });
 
-const petSource = (await readFile(new URL('../public/teslamon-pet.js', import.meta.url), 'utf8'))
-  .replace(/^import .*;$/gm, '');
+// Strip top-level static ESM import declarations (single-line and multiline)
+// while preserving line numbers and never matching dynamic import(...) or code.
+const STATIC_ESM_IMPORT_RE =
+  /^[ \t]*import(?:[ \t]*['"][^'"\r\n]+['"]|(?:[ \t]*\{[^};]*\}\s*from|[ \t]*\*[ \t]*as[ \t]+[A-Za-z_$][\w$]*\s+from|[ \t]+[A-Za-z_$][\w$]*(?:[ \t]*,[ \t]*(?:\*[ \t]*as[ \t]+[A-Za-z_$][\w$]*\s+from|\{[^};]*\}\s*from)|\s+from))\s*['"][^'"\r\n]+['"])(?:[ \t]+(?:with|assert)[ \t]*\{[^};]*\})?[ \t]*;?(?:[ \t]*\/\/[^\r\n]*)?$/gm;
+const stripStaticEsmImports = source =>
+  source.replace(STATIC_ESM_IMPORT_RE, match => match.replace(/[^\r\n]/g, ''));
+
+const petSource = stripStaticEsmImports(
+  await readFile(new URL('../public/teslamon-pet.js', import.meta.url), 'utf8'),
+);
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function deferred(){
   let resolve, reject;
@@ -214,6 +223,10 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
   let auraCallbacks, panelCapture;
   const context = vm.createContext({
     ...intent, ...awake, ...book,
+    GEMINI_COMMAND_STT_LABEL: geminiCommandStt.GEMINI_COMMAND_STT_LABEL,
+    GEMINI_COMMAND_STT_MODEL_ID: geminiCommandStt.GEMINI_COMMAND_STT_MODEL_ID,
+    createTeslaMonGeminiCommandSttCapture: geminiCommandStt.createTeslaMonGeminiCommandSttCapture,
+    formatGeminiCommandSttError: geminiCommandStt.formatGeminiCommandSttError,
     parseTeslaMonDeviceUrl: () => null, parseTeslaMonVideoUrl: () => null,
     location: {hostname: 'teslamon-stage.ameshalex.com', protocol: 'https:', pathname: '/', search: ''},
     localStorage: {getItem: key => panel && key==='ytStreamerTeslaMonAuraEnabledV1'?'0':null, setItem(){}},

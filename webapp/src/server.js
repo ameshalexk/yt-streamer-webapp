@@ -10,6 +10,7 @@ import { mountTeslaRemotePlay, TESLA_REMOTE_PLAY_SOCKET } from "./lib/tesla-remo
 import {startProductionMediaRelay} from "./lib/ai-media-agent-production-relay.js";
 import {createTeslaMonTranscriber} from "./lib/teslamon-transcribe.js";
 import {createTeslaMonGeminiLiveRelay, TESLAMON_GEMINI_LIVE_SOCKET} from "./lib/teslamon-gemini-live.js";
+import {createTeslaMonGeminiCommandSttRelay, TESLAMON_GEMINI_COMMAND_STT_SOCKET} from "./lib/teslamon-gemini-command-stt.js";
 import {createTeslaMonCodex,createTeslaMonCodexSelector} from "./lib/teslamon-codex-cli.js";
 import {createDevicePlanner} from "./lib/teslamon-device-plan.js";
 import {createHACommandService} from "./lib/teslamon-device-mcp.js";
@@ -2453,6 +2454,11 @@ const teslamonMacCommands=createMacCommandService({planner:createDevicePlanner({
 const teslamonUrlRouter=createDevicePlanner({provider:'route'});
 const teslamonGeminiLive=createTeslaMonGeminiLiveRelay({
   enabled:config.teslamonGeminiLive.enabled,
+  googleSearchEnabled:config.teslamonGeminiLive.googleSearchEnabled,
+  readOnlyTools:config.teslamonGeminiLive.readOnlyTools,
+});
+const teslamonGeminiCommandStt=createTeslaMonGeminiCommandSttRelay({
+  enabled:config.teslamonGeminiCommandStt.enabled,
 });
 // Stage durations only: never log speech, queries, identities, or credentials.
 function logTeslaMonLatency(stage,started,status){
@@ -2483,12 +2489,23 @@ app.post('/api/teslamon/capabilities',verifyTeslaMonVoiceRequest,(req,res)=>{
   return res.json({status:'ok',localTranscription:teslamonPowerAlxSTT.available,
     modelConfigured:false,engine:teslamonPowerAlxSTT.engine,
     codexAvailable:teslamonCodex.available,
-    geminiLiveAvailable:teslamonGeminiLive.enabled});
+    geminiLiveAvailable:teslamonGeminiLive.enabled,
+    geminiLiveGoogleSearchAvailable:teslamonGeminiLive.enabled&&teslamonGeminiLive.googleSearchEnabled,
+    geminiCommandSttAvailable:teslamonGeminiCommandStt.enabled});
 });
 // Separate opt-in parked-only Gemini 3.8 Live push-to-talk session bootstrap.
 // Conversation-only; never grants tools, commands, or API secrets to browsers.
 app.post('/api/teslamon/gemini-live/session',verifyTeslaMonVoiceRequest,(req,res)=>{
   const outcome=teslamonGeminiLive.createSessionTicket({
+    body:req.body,
+    principal:req.teslamonVoiceIdentity,
+  });
+  return res.status(outcome.status).json(outcome.body);
+});
+// Separate opt-in bounded Gemini 3.5 Live Transcribe session bootstrap for voice commands.
+// Transcription-only; never grants tools, server actions, or API secrets to browsers.
+app.post('/api/teslamon/gemini-command-stt/session',verifyTeslaMonVoiceRequest,(req,res)=>{
+  const outcome=teslamonGeminiCommandStt.createSessionTicket({
     body:req.body,
     principal:req.teslamonVoiceIdentity,
   });
@@ -2730,13 +2747,14 @@ httpServer = app.listen(config.port, config.host, () => {
 
 teslaRemotePlay.attach(httpServer);
 teslamonGeminiLive.attach(httpServer);
+teslamonGeminiCommandStt.attach(httpServer);
 
 // Opt-in same-origin WSS receives only Cloudflare Access signed browser sessions.
 // The Mac Control command endpoint is a private 0600 Unix socket, never HTTP.
 if(process.env.YT_AI_AGENT_ACCESS_AUDIENCE && process.env.YT_AI_AGENT_CONTROL_DIR){
   try {
     productionMediaRelay=await startProductionMediaRelay({
-      server:httpServer,reservedUpgradePath:[TESLA_REMOTE_PLAY_SOCKET,TESLAMON_GEMINI_LIVE_SOCKET],controlDir:process.env.YT_AI_AGENT_CONTROL_DIR,
+      server:httpServer,reservedUpgradePath:[TESLA_REMOTE_PLAY_SOCKET,TESLAMON_GEMINI_LIVE_SOCKET,TESLAMON_GEMINI_COMMAND_STT_SOCKET],controlDir:process.env.YT_AI_AGENT_CONTROL_DIR,
       teamDomain:process.env.YT_AI_AGENT_ACCESS_TEAM_DOMAIN || 'ameshalex.cloudflareaccess.com',
       audience:process.env.YT_AI_AGENT_ACCESS_AUDIENCE,
       allowedSubjects:(process.env.YT_AI_AGENT_ALLOWED_SUBJECTS || '').split(',').map(x=>x.trim()).filter(Boolean),
@@ -2744,6 +2762,7 @@ if(process.env.YT_AI_AGENT_ACCESS_AUDIENCE && process.env.YT_AI_AGENT_CONTROL_DI
     console.log('[ai-media] private Mac Control bridge enabled');
     for (const signal of ['SIGTERM','SIGINT']) process.once(signal,()=>{
       teslamonGeminiLive.close(httpServer);
+      teslamonGeminiCommandStt.close(httpServer);
       void productionMediaRelay.close().finally(()=>process.exit(0));
     });
   } catch(error) {

@@ -19,6 +19,10 @@ runs:
     - uses: actions/download-artifact@v4
       with:
         artifact-ids: ${{ inputs.artifact-id }}
+        # Use the Actions API rather than the runner-internal artifact endpoint.
+        github-token: ${{ github.token }}
+        repository: ${{ github.repository }}
+        run-id: ${{ github.run_id }}
         path: dist
         # ID downloads otherwise extract under dist/<artifact name>, even for one ID.
         merge-multiple: true

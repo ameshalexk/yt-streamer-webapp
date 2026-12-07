@@ -12,6 +12,8 @@ export function createTeslaMonHandsFree({
   duckPlayback = () => () => {},
   getKeywords = () => ['hey_jarvis', 'alexa', 'hey_mycroft', 'hey_rhasspy'],
   isWakeInhibited = () => false,
+  shouldHandoffWake = () => false,
+  onWakeHandoff = null,
   timers = globalThis,
   commandTimeoutMs = 12_000,
   cooldownMs = 1500,
@@ -22,7 +24,7 @@ export function createTeslaMonHandsFree({
 
   let phase = 'off', wanted = false, suspended = false, serial = 0;
   let microphone = null, detector = null, recorder = null, silenceMonitor = null;
-  let processingAbort = null, pauseAbort = null, cooldownTimer = null, startPromise = null;
+  let processingAbort = null, pauseAbort = null, handoffAbort = null, cooldownTimer = null, startPromise = null;
   let restorePlayback = null, trackListeners = [];
   let commandConsumed = false, wakeInvocation = 0, activeInvocation = 0, activeKeywords = ['hey_jarvis', 'alexa', 'hey_mycroft', 'hey_rhasspy'];
   const listeningMessage=()=>`Listening for ${activeKeywords.map(teslaMonWakePhraseLabel).join(', ')}`;
@@ -30,6 +32,10 @@ export function createTeslaMonHandsFree({
   const current = id => wanted && serial === id;
   const wakeInhibited = () => {
     try { return Boolean(isWakeInhibited()); } catch { return false; }
+  };
+  const wantsHandoff = (detection) => {
+    if (!detection?.keyword || typeof onWakeHandoff !== 'function') return false;
+    try { return Boolean(shouldHandoffWake(detection)); } catch { return false; }
   };
   function emit(state, message, metadata = {}) {
     phase = state;
@@ -65,6 +71,7 @@ export function createTeslaMonHandsFree({
     clearCooldown();
     processingAbort?.abort(); processingAbort = null;
     pauseAbort?.abort(); pauseAbort = null;
+    handoffAbort?.abort(); handoffAbort = null;
     stopMonitor();
     try {recorder?.cancel?.();} catch {}
     recorder = null;
@@ -96,7 +103,7 @@ export function createTeslaMonHandsFree({
     emit('cooldown',message,{invocationId:activeInvocation});
     cooldownTimer=timers.setTimeout(()=>{
       cooldownTimer=null;
-      if(!current(id)||suspended||recorder||processingAbort)return;
+      if(!current(id)||suspended||recorder||processingAbort||handoffAbort)return;
       resumeDetector();
       if(current(id))emit('listening',listeningMessage(),{invocationId:activeInvocation});
     },cooldownMs);
@@ -145,17 +152,19 @@ export function createTeslaMonHandsFree({
     }
   }
   async function onWake(id, detection = {}) {
-    if(!current(id)||suspended||phase!=='listening'||recorder||pauseAbort||wakeInhibited())return;
+    if(!current(id)||suspended||phase!=='listening'||recorder||pauseAbort||handoffAbort||wakeInhibited())return;
     if(detection?.keyword && !activeKeywords.includes(detection.keyword))return;
     const keyword=activeKeywords.includes(detection?.keyword)?detection.keyword:null;
+    const score=Number.isFinite(detection?.score)?detection.score:undefined;
+    const handoff=keyword?wantsHandoff({keyword,score}):false;
     commandConsumed=false;
     activeInvocation=++wakeInvocation;
     pauseDetector();
     if(!current(id))return;
     const controller=new AbortController();
     pauseAbort=controller;
-    emit('preparing','Pausing playback before recording…',{
-      keyword,score:Number.isFinite(detection?.score)?detection.score:undefined,invocationId:activeInvocation,
+    emit('preparing',handoff?'Pausing playback before Gemini Live…':'Pausing playback before recording…',{
+      keyword,score,invocationId:activeInvocation,handoff,
     });
     let deadline=null,timedOut=false;
     // Abort marks the queued/active pause as obsolete. A late result must
@@ -178,6 +187,8 @@ export function createTeslaMonHandsFree({
           },pauseDeadlineMs);
         }),
       ]);
+      if(deadline!==null){timers.clearTimeout(deadline);deadline=null;}
+      if(pauseAbort===controller)pauseAbort=null;
       if(!current(id)||controller.signal.aborted)return;
       if(wakeInhibited()){
         try{cleanup?.();}catch{}
@@ -185,6 +196,41 @@ export function createTeslaMonHandsFree({
         return;
       }
       restorePlayback=typeof cleanup==='function'?cleanup:null;
+      if(handoff){
+        if(!wantsHandoff({keyword,score})){
+          restore();
+          resumeListening(id);
+          return;
+        }
+        if(!microphone||typeof microphone.clone!=='function'){
+          throw new Error('Microphone stream cloning is unsupported');
+        }
+        const clonedStream=microphone.clone();
+        const handoffController=new AbortController();
+        handoffAbort=handoffController;
+        emit('handed_off',`“${teslaMonWakePhraseLabel(keyword)}” handed off to Gemini Live.`,{
+          keyword,score,invocationId:activeInvocation,handoff:true,
+        });
+        try{
+          await onWakeHandoff({
+            keyword,
+            score,
+            invocationId:activeInvocation,
+            signal:handoffController.signal,
+            stream:clonedStream,
+          });
+        }catch(error){
+          if(current(id)&&!handoffController.signal.aborted){
+            try{onError(error);}catch{}
+          }
+        }finally{
+          stopTracks(clonedStream);
+          if(handoffAbort===handoffController)handoffAbort=null;
+          restore();
+          if(current(id))resumeListening(id,{message:'Rearming local wake…'});
+        }
+        return;
+      }
       recorder=createCapture({
         getUserMedia:async()=>{
           if(!current(id)||controller.signal.aborted||!microphone)
@@ -304,13 +350,13 @@ export function createTeslaMonHandsFree({
   // Accept the first command on page entry without requiring wake-word audio.
   // Reuse the exact same bounded pause, capture, STT and cooldown lifecycle.
   function startCommand() {
-    if(!current(serial)||suspended||phase!=='listening'||recorder||pauseAbort||wakeInhibited())return false;
+    if(!current(serial)||suspended||phase!=='listening'||recorder||pauseAbort||handoffAbort||wakeInhibited())return false;
     void onWake(serial,{});
     return true;
   }
   function suspend() {
     if(!wanted || suspended)return false;
-    if(phase==='recording'||phase==='processing'||phase==='starting')return false;
+    if(phase==='recording'||phase==='processing'||phase==='starting'||phase==='handed_off'||handoffAbort)return false;
     suspended=true;
     clearCooldown();
     pauseDetector();

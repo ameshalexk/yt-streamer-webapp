@@ -1338,3 +1338,236 @@ test("canStart turning false while Gemini getUserMedia is pending stops acquired
   assert.equal(FakeWebSocket.instances.length, 0);
   client.dispose();
 });
+
+test("hands-free onLocalWake requires parked + handsfree opt-in with zero prewake upload, supports follow-up turn, and stops cleanly", async () => {
+  FakeWebSocket.instances.length = 0;
+  const fetchCalls = [];
+  const micTracks = [];
+  const contexts = [];
+  let nextTimerId = 0;
+  const scheduledTimers = new Map();
+  const timers = {
+    setTimeout(fn, ms) {
+      const id = ++nextTimerId;
+      scheduledTimers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout(id) {
+      scheduledTimers.delete(id);
+    },
+    runByDelay(ms) {
+      let ran = 0;
+      for (const [id, entry] of [...scheduledTimers]) {
+        if (entry.ms === ms) {
+          scheduledTimers.delete(id);
+          entry.fn();
+          ran += 1;
+        }
+      }
+      return ran;
+    },
+  };
+
+  const client = createTeslaMonGeminiLiveClient({
+    fetchImpl: async (url, init) => {
+      fetchCalls.push({ url, body: JSON.parse(init.body) });
+      return {
+        ok: true,
+        async json() {
+          return {
+            status: "ok",
+            ticket: "H".repeat(43),
+            socketPath: "/api/teslamon/gemini-live",
+            subprotocol: "teslamon-gemini-live.v1",
+            mode: "handsfree",
+            limits: { maxTurnAudioMs: 20_000, maxClientFrameBytes: 16_384, maxTurnsPerSession: 4 },
+          };
+        },
+      };
+    },
+    WebSocketImpl: FakeWebSocket,
+    getUserMedia: async () => {
+      const track = createFakeTrack();
+      track.readyState = "live";
+      micTracks.push(track);
+      return { getTracks: () => [track], getAudioTracks: () => [track] };
+    },
+    AudioContextImpl: function FakeCtx() {
+      const ctx = createFakeAudioContext({ sampleRate: 48000 });
+      contexts.push(ctx);
+      return ctx;
+    },
+    AudioWorkletNodeImpl: undefined,
+    locationObj: { protocol: "https:", host: "stream.ameshalex.com" },
+    timers,
+    handsFreeFollowupDelayMs: 250,
+  });
+
+  // 1) Before opt-in (unparked, then parked in ptt mode): wake refused with zero network/mic upload
+  const rejectedStreamTrack = createFakeTrack();
+  assert.equal(client.canClaimLocalWake({ keyword: "hey_jarvis" }), false);
+  assert.equal(
+    await client.onLocalWake({
+      keyword: "hey_jarvis",
+      stream: { getTracks: () => [rejectedStreamTrack] },
+    }),
+    false,
+  );
+  assert.equal(rejectedStreamTrack.stopped, true);
+  assert.equal(fetchCalls.length, 0);
+  assert.equal(FakeWebSocket.instances.length, 0);
+  assert.equal(micTracks.length, 0);
+
+  client.setParkedAcknowledged(true);
+  assert.equal(client.canClaimLocalWake({ keyword: "hey_jarvis" }), false);
+  assert.equal(await client.onLocalWake({ keyword: "hey_jarvis" }), false);
+  assert.equal(fetchCalls.length, 0);
+  assert.equal(FakeWebSocket.instances.length, 0);
+
+  // 2) Opt in to hands-free: still zero prewake session fetch, WS open, or mic request
+  assert.equal(client.setMode("handsfree"), true);
+  assert.equal(client.canClaimLocalWake({ keyword: "hey_jarvis" }), true);
+  assert.equal(fetchCalls.length, 0);
+  assert.equal(FakeWebSocket.instances.length, 0);
+  assert.equal(micTracks.length, 0);
+
+  // 3) Local wake starts temporary hands-free cloud session and streams turn 1 audio
+  const wakePromise = client.onLocalWake({ keyword: "hey_jarvis" });
+  await flushMicrotasks();
+  assert.equal(fetchCalls.length, 1);
+  assert.deepEqual(fetchCalls[0].body, { parkedAcknowledged: true, mode: "handsfree" });
+  assert.equal(FakeWebSocket.instances.length, 1);
+  assert.equal(micTracks.length, 1);
+
+  const ws = FakeWebSocket.instances[0];
+  ws.open();
+  ws.emitJson({
+    type: "ready",
+    mode: "handsfree",
+    limits: { maxTurnAudioMs: 20_000, maxClientFrameBytes: 16_384, maxTurnsPerSession: 4 },
+  });
+  await flushMicrotasks();
+
+  assert.equal(client.state, "listening");
+  assert.equal(client.handsFreeActive, true);
+  assert.equal(client.sessionMode, "handsfree");
+  assert.deepEqual(JSON.parse(ws.sent[1]), { type: "turn_start" });
+
+  const captureCtx = contexts[1];
+  const samples = new Float32Array(4800);
+  samples.fill(0.25);
+  captureCtx.scriptNode.onaudioprocess({ inputBuffer: { getChannelData: () => samples } });
+  const binaryUploads = () => ws.sent.filter((frame) => frame instanceof Uint8Array);
+  assert.equal(binaryUploads().length, 1);
+  assert.equal(binaryUploads()[0].byteLength, 3200);
+
+  // 4) Server transitions to responding -> uplink muted during reply & playback, then auto follow-up turn
+  ws.emitJson({ type: "responding" });
+  assert.equal(client.state, "responding");
+  captureCtx.scriptNode.onaudioprocess({ inputBuffer: { getChannelData: () => samples } });
+  assert.equal(binaryUploads().length, 1, "uplink must stay muted while responding");
+
+  ws.emitBinary(float32ToPcm16Le(new Float32Array(2400)));
+  ws.emitJson({ type: "turn_complete", turnsRemaining: 3 });
+  assert.equal(client.playing, true);
+  contexts[0].startedSources[0].onended();
+  assert.equal(client.state, "ready");
+  assert.equal(client.handsFreeActive, true);
+
+  // Fire scheduled follow-up timer -> starts turn 2 and re-enables uplink
+  assert.equal(timers.runByDelay(250), 1);
+  assert.equal(client.state, "listening");
+  const turnStarts = ws.sent.filter((m) => typeof m === "string" && JSON.parse(m).type === "turn_start");
+  assert.equal(turnStarts.length, 2);
+
+  captureCtx.scriptNode.onaudioprocess({ inputBuffer: { getChannelData: () => samples } });
+  assert.equal(binaryUploads().length, 2);
+
+  // 5) Explicit stop tears down hands-free run, mic track, AudioContext, and WS cleanly
+  client.stop();
+  assert.equal(await wakePromise, true);
+  assert.equal(micTracks[0].stopped, true);
+  assert.equal(captureCtx.closed, true);
+  assert.equal(ws.closed, true);
+  assert.deepEqual(JSON.parse(ws.sent.at(-1)), { type: "stop" });
+  assert.equal(client.state, "idle");
+  assert.equal(client.handsFreeActive, false);
+  assert.equal(timers.runByDelay(250), 0);
+
+  client.dispose();
+});
+
+test("onOwnerTurnComplete emits only user transcript chunks bound to the same active turn", async () => {
+  FakeWebSocket.instances.length = 0;
+  const ownerTurns = [];
+  const doc = {
+    hidden: false,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const client = createTeslaMonGeminiLiveClient({
+    fetchImpl: async () => createSessionResponse("T"),
+    WebSocketImpl: FakeWebSocket,
+    getUserMedia: async () => ({ getTracks: () => [createFakeTrack()] }),
+    AudioContextImpl: function FakeCtx() { return createFakeAudioContext({ sampleRate: 48000 }); },
+    AudioWorkletNodeImpl: undefined,
+    locationObj: { protocol: "https:", host: "stream.ameshalex.com" },
+    documentObj: doc,
+    onOwnerTurnComplete: (evt) => ownerTurns.push(evt),
+  });
+
+  client.setParkedAcknowledged(true);
+  const start1 = client.start();
+  await flushMicrotasks();
+  const ws = FakeWebSocket.instances[0];
+  ws.open();
+  ws.emitJson({ type: "ready" });
+  assert.equal(await start1, true);
+  const sessionId = client.sessionId;
+  assert.ok(sessionId);
+
+  // Turn 1: assistant transcript is ignored; only user chunks from active turn are joined
+  client.release();
+  ws.emitJson({ type: "transcript", role: "assistant", text: "go fullscreen" });
+  ws.emitJson({ type: "transcript", role: "user", text: "enter" });
+  ws.emitJson({ type: "transcript", role: "user", text: "fullscreen" });
+  ws.emitJson({ type: "turn_complete", turnsRemaining: 9 });
+
+  assert.equal(ownerTurns.length, 1);
+  assert.equal(ownerTurns[0].text, "enter fullscreen");
+  assert.equal(ownerTurns[0].sessionId, sessionId);
+  assert.ok(ownerTurns[0].turnId);
+
+  // Stray post-turn transcript and duplicate turn_complete without a new active turn are ignored
+  ws.emitJson({ type: "transcript", role: "user", text: "exit fullscreen" });
+  ws.emitJson({ type: "turn_complete", turnsRemaining: 9 });
+  assert.equal(ownerTurns.length, 1);
+
+  // Turn 2: assistant-only transcript never emits onOwnerTurnComplete
+  assert.equal(await client.start(), true);
+  client.release();
+  ws.emitJson({ type: "transcript", role: "assistant", text: "exit fullscreen" });
+  ws.emitJson({ type: "turn_complete", turnsRemaining: 8 });
+  assert.equal(ownerTurns.length, 1);
+
+  // Turn 3: interrupted clears the active owner turn so turn_complete does not emit it
+  assert.equal(await client.start(), true);
+  client.release();
+  ws.emitJson({ type: "transcript", role: "user", text: "exit fullscreen" });
+  ws.emitJson({ type: "interrupted" });
+  ws.emitJson({ type: "turn_complete", turnsRemaining: 7 });
+  assert.equal(ownerTurns.length, 1);
+
+  // Turn 4: new active turn emits with a distinct turnId in the same session
+  assert.equal(await client.start(), true);
+  client.release();
+  ws.emitJson({ type: "transcript", role: "user", text: "exit fullscreen" });
+  ws.emitJson({ type: "turn_complete", turnsRemaining: 6 });
+  assert.equal(ownerTurns.length, 2);
+  assert.equal(ownerTurns[1].text, "exit fullscreen");
+  assert.equal(ownerTurns[1].sessionId, sessionId);
+  assert.notEqual(ownerTurns[1].turnId, ownerTurns[0].turnId);
+
+  client.dispose();
+});
