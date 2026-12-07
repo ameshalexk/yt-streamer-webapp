@@ -9,21 +9,54 @@ import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright-core';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../public');
 const mime={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.wasm':'application/wasm','.css':'text/css','.onnx':'application/octet-stream'};
+const replaceExactOnce=(source,needle,replacement,label)=>{
+ const count=source.split(needle).length-1;
+ assert.equal(count,1,`Fixture transform expected exactly 1 match for ${label}, found ${count}`);
+ return source.replace(needle,()=>replacement);
+};
 const server=http.createServer(async(req,res)=>{
  const requested=new URL(req.url,'http://127.0.0.1');
  const pathname=requested.pathname;
  const pauseFixture=pathname==='/__teslamon_pause_fixture__';
  const full=path.resolve(root,pauseFixture?'index.html':decodeURIComponent(pathname.slice(1)||'index.html'));
  if(!full.startsWith(root+path.sep)){res.writeHead(403);return res.end();}
+ let bytes;
+ try{bytes=await fs.readFile(full);}
+ catch{res.writeHead(404);return res.end();}
  try{
-  let bytes=await fs.readFile(full);
   if(path.basename(full)==='teslamon-pet.js'){
-   let source=bytes.toString('utf8').replace("['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hostname)&&location.protocol==='https:'","['stream.ameshalex.com','teslamon-stage.ameshalex.com','127.0.0.1'].includes(location.hostname)&&['https:','http:'].includes(location.protocol)");
+   let source=replaceExactOnce(
+    bytes.toString('utf8'),
+    "['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hostname)&&location.protocol==='https:'",
+    "['stream.ameshalex.com','teslamon-stage.ameshalex.com','127.0.0.1'].includes(location.hostname)&&['https:','http:'].includes(location.protocol)",
+    'teslamon-pet.js host gate'
+   );
    if(requested.searchParams.has('teslamon_pause_fixture')){
-    source=source.replace("const module=await import('./teslamon-wake-engine.js?v=20261025-mycroft-rhasspy1');\n      return module.createTeslaMonWakeDetector(options);","const detector={start:async()=>{window.__teslamonWakeFixture.events.push('detector-start');return true;},pause(){window.__teslamonWakeFixture.events.push('detector-pause');},resume(){window.__teslamonWakeFixture.events.push('detector-resume');},stop:async()=>{window.__teslamonWakeFixture.events.push('detector-stop');}};\n      window.__teslamonTriggerWake=()=>options.onWake({keyword:options.keywords[0],score:0.99});\n      return detector;");
-    source=source.replace("createCapture:options=>createTeslaMonCapture({","createCapture:options=>{window.__teslamonWakeFixture.events.push('capture-created');return createTeslaMonCapture({").replace("...options, MediaRecorder:window.MediaRecorder,\n    }),\n    createSilenceMonitor:","...options, MediaRecorder:window.MediaRecorder,\n    });},\n    createSilenceMonitor:");
+    source=replaceExactOnce(
+     source,
+     "const module=await import('./teslamon-wake-engine.js?v=20261025-mycroft-rhasspy1');\n      return module.createTeslaMonWakeDetector(options);",
+     "const detector={start:async()=>{window.__teslamonWakeFixture.events.push('detector-start');return true;},pause(){window.__teslamonWakeFixture.events.push('detector-pause');},resume(){window.__teslamonWakeFixture.events.push('detector-resume');},stop:async()=>{window.__teslamonWakeFixture.events.push('detector-stop');}};\n      window.__teslamonTriggerWake=()=>options.onWake({keyword:options.keywords[0],score:0.99});\n      return detector;",
+     'teslamon-pet.js wake detector factory'
+    );
    }
    bytes=Buffer.from(source);
+  }
+  if(path.basename(full)==='teslamon-capture.js'){
+   const source=replaceExactOnce(
+    bytes.toString('utf8'),
+    'export function createTeslaMonCapture(',
+    'function __teslamonFixtureCreateCapture(',
+    'teslamon-capture.js createTeslaMonCapture export'
+   );
+   bytes=Buffer.from(
+    source+
+    "\nexport function createTeslaMonCapture(...args){\n"+
+    " if(location.pathname==='/__teslamon_pause_fixture__'&&new URLSearchParams(location.search).has('teslamon_pause_fixture')){\n"+
+    "  window.__teslamonWakeFixture?.events?.push('capture-created');\n"+
+    " }\n"+
+    " return __teslamonFixtureCreateCapture(...args);\n"+
+    "}\n"
+   );
   }
   if(path.basename(full)==='app.js'&&requested.searchParams.has('teslamon_pause_fixture')){
    bytes=Buffer.concat([bytes,Buffer.from("\nif(new URLSearchParams(location.search).has('teslamon_pause_fixture')){window.__teslamonPauseFixture={async start(){const video=document.querySelector('#video');const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;const ctx=canvas.getContext('2d');let frame=0;window.__teslamonPauseFixture.timer=setInterval(()=>{ctx.fillStyle=frame++%2?'#2879c8':'#22aa70';ctx.fillRect(0,0,canvas.width,canvas.height);},50);video.srcObject=canvas.captureStream(20);replayFn=()=>{};state.youtubeSearchPlayingId='abcDEF12345';const screen=document.querySelector('#screen');screen.classList.remove('mjpeg-mode','mjpeg-buffered-mode','cyberdash-mode');screen.classList.add('playing','video-mode');const button=document.querySelector('#pauseBtn');if(button)button.disabled=false;playbackPaused=false;await video.play();},get paused(){return playbackPaused;}};}\n")]);
@@ -46,7 +79,11 @@ const server=http.createServer(async(req,res)=>{
   }
   res.writeHead(200,headers);res.end(bytes);
  }
- catch{res.writeHead(404);res.end();}
+ catch(error){
+  res.writeHead(500,{'content-type':'text/plain'});
+  res.end(String(error?.message||error));
+  throw error;
+ }
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const origin='http://127.0.0.1:'+server.address().port;
