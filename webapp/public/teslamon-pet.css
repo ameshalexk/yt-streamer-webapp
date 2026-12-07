@@ -176,3 +176,39 @@
 #teslamonPet .tm-gemini-transcript p{margin:0 0 4px}
 #teslamonPet .tm-gemini-transcript p:last-child{margin-bottom:0}
 #teslamonPet .tm-gemini-transcript p[hidden]{display:none!important}
+
+.tm-fullscreen-talk {
+  position: fixed;
+  z-index: 2147482900;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  right: max(12px, env(safe-area-inset-right));
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid #8db7d7;
+  border-radius: 999px;
+  background: #13253b;
+  color: #fff;
+  touch-action: manipulation;
+}
+.tm-fullscreen-talk[hidden],
+.ta-voice-controls[hidden], .ta-voice-controls [hidden] { display: none !important; }
+.ta-voice-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .55rem;
+  flex-wrap: wrap;
+  width: min(100%, 32rem);
+  margin-inline: auto;
+}
+.ta-voice-controls :is(button, select) {
+  min-height: 44px;
+  color: #fff;
+  background: #142840;
+  border: 1px solid #789bb7;
+  border-radius: .65rem;
+  padding: .45rem .7rem;
+  touch-action: manipulation;
+}
+.ta-voice-controls button:disabled { opacity: .5; }
+.ta-voice-status { width: 100%; margin: .15rem 0; font-size: .85rem; }

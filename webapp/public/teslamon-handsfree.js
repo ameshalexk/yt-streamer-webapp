@@ -18,6 +18,8 @@ export function createTeslaMonHandsFree({
   commandTimeoutMs = 12_000,
   cooldownMs = 1500,
   pauseDeadlineMs = 2500,
+  releaseDetectorForCommands = false,
+  armedIdleMs = 0,
 } = {}) {
   if (typeof getUserMedia !== 'function' || typeof createDetector !== 'function' ||
       typeof createCapture !== 'function') throw new TypeError('Hands-free requires microphone, detector and capture adapters');
@@ -26,6 +28,7 @@ export function createTeslaMonHandsFree({
   let microphone = null, detector = null, recorder = null, silenceMonitor = null;
   let processingAbort = null, pauseAbort = null, handoffAbort = null, cooldownTimer = null, startPromise = null;
   let restorePlayback = null, trackListeners = [];
+  let idleTimer = null, detectorTail = Promise.resolve();
   let commandConsumed = false, wakeInvocation = 0, activeInvocation = 0, activeKeywords = ['hey_jarvis', 'alexa', 'hey_mycroft', 'hey_rhasspy'];
   const listeningMessage=()=>`Listening for ${activeKeywords.map(teslaMonWakePhraseLabel).join(', ')}`;
 
@@ -65,10 +68,44 @@ export function createTeslaMonHandsFree({
   async function stopDetector(engine) {
     try {await engine?.stop?.();} catch {}
   }
-  function disable() {
+  function clearIdle() {
+    if(idleTimer!==null){timers.clearTimeout(idleTimer);idleTimer=null;}
+  }
+  function resetIdle(id) {
+    clearIdle();
+    if(!current(id)||!(armedIdleMs>0))return;
+    idleTimer=timers.setTimeout(()=>{
+      idleTimer=null;
+      if(current(id))disable('Mic off after inactivity. Tap to listen again.');
+    },armedIdleMs);
+  }
+  function releaseDetector() {
+    const old=detector;
+    detector=null;
+    if(old)detectorTail=detectorTail.then(()=>stopDetector(old));
+    return detectorTail;
+  }
+  function installDetector(id) {
+    const work=detectorTail.then(async()=>{
+      if(!current(id)||!microphone||suspended)return false;
+      const engine=await createDetector({
+        stream:microphone,keywords:[...activeKeywords],onWake:metadata=>{void onWake(id,metadata);},
+        onError:error=>{if(current(id))fail(error);}
+      });
+      if(!current(id)||suspended){await stopDetector(engine);return false;}
+      detector=engine;
+      const started=await engine.start();
+      if(!current(id)||suspended||detector!==engine)return false;
+      if(started===false)throw new Error('Wake phrase detector could not start');
+      return true;
+    });
+    detectorTail=work.catch(()=>{});
+    return work;
+  }
+  function disable(message='Off') {
     serial++;
     wanted = false; suspended = false; commandConsumed = false;
-    clearCooldown();
+    clearCooldown();clearIdle();
     processingAbort?.abort(); processingAbort = null;
     pauseAbort?.abort(); pauseAbort = null;
     handoffAbort?.abort(); handoffAbort = null;
@@ -81,10 +118,8 @@ export function createTeslaMonHandsFree({
     removeTrackListeners();
     // The tracks must stop immediately, even if a model-load promise hangs.
     stopTracks(stream);
-    const oldDetector = detector;
-    detector = null;
-    void stopDetector(oldDetector);
-    emit('off', 'Off');
+    void releaseDetector();
+    emit('off',message);
   }
   function fail(error) {
     if(!wanted)return;
@@ -104,8 +139,14 @@ export function createTeslaMonHandsFree({
     cooldownTimer=timers.setTimeout(()=>{
       cooldownTimer=null;
       if(!current(id)||suspended||recorder||processingAbort||handoffAbort)return;
-      resumeDetector();
-      if(current(id))emit('listening',listeningMessage(),{invocationId:activeInvocation});
+      if(detector){
+        resumeDetector();
+        if(current(id))emit('listening',listeningMessage(),{invocationId:activeInvocation});
+        return;
+      }
+      void installDetector(id).then(started=>{
+        if(started&&current(id)&&!suspended)emit('listening',listeningMessage(),{invocationId:activeInvocation});
+      }).catch(error=>{if(current(id))fail(error);});
     },cooldownMs);
   }
   function finishNoSpeech(id) {
@@ -140,6 +181,8 @@ export function createTeslaMonHandsFree({
     const controller = new AbortController();
     processingAbort = controller;
     try {
+      if(releaseDetectorForCommands)await releaseDetector();
+      if(!current(id)||controller.signal.aborted||wakeInhibited())return;
       await onAudio(blob,{signal:controller.signal,invocationId:activeInvocation,isCurrent:()=>current(id)&&!controller.signal.aborted&&!wakeInhibited()});
     } catch(error) {
       if(current(id)&&!controller.signal.aborted) {
@@ -159,7 +202,9 @@ export function createTeslaMonHandsFree({
     const handoff=keyword?wantsHandoff({keyword,score}):false;
     commandConsumed=false;
     activeInvocation=++wakeInvocation;
+    resetIdle(id);
     pauseDetector();
+    if(releaseDetectorForCommands)void releaseDetector();
     if(!current(id))return;
     const controller=new AbortController();
     pauseAbort=controller;
@@ -310,6 +355,7 @@ export function createTeslaMonHandsFree({
     wanted=true;suspended=false;
     const id=++serial;
     emit('starting','Requesting microphone permission…');
+    resetIdle(id);
     const promise=(async()=>{
       let stream;
       try {
@@ -326,15 +372,8 @@ export function createTeslaMonHandsFree({
           track.addEventListener?.('ended',handler);
           trackListeners.push([track,handler]);
         }
-        const engine=await createDetector({
-          stream,keywords:[...activeKeywords],onWake:metadata=>{void onWake(id,metadata);},
-          onError:error=>{if(current(id))fail(error);}
-        });
-        if(!current(id)){void stopDetector(engine);return false;}
-        detector=engine;
-        const started=await engine.start();
-        if(!current(id)){void stopDetector(engine);return false;}
-        if(started===false)throw new Error('Wake phrase detector could not start');
+        const started=await installDetector(id);
+        if(!started||!current(id))return false;
         emit('listening',listeningMessage());
         return true;
       }catch(error){
@@ -360,6 +399,8 @@ export function createTeslaMonHandsFree({
     suspended=true;
     clearCooldown();
     pauseDetector();
+    if(releaseDetectorForCommands)void releaseDetector();
+    resetIdle(serial);
     emit('listening','Wake listening paused for hold-to-talk');
     return true;
   }
@@ -371,6 +412,7 @@ export function createTeslaMonHandsFree({
   }
   return Object.freeze({
     enable,disable,suspend,resume,startCommand,
+    waitForDetectorRelease:()=>detectorTail,
     get state(){return phase;},
     get enabled(){return wanted;},
     get suspended(){return suspended;},

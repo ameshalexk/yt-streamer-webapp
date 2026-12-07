@@ -31,7 +31,7 @@ const server=http.createServer(async(req,res)=>{
       const transcriptionImport=/import \{createTeslaMonLocalStt\} from '\.\/teslamon-local-stt\.js[^']*';/;
       assert.match(source,transcriptionImport);
       source=source.replace(transcriptionImport,"import {createTeslaMonLocalStt} from './__fixture-stt.js';");
-      const detector="const module=await import('./teslamon-wake-engine.js?v=20261025-mycroft-rhasspy1');\n      return module.createTeslaMonWakeDetector(options);";
+      const detector="const module=await import('./teslamon-wake-worker-client.js?v=20261207-bounded-wake');\n      return module.createTeslaMonWakeWorkerDetector(options);";
       assert.ok(source.includes(detector));
       source=source.replace(detector,"window.__triggerWake=()=>options.onWake({keyword:'hey_jarvis',score:0.99});return {start:async()=>true,pause(){},resume(){},stop:async()=>{}};");
       const silence='createSilenceMonitor:options=>createTeslaMonSilenceMonitor(options),';
@@ -91,6 +91,10 @@ try{
     return route.continue();
   });
   await page.goto(origin+'/?ui=classic'+(model.startsWith('moonshine')?'&tm_stt_mode=moonshine':''),{waitUntil:'domcontentloaded'});
+  await page.waitForFunction(()=>!document.querySelector('#tmWakeToggle')?.disabled,null,{timeout:7000});
+  if(await page.locator('#tmWakeToggle').getAttribute('aria-pressed')!=='true')
+    await page.evaluate(()=>document.querySelector('#tmWakeToggle').click());
+
   try{await page.waitForFunction(()=>document.querySelector('#tmWakeState')?.textContent?.includes('Listening for'),null,{timeout:12000});}catch(error){console.log('WAKE DEBUG',await page.evaluate(()=>({state:document.querySelector('#tmWakeState')?.textContent,status:document.querySelector('#tmState')?.textContent,model:document.querySelector('#tmSttModelState')?.textContent,pet:!!document.querySelector('#teslamonPet'),supported:{worker:!!window.Worker,wasm:!!window.WebAssembly,audioContext:!!window.AudioContext,worklet:!!window.AudioWorkletNode,recorder:!!window.MediaRecorder,media:!!navigator.mediaDevices?.getUserMedia}})),errors,sent);throw error;}
   await page.evaluate(()=>window.__triggerWake());
   try{await page.waitForFunction(()=>window.__voiceCalls.includes('play_media'),null,{timeout:12000});}catch(error){console.log('PLAY DEBUG',await page.evaluate(()=>({calls:window.__voiceCalls,state:document.querySelector('#tmWakeState')?.textContent,status:document.querySelector('#tmState')?.textContent,model:document.querySelector('#tmSttModelState')?.textContent,command:document.querySelector('#tmText')?.value,phase:document.querySelector('#teslamonPet')?.dataset.wake})),errors,sent);throw error;}

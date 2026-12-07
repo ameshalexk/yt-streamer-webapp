@@ -59,7 +59,7 @@ const server=http.createServer(async(req,res)=>{
       const sttImport=/import \{createTeslaMonLocalStt\} from '\.\/teslamon-local-stt\.js[^']*';/;
       assert.match(source,sttImport);
       source=source.replace(sttImport,"import {createTeslaMonLocalStt} from './__fixture-stt.js';");
-      const detector="const module=await import('./teslamon-wake-engine.js?v=20261025-mycroft-rhasspy1');\n      return module.createTeslaMonWakeDetector(options);";
+      const detector="const module=await import('./teslamon-wake-worker-client.js?v=20261207-bounded-wake');\n      return module.createTeslaMonWakeWorkerDetector(options);";
       assert.ok(source.includes(detector),'TeslaMon detector factory changed; update this local fixture adapter');
       source=source.replace(detector,"window.__triggerWake=()=>options.onWake({keyword:'hey_jarvis',score:0.99});return {start:async()=>true,pause(){},resume(){},stop:async()=>{}};");
       const silence='createSilenceMonitor:options=>createTeslaMonSilenceMonitor(options),';
@@ -242,6 +242,10 @@ async function openAudiobooks(page,{waitForCatalog=true}={}){
   if(waitForCatalog)await page.locator('#audiobookChapterList').waitFor({state:'visible',timeout:10000});
 }
 async function triggerTeslaMonPhrase(page,phrase,{waitForView=true}={}){
+  await page.waitForFunction(()=>!document.querySelector('#tmWakeToggle')?.disabled,null,{timeout:7000});
+  if(await page.locator('#tmWakeToggle').getAttribute('aria-pressed')!=='true')
+    await page.evaluate(()=>document.querySelector('#tmWakeToggle').click());
+
   await page.waitForFunction(()=>typeof window.__triggerWake==='function'&&document.querySelector('#tmWakeState')?.textContent.includes('Listening for'),null,{timeout:12000});
   await page.evaluate(text=>{window.__fixturePhrase=text;window.__triggerWake();},phrase);
   if(waitForView)await page.locator('#audiobooksView').waitFor({state:'visible',timeout:12000});

@@ -437,3 +437,36 @@ test('late async wake stages discard commands and rearm if wake becomes inhibite
     h.handsfree.disable();
   }
 });
+
+test('memory-bounded wake releases the detector before command STT and expires independently',async()=>{
+  let h;
+  h=rig({settings:{armedIdleMs:60_000,releaseDetectorForCommands:true},
+    onAudio:()=>assert.equal(h.detectorStops,1,'wake model released before STT')});
+  await h.handsfree.enable();
+  h.wake({keyword:'hey_mycroft'});await settle();
+  assert.equal(h.detectorStops,1);
+  h.monitors[0].opts.onSpeechEnd();
+  await settle();
+  assert.equal(h.uploads.length,1);
+  h.timers.run(1500);await settle();
+  assert.equal(h.handsfree.state,'listening');
+  h.timers.run(60_000);
+  assert.equal(h.handsfree.state,'off');
+  assert.match(h.events.at(-1).message,/inactivity/);
+  await settle();
+  assert.equal(h.detectorStops,2);
+  assert.equal(h.asked,1);
+});
+
+test('manual hold and Off do not revive the local detector',async()=>{
+  const h=rig({settings:{releaseDetectorForCommands:true,armedIdleMs:60_000}});
+  await h.handsfree.enable();
+  assert.equal(h.handsfree.suspend(),true);
+  await h.handsfree.waitForDetectorRelease();
+  assert.equal(h.detectorStops,1);
+  h.handsfree.resume();
+  h.handsfree.disable();
+  h.timers.run(1500);await settle();
+  assert.equal(h.handsfree.state,'off');
+  assert.equal(h.detectorStops,1);
+});

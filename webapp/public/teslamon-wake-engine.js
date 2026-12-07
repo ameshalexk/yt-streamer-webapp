@@ -75,6 +75,7 @@ export class WakeWordEngine {
         this._workletNode = null;
         this._gainNode = null;
         this._processingQueue = Promise.resolve();
+        this._pendingAudioFrames = 0;
         this._isDetectionCoolingDown = false;
         this._loaded = false;
         this._suspended = false;
@@ -153,10 +154,13 @@ export class WakeWordEngine {
 
         this._workletNode.port.onmessage = (event) => {
             const chunk = event.data;
-            if (!chunk) return;
+            // Never accumulate an unbounded chain of microphone chunks if
+            // inference is slower than the incoming audio.
+            if (!chunk || this._suspended || this._pendingAudioFrames >= 3) return;
+            this._pendingAudioFrames++;
             this._processingQueue = this._processingQueue.then(() => this._processChunk(chunk)).catch((err) => {
-                this._emitter.emit('error', err);
-            });
+                if (!this._suspended) this._emitter.emit('error', err);
+            }).finally(() => { this._pendingAudioFrames--; });
         };
 
         source.connect(this._gainNode);
@@ -280,6 +284,8 @@ export class WakeWordEngine {
         }
         this._debug('Internal buffers reset');
     }
+
+    processAudioFrame(chunk) { return this._processChunk(chunk); }
 
     async _processChunk(chunk, { emitEvents = true } = {}) {
         if (this._suspended) return;

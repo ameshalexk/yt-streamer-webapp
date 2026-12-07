@@ -34,7 +34,7 @@ const server=http.createServer(async(req,res)=>{
    if(requested.searchParams.has('teslamon_pause_fixture')){
     source=replaceExactOnce(
      source,
-     "const module=await import('./teslamon-wake-engine.js?v=20261025-mycroft-rhasspy1');\n      return module.createTeslaMonWakeDetector(options);",
+     "const module=await import('./teslamon-wake-worker-client.js?v=20261207-bounded-wake');\n      return module.createTeslaMonWakeWorkerDetector(options);",
      "const detector={start:async()=>{window.__teslamonWakeFixture.events.push('detector-start');return true;},pause(){window.__teslamonWakeFixture.events.push('detector-pause');},resume(){window.__teslamonWakeFixture.events.push('detector-resume');},stop:async()=>{window.__teslamonWakeFixture.events.push('detector-stop');}};\n      window.__teslamonTriggerWake=()=>options.onWake({keyword:options.keywords[0],score:0.99});\n      return detector;",
      'teslamon-pet.js wake detector factory'
     );
@@ -73,7 +73,11 @@ const server=http.createServer(async(req,res)=>{
    bytes=Buffer.from(html.replace('</head>','<style>#aiAgentDevPanel{display:none!important}</style></head>'));
   }
   const headers={'content-type':mime[path.extname(full)]||'application/octet-stream'};
-  if((pathname==='/'||pathname==='/index.html')&&requested.searchParams.get('tm_stt_mode')==='moonshine'){
+  if(pathname==='/teslamon-wake-worker.js'){
+    headers['Cross-Origin-Embedder-Policy']='require-corp';
+    headers['Cross-Origin-Resource-Policy']='same-origin';
+ }
+ if((pathname==='/'||pathname==='/index.html')&&requested.searchParams.get('tm_stt_mode')==='moonshine'){
     headers['Cross-Origin-Opener-Policy']='same-origin';
     headers['Cross-Origin-Embedder-Policy']='require-corp';
   }
@@ -93,7 +97,8 @@ const browser=await chromium.launch({
 });
 const dismissStartupAura=async page=>{
  const aura=page.locator('#tmAura');
- if(await aura.count()&&await aura.isVisible()){
+ await aura.waitFor({state:'attached',timeout:7000});
+ if(await aura.isVisible()){
   await aura.press('Escape');
   await aura.waitFor({state:'hidden',timeout:3000});
  }
@@ -102,23 +107,27 @@ const openSettings=async page=>{
  const settings=page.locator('#tmSettings');
  if(await settings.getAttribute('open')===null)await page.locator('#tmSettings summary').click();
 };
-// Once the one-shot initial command is armed, subsequent checks need passive
-// wake standby. Explicitly cancel that synthetic startup capture instead of
-// waiting for the 12-second no-speech timeout (which varies on CI hosts).
+// Explicitly arm wake; reload and permission readiness must not do it.
 const preparePassiveWake=async page=>{
- await page.waitForFunction(()=>['listening','recording','processing'].includes(
-   document.querySelector('#teslamonPet')?.dataset.wake),null,{timeout:20000});
- if(await page.locator('#teslamonPet').getAttribute('data-wake')!=='listening'){
-  await page.evaluate(()=>document.querySelector('#tmWakeToggle').click()); // Mic Off
-  await page.waitForFunction(()=>document.querySelector('#tmWakeState')?.textContent==='Off',null,{timeout:5000});
-  await page.evaluate(()=>document.querySelector('#tmWakeToggle').click()); // Mic On
+ await page.waitForFunction(()=>!document.querySelector('#tmWakeToggle')?.disabled,null,{timeout:10000});
+ if(await page.locator('#tmWakeToggle').getAttribute('aria-pressed')!=='true'){
+   assert.equal(await page.locator('#tmWakeState').textContent(),'Off','no auto-arm on a fresh document');
+   assert.equal(await page.evaluate(()=>window.__teslamonMicStreams.length),0,'fresh page opens no microphone');
+   await page.evaluate(()=>document.querySelector('#tmWakeToggle').click());
  }
- await page.waitForFunction(()=>document.querySelector('#tmWakeState')?.textContent?.includes('Listening for'),null,{timeout:15000});
+ try {
+   await page.waitForFunction(()=>document.querySelector('#tmWakeState')?.textContent?.includes('Listening for'),null,{timeout:15000});
+ } catch(error){
+   console.error('WAKE ARM',await page.evaluate(()=>({state:document.querySelector('#tmWakeState')?.textContent,isolated:crossOriginIsolated})));
+   throw error;
+ }
 };
+
 try{
  const context=await browser.newContext({viewport:{width:390,height:844},permissions:['microphone'],serviceWorkers:'block'});
  const page=await context.newPage();
  const unexpected=[],apiUploads=[],errors=[],modelRequests=[];
+ const voiceFixtureRequests=[];let voiceModeFixture=false;
  await page.addInitScript(()=>{
    window.__teslamonMicStreams=[];
    window.__teslamonWakeFixture={events:[]};
@@ -141,8 +150,18 @@ try{
    const requested=new URL(route.request().url());
    if(requested.pathname.startsWith('/games/models/'))modelRequests.push(requested.pathname);
    if(requested.origin!==origin){unexpected.push(requested.href);return route.abort();}
+   if(voiceModeFixture&&(/teslamon-wake-worker|\/games\/models\//.test(requested.pathname)))
+     voiceFixtureRequests.push(requested.pathname);
    if(requested.pathname==='/api/teslamon/capabilities'){
-     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({codexAvailable:true,localTranscription:true})});
+     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({
+       codexAvailable:true,localTranscription:true,geminiLiveAvailable:voiceModeFixture,
+       geminiLiveGoogleSearchAvailable:voiceModeFixture,geminiCommandSttAvailable:voiceModeFixture,
+     })});
+   }
+   if(voiceModeFixture&&requested.pathname==='/api/teslamon/gemini-command-stt/session'){
+     assert.deepEqual(route.request().postDataJSON(),{mode:'wake',parked:true});
+     voiceFixtureRequests.push('parked-wake-ticket');
+     return route.fulfill({status:429,contentType:'application/json',body:'{"status":"failed","code":"rate_limited"}'});
    }
    if(requested.pathname.startsWith('/api/')){
      if(['/api/teslamon/transcribe','/api/teslamon/plan'].includes(requested.pathname))apiUploads.push(requested.pathname);
@@ -153,21 +172,19 @@ try{
    catch{return route.abort();}
  });
  await page.goto(origin+'/?ui=classic',{waitUntil:'domcontentloaded',timeout:20000});
- await page.locator('#tmAura').waitFor({state:'visible',timeout:7000});
+ try{await page.locator('#tmAura').waitFor({state:'visible',timeout:7000});}catch(error){console.error('AURA INIT',errors,unexpected,await page.locator('#teslamonPet').count(),await page.locator('#tmAura').count());throw error;}
  await dismissStartupAura(page);
  await page.locator('#tmFace').click();
  await openSettings(page);
  try{await page.waitForFunction(()=>!document.querySelector('#tmWakeToggle').disabled,null,{timeout:5000});}catch(error){console.error('INIT DEBUG',JSON.stringify(await page.evaluate(()=>({wake:document.querySelector('#tmWakeState')?.textContent,mic:document.querySelector('#tmMic')?.textContent,main:document.querySelector('#tmState')?.textContent,pet:!!document.querySelector('#teslamonPet'),toggleDisabled:document.querySelector('#tmWakeToggle')?.disabled})),null,2),'pageErrors',errors,'api',apiUploads,'unexpected',unexpected);throw error;}
- // Auto-wake is already ON after page load, subject to browser permissions.
- try { await page.waitForFunction(()=>document.querySelector('#tmWakeState')?.textContent?.includes('Listening for'),null,{timeout:12000}); }
- catch(error){console.error('AUTO-WAKE DEBUG',JSON.stringify(await page.evaluate(()=>({wake:document.querySelector('#tmWakeState')?.textContent,mic:document.querySelector('#tmWakeToggle')?.textContent,main:document.querySelector('#tmState')?.textContent,streams:window.__teslamonMicStreams?.length})),null,2),'pageErrors',errors,'api',apiUploads,'unexpected',unexpected);throw error;}
+ await preparePassiveWake(page);
  assert.equal(await page.locator('#tmWakeToggle').getAttribute('aria-pressed'),'true');
  assert.match(await page.locator('#tmWakeState').innerText(),/Hey Jarvis, Alexa, Hey Mycroft, Hey Rhasspy/);
  assert.equal(await page.locator('#tmWakePhraseSet').evaluate(fieldset=>fieldset.disabled),true,'phrase changes locked while listening');
  assert.equal(await page.locator('#tmSttModel').isDisabled(),false,'model choice works during passive Mic On');
  assert.deepEqual(modelRequests,[],'default passive wake must not eagerly fetch Whisper model weights');
  assert.match(await page.locator('#tmSttModelState').innerText(),/Changing the model turns Mic Off/);
- assert.equal(await page.evaluate(()=>window.__teslamonMicStreams.length),1,'page load obtains one mic stream');
+ assert.equal(await page.evaluate(()=>window.__teslamonMicStreams.length),1,'explicit arm obtains one mic stream');
  assert.equal(await page.locator('#teslamonPet').getAttribute('data-mic'),'on');
  assert.equal(await page.evaluate(()=>getComputedStyle(document.querySelector('#tmFace'),'::after').content),'"MIC ON"');
  // Mobile selector switching must automatically release the mic instead of
@@ -199,7 +216,7 @@ try{
  await page.locator('#tmWakeToggle').click();
  await page.waitForFunction(()=>document.querySelector('#tmWakeState')?.textContent==='Off',null,{timeout:10000});
  assert.equal(await page.evaluate(()=>window.__teslamonMicStreams.every(s=>s.getTracks().every(t=>t.readyState==='ended'))),true);
- // Reload restores only Mycroft and automatic listening uses the persisted choice.
+ // Reload restores Mycroft but does not automatically arm its microphone.
  await page.reload({waitUntil:'domcontentloaded'});
  await dismissStartupAura(page);
  await preparePassiveWake(page);
@@ -292,7 +309,8 @@ try{
  assert.equal(await page.locator('#tmFace').isVisible(),false);
  assert.equal(await page.evaluate(()=>window.__teslamonMicStreams.length),0,'opted-out page must not request microphone on load');
  await page.locator('#tmRestore').click();
- await page.waitForFunction(()=>document.querySelector('#tmWakeState')?.textContent?.includes('Listening for'),null,{timeout:15000});
+ assert.equal(await page.evaluate(()=>window.__teslamonMicStreams.length),0,'restore alone does not arm');
+ await preparePassiveWake(page);
  assert.equal(await page.locator('#tmFace').isVisible(),true,'dog returns after restore');
  const restoredDog=await page.locator('#teslamonPet').evaluate(el=>({x:el.offsetLeft,y:el.offsetTop}));
  assert.ok(Math.abs(restoredDog.x-dogPosition.x)<=1&&Math.abs(restoredDog.y-dogPosition.y)<=1,
@@ -304,6 +322,8 @@ try{
  const modelRequestsBeforeBase=modelRequests.length;
  await page.evaluate(()=>localStorage.clear());
  await page.goto(origin+'/__teslamon_pause_fixture__?ui=classic&ai_agent_dev=1&teslamon_pause_fixture=1',{waitUntil:'domcontentloaded',timeout:20000});
+ await dismissStartupAura(page);
+ await preparePassiveWake(page);
  await page.waitForFunction(()=>typeof window.YTStreamerMediaAgent?.execute==='function'&&typeof window.__teslamonPauseFixture?.start==='function'&&typeof window.__teslamonTriggerWake==='function');
  await page.evaluate(async()=>{
    await window.__teslamonPauseFixture.start();
@@ -385,7 +405,7 @@ try{
  assert.deepEqual(apiUploads,[],'no ambient audio uploaded to PowerALX or Codex');
  assert.deepEqual(unexpected,[],'no third-party network calls');
  assert.deepEqual(errors,[],'no page JS errors');
- console.log('PASS Chrome synthetic auto Mic On -> Off -> On -> Off with persistent badge; tracks stopped, no ambient upload');
+ console.log('PASS Chrome synthetic explicit Mic On -> Off -> On -> Off with persistent badge; tracks stopped, no ambient upload');
  // Moonshine is a third transcription engine in the SAME YT Streamer UI,
  // not a separate lab page. Selecting it isolates only the next main-page
  // response. Leaving Moonshine restores the ordinary media page headers.
@@ -416,4 +436,25 @@ try{
  assert.equal(await page.locator('#tmSttModel').inputValue(),'whisper-tiny.en');
  assert.equal(await page.evaluate(()=>crossOriginIsolated),false,'Whisper mode restores ordinary media headers');
  console.log('PASS Moonshine works as an in-page STT option with isolated load and Whisper restoration');
+ voiceModeFixture=true;
+ await page.goto(origin+'/?ui=classic',{waitUntil:'domcontentloaded'});
+ await page.locator('#tmAura').waitFor({state:'visible'});
+ assert.equal(await page.evaluate(()=>window.__teslamonMicStreams.length),0,'refresh leaves the mic closed');
+ await dismissStartupAura(page);
+ await page.evaluate(()=>document.body.classList.add('screen-fullscreen'));
+ await page.locator('.tm-fullscreen-talk').click();
+ await page.locator('#tmAura .ta-voice-mode').selectOption('gemini');
+ assert.equal(await page.evaluate(()=>window.__teslamonMicStreams.length),0,'selecting Gemini is not mic consent');
+ assert.match(await page.locator('#tmAura .ta-voice-status').innerText(),/sent to Google/);
+ await page.locator('#tmAura .ta-voice-mic').click();
+ await page.waitForFunction(()=>document.querySelector('.ta-voice-status')?.textContent.includes('Too many Gemini'),null,{timeout:8000});
+ await page.waitForFunction(()=>window.__teslamonMicStreams.length===1&&window.__teslamonMicStreams[0].getTracks().every(t=>t.readyState==='ended'));
+ assert.deepEqual(voiceFixtureRequests,['parked-wake-ticket'],'no local worker/model or Gemini conversation on failed arming');
+ await page.reload({waitUntil:'domcontentloaded'});
+ await page.locator('#tmAura .ta-voice-mode').waitFor({state:'visible'});
+ assert.equal(await page.locator('#tmAura .ta-voice-mode').inputValue(),'gemini','chosen mode survives refresh');
+ assert.equal(await page.evaluate(()=>window.__teslamonMicStreams.length),0,'saved Gemini mode never reopens mic');
+ assert.deepEqual(voiceFixtureRequests,['parked-wake-ticket']);
+ assert.deepEqual(errors,[]);
+ console.log('PASS fullscreen Gemini discloses cloud audio, waits for parked start, cleans up on quota error, and never auto-arms on reload');
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}
