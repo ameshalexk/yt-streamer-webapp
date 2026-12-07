@@ -342,3 +342,98 @@ test('Mic Off during unsettled pause prevents a late recorder and next On works'
   assert.equal(h.captures.length,1);
   h.handsfree.disable();
 });
+
+test('wake inhibition blocks wake and startCommand while keeping detector armed without restarting mic permission',async()=>{
+  let inhibited=true;
+  let pauseCalls=0;
+  const h=rig({
+    duckPlayback:()=>{pauseCalls++;return ()=>{};},
+    settings:{isWakeInhibited:()=>inhibited},
+  });
+  await h.handsfree.enable();
+  assert.equal(h.asked,1);
+  assert.equal(h.handsfree.state,'listening');
+
+  h.wake({keyword:'hey_jarvis',score:0.95});
+  assert.equal(h.handsfree.startCommand(),false);
+  await settle();
+  assert.equal(pauseCalls,0);
+  assert.equal(h.captures.length,0);
+  assert.equal(h.paused,0,'detector stays armed while inhibited');
+  assert.equal(h.detectorStops,0);
+  assert.equal(h.asked,1,'microphone permission is not re-requested');
+  assert.equal(h.handsfree.state,'listening');
+
+  inhibited=false;
+  h.wake({keyword:'hey_jarvis',score:0.91});
+  await settle();
+  assert.equal(pauseCalls,1);
+  assert.equal(h.captures.length,1);
+  assert.equal(h.asked,1);
+  assert.equal(h.handsfree.state,'recording');
+  h.handsfree.disable();
+});
+
+test('late async wake stages discard commands and rearm if wake becomes inhibited mid-flight',async()=>{
+  // 1) Inhibited while playback pause is unsettled
+  {
+    let inhibited=false,cleaned=0;
+    const pause=deferred();
+    const h=rig({
+      duckPlayback:()=>pause.promise,
+      settings:{isWakeInhibited:()=>inhibited},
+    });
+    await h.handsfree.enable();
+    h.wake({keyword:'hey_jarvis'});await settle();
+    assert.equal(h.handsfree.state,'preparing');
+    inhibited=true;
+    pause.resolve(()=>{cleaned++;});
+    await settle();
+    assert.equal(cleaned,1);
+    assert.equal(h.captures.length,0);
+    assert.equal(h.handsfree.state,'cooldown');
+    h.timers.run(1500);
+    assert.equal(h.handsfree.state,'listening');
+    h.handsfree.disable();
+  }
+
+  // 2) Inhibited while recording before audio is submitted, and while onAudio is awaiting
+  {
+    let inhibited=false;
+    const audioGate=deferred();
+    const isCurrentSnapshots=[];
+    const h=rig({
+      onAudio:async(_blob,ctx)=>{
+        isCurrentSnapshots.push(ctx.isCurrent());
+        await audioGate.promise;
+        isCurrentSnapshots.push(ctx.isCurrent());
+      },
+      settings:{isWakeInhibited:()=>inhibited},
+    });
+    await h.handsfree.enable();
+
+    // Flip inhibited before speech ends -> processCommand discards without calling onAudio
+    h.wake({keyword:'alexa'});await settle();
+    assert.equal(h.handsfree.state,'recording');
+    inhibited=true;
+    h.monitors[0].opts.onSpeechEnd();
+    await settle();
+    assert.equal(h.uploads.length,0);
+    assert.equal(h.handsfree.state,'cooldown');
+    h.timers.run(1500);
+    assert.equal(h.handsfree.state,'listening');
+
+    // Flip inhibited while onAudio is in flight -> ctx.isCurrent() turns false
+    inhibited=false;
+    h.wake({keyword:'alexa'});await settle();
+    h.monitors[1].opts.onSpeechEnd();
+    await settle();
+    assert.equal(h.uploads.length,1);
+    assert.equal(isCurrentSnapshots[0],true);
+    inhibited=true;
+    audioGate.resolve();
+    await settle();
+    assert.equal(isCurrentSnapshots[1],false);
+    h.handsfree.disable();
+  }
+});

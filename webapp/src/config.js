@@ -88,6 +88,12 @@ export const config = {
   // Safety: cap concurrent ffmpeg streams so a Mac doesn't melt
   maxConcurrentStreams: int("MAX_STREAMS", 3),
 
+  // Opt-in parked-only Gemini 3.8 Live push-to-talk relay in TeslaMon.
+  // Disabled by default; API secret is loaded lazily at runtime only.
+  teslamonGeminiLive: {
+    enabled: process.env.TESLAMON_GEMINI_LIVE_ENABLED === "1",
+  },
+
   // Built-in IPTV catalog (iptv-org). Fetched + parsed + cached on demand.
   catalog: {
     cacheTtlMs: int("CATALOG_TTL_MS", 6 * 60 * 60 * 1000), // 6h

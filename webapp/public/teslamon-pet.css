@@ -150,3 +150,29 @@
 .tm-device-approval button+button{background:#293a46}
 .tm-device-approval button:disabled{opacity:.6}
 .tm-device-approval [data-error=true]{color:#ffbeb8}
+
+/* Separate opt-in parked-only Gemini Live (3.8) push-to-talk section. */
+#teslamonPet .tm-gemini-live{margin:0 0 12px;padding:10px;border:1px solid #6b88a4;border-radius:10px;background:linear-gradient(155deg,#1b2e42,#162535)}
+#teslamonPet .tm-gemini-live[hidden]{display:none!important}
+#teslamonPet .tm-gemini-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+#teslamonPet .tm-gemini-head strong{font-size:14px;color:#e8f6ff}
+#teslamonPet .tm-gemini-badge{display:inline-flex;align-items:center;padding:3px 8px;border-radius:99px;font-size:11px;font-weight:700;letter-spacing:.02em;border:1px solid #7594ad;background:#263c4f;color:#dceeff}
+#teslamonPet .tm-gemini-badge[data-state="connecting"]{border-color:#e5c372;background:#59461a;color:#fff2cc}
+#teslamonPet .tm-gemini-badge[data-state="ready"]{border-color:#6ed4a9;background:#194e3f;color:#d8fff0}
+#teslamonPet .tm-gemini-badge[data-state="listening"]{border-color:#ff9ba3;background:#8c1d2c;color:#fff}
+#teslamonPet .tm-gemini-badge[data-state="responding"]{border-color:#84c6ff;background:#1a4b75;color:#e9f6ff}
+#teslamonPet .tm-gemini-badge[data-state="error"]{border-color:#ffb088;background:#6b2c1a;color:#ffe6d6}
+#teslamonPet .tm-gemini-note{margin:0 0 8px;font-size:12px;line-height:1.35;color:#bfd5e8;overflow-wrap:anywhere}
+#teslamonPet .tm-gemini-parked{display:flex;align-items:center;gap:8px;min-height:44px;margin:0 0 8px;padding:6px 8px;border:1px solid #597489;border-radius:8px;background:#1d3345;color:#f3f7ff;font-size:13px;cursor:pointer}
+#teslamonPet .tm-gemini-parked input{width:20px;height:20px;flex:none;margin:0;accent-color:#6bd3a6}
+#teslamonPet .tm-gemini-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin-bottom:8px}
+#teslamonPet #tmGeminiTalk{min-height:44px;padding:8px 10px;border:1px solid #74bedf;border-radius:8px;background:#1f5878;color:#f5faff;font-weight:600;touch-action:none}
+#teslamonPet #tmGeminiStop{min-width:68px;min-height:44px;padding:8px 12px;border:1px solid #a97b86;border-radius:8px;background:#522b37;color:#fff;font-weight:600}
+#teslamonPet #tmGeminiState{margin:0;font-size:12px;line-height:1.4;color:#d4e6f5;overflow-wrap:anywhere}
+#teslamonPet #tmGeminiState[data-kind="warn"]{color:#ffd2ac}
+#teslamonPet #tmGeminiState[data-kind="ok"]{color:#8be6bd}
+#teslamonPet .tm-gemini-transcript{margin-top:8px;padding:8px;border:1px solid #4c687e;border-radius:8px;background:#111f2b;font-size:12px;line-height:1.4;color:#e3f1fc;overflow-wrap:anywhere}
+#teslamonPet .tm-gemini-transcript[hidden]{display:none!important}
+#teslamonPet .tm-gemini-transcript p{margin:0 0 4px}
+#teslamonPet .tm-gemini-transcript p:last-child{margin-bottom:0}
+#teslamonPet .tm-gemini-transcript p[hidden]{display:none!important}
