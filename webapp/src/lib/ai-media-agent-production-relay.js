@@ -144,8 +144,9 @@ export async function startProductionMediaRelay({server,controlDir,teamDomain,au
         request_id:requestId,subject,actions}));
     }
   }};
+  const reservedPaths=new Set(Array.isArray(reservedUpgradePath)?reservedUpgradePath:reservedUpgradePath?[reservedUpgradePath]:[]);
   const onUpgrade=(req,socket,head)=>{
-    if(reservedUpgradePath && req.url===reservedUpgradePath)return;
+    if(reservedPaths.has(req.url))return;
     // Any upgraded socket remains untrusted and inert until it redeems a
     // one-time ticket from an independently JWT-verified HTTP request.
     if(req.url!=='/ai-agent/player'||req.headers.origin!==origin||

@@ -11,6 +11,7 @@ export function createTeslaMonHandsFree({
   onError = () => {},
   duckPlayback = () => () => {},
   getKeywords = () => ['hey_jarvis', 'alexa', 'hey_mycroft', 'hey_rhasspy'],
+  isWakeInhibited = () => false,
   timers = globalThis,
   commandTimeoutMs = 12_000,
   cooldownMs = 1500,
@@ -27,6 +28,9 @@ export function createTeslaMonHandsFree({
   const listeningMessage=()=>`Listening for ${activeKeywords.map(teslaMonWakePhraseLabel).join(', ')}`;
 
   const current = id => wanted && serial === id;
+  const wakeInhibited = () => {
+    try { return Boolean(isWakeInhibited()); } catch { return false; }
+  };
   function emit(state, message, metadata = {}) {
     phase = state;
     try { onState({state, message, ...metadata}); } catch {}
@@ -103,6 +107,10 @@ export function createTeslaMonHandsFree({
     try{recorder?.cancel?.();}catch{}
     recorder=null;
     restore();
+    if(wakeInhibited()){
+      resumeListening(id);
+      return;
+    }
     emit('no_speech','No command speech detected.',{invocationId:activeInvocation});
     resumeListening(id,{message:'No command heard · rearming…'});
   }
@@ -116,11 +124,16 @@ export function createTeslaMonHandsFree({
     commandConsumed=true;
     stopMonitor();
     recorder=null; // The recorder's stop event already released the clone.
+    if(wakeInhibited()){
+      restore();
+      if(current(id))resumeListening(id);
+      return;
+    }
     emit('processing','Transcribing command locally…',{invocationId:activeInvocation});
     const controller = new AbortController();
     processingAbort = controller;
     try {
-      await onAudio(blob,{signal:controller.signal,invocationId:activeInvocation,isCurrent:()=>current(id)&&!controller.signal.aborted});
+      await onAudio(blob,{signal:controller.signal,invocationId:activeInvocation,isCurrent:()=>current(id)&&!controller.signal.aborted&&!wakeInhibited()});
     } catch(error) {
       if(current(id)&&!controller.signal.aborted) {
         try{onError(error);}catch{}
@@ -132,7 +145,7 @@ export function createTeslaMonHandsFree({
     }
   }
   async function onWake(id, detection = {}) {
-    if(!current(id)||suspended||phase!=='listening'||recorder||pauseAbort)return;
+    if(!current(id)||suspended||phase!=='listening'||recorder||pauseAbort||wakeInhibited())return;
     if(detection?.keyword && !activeKeywords.includes(detection.keyword))return;
     const keyword=activeKeywords.includes(detection?.keyword)?detection.keyword:null;
     commandConsumed=false;
@@ -166,6 +179,11 @@ export function createTeslaMonHandsFree({
         }),
       ]);
       if(!current(id)||controller.signal.aborted)return;
+      if(wakeInhibited()){
+        try{cleanup?.();}catch{}
+        resumeListening(id);
+        return;
+      }
       restorePlayback=typeof cleanup==='function'?cleanup:null;
       recorder=createCapture({
         getUserMedia:async()=>{
@@ -187,8 +205,11 @@ export function createTeslaMonHandsFree({
       });
       const capture=recorder;
       const started=await capture.start();
-      if(!current(id)||controller.signal.aborted){
+      if(!current(id)||controller.signal.aborted||wakeInhibited()){
         try{capture.cancel?.();}catch{}
+        if(recorder===capture)recorder=null;
+        restore();
+        if(current(id)&&!controller.signal.aborted)resumeListening(id);
         return;
       }
       if(!started){
@@ -211,7 +232,11 @@ export function createTeslaMonHandsFree({
       const monitor=silenceMonitor;
       void Promise.resolve(monitor?.start?.()).catch(()=>{});
     } catch(error) {
-      if(current(id)&&!controller.signal.aborted){
+      if(current(id)&&wakeInhibited()){
+        try{recorder?.cancel?.();}catch{}
+        recorder=null;stopMonitor();restore();
+        resumeListening(id);
+      }else if(current(id)&&!controller.signal.aborted){
         try{recorder?.cancel?.();}catch{}
         recorder=null;stopMonitor();restore();
         emit('recovering',String(error?.message||'Could not pause playback')+'. Try wake again.',{invocationId:activeInvocation});
@@ -279,7 +304,7 @@ export function createTeslaMonHandsFree({
   // Accept the first command on page entry without requiring wake-word audio.
   // Reuse the exact same bounded pause, capture, STT and cooldown lifecycle.
   function startCommand() {
-    if(!current(serial)||suspended||phase!=='listening'||recorder||pauseAbort)return false;
+    if(!current(serial)||suspended||phase!=='listening'||recorder||pauseAbort||wakeInhibited())return false;
     void onWake(serial,{});
     return true;
   }

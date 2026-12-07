@@ -1,0 +1,753 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import os from "node:os";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { once } from "node:events";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { WebSocket, WebSocketServer } from "ws";
+import {
+  TESLAMON_GEMINI_LIVE_KEYCHAIN_SERVICE,
+  TESLAMON_GEMINI_LIVE_MODEL,
+  TESLAMON_GEMINI_LIVE_SOCKET,
+  TESLAMON_GEMINI_LIVE_SUBPROTOCOL,
+  buildGeminiLiveSetupMessage,
+  createTeslaMonGeminiLiveRelay,
+  extractGeminiLiveServerEvents,
+  loadGeminiLiveApiKey,
+  parseGeminiLiveFrame,
+} from "../src/lib/teslamon-gemini-live.js";
+import { startProductionMediaRelay } from "../src/lib/ai-media-agent-production-relay.js";
+
+const ORIGIN = "https://stream.ameshalex.com";
+const ISSUER = "https://gemini-live-test.cloudflareaccess.com";
+const AUDIENCE = "gemini-live-test-audience";
+const FAKE_KEY = "AIzaSyMockDeterministicTestKey1234567890";
+
+const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const jwk = { ...publicKey.export({ format: "jwk" }), kid: "gemini-test-kid", alg: "RS256", use: "sig" };
+const jwksProvider = { issuer: ISSUER, get: async () => ({ keys: [jwk] }) };
+const b64u = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+
+function mintJwt({ aud = AUDIENCE, sub = "owner-sub", expOffsetSec = 600 } = {}) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const head = b64u({ alg: "RS256", kid: "gemini-test-kid" });
+  const payload = b64u({ iss: ISSUER, aud, sub, iat: nowSec - 5, exp: nowSec + expOffsetSec });
+  const data = `${head}.${payload}`;
+  return `${data}.${sign("RSA-SHA256", Buffer.from(data), privateKey).toString("base64url")}`;
+}
+
+async function startMockGeminiUpstream(t, onConnection) {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(404);
+    res.end();
+  });
+  const wss = new WebSocketServer({ server });
+  const connections = [];
+  wss.on("connection", (ws, req) => {
+    connections.push({ ws, req });
+    onConnection?.(ws, req);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  t.after(async () => {
+    for (const c of connections) {
+      try { c.ws.terminate(); } catch {}
+    }
+    await new Promise((resolve) => wss.close(resolve));
+    await new Promise((resolve) => server.close(resolve));
+  });
+  return { url: `ws://127.0.0.1:${port}/mock-gemini`, connections };
+}
+
+async function startRelayHarness(t, {
+  enabled = true,
+  upstreamUrl,
+  keyProvider = async () => ({ key: FAKE_KEY, source: "env" }),
+  limits = {},
+  withProductionMediaRelay = false,
+} = {}) {
+  const diagnostics = [];
+  const relay = createTeslaMonGeminiLiveRelay({
+    enabled,
+    origin: ORIGIN,
+    upstreamUrl,
+    keyProvider,
+    limits,
+    onDiagnostic: (evt) => diagnostics.push(evt),
+  });
+
+  let prodRelay = null;
+  let controlDir = null;
+
+  const server = http.createServer(async (req, res) => {
+    if (req.url === "/api/teslamon/gemini-live/session" && req.method === "POST") {
+      const origin = req.headers.origin;
+      const fetchSite = req.headers["sec-fetch-site"];
+      if (origin !== ORIGIN || (fetchSite && fetchSite !== "same-origin")) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ status: "failed", code: "wrong_origin" }));
+        return;
+      }
+      let principal;
+      if (prodRelay) {
+        try {
+          principal = await prodRelay.authenticateTeslaMonVoice(req);
+        } catch {
+          res.writeHead(401, { "content-type": "application/json" });
+          res.end(JSON.stringify({ status: "failed", code: "signed_access_required" }));
+          return;
+        }
+      } else {
+        principal = { subject: "owner-sub", issuer: ISSUER, expires_at: Date.now() + 60_000 };
+      }
+      let raw = "";
+      req.setEncoding("utf8");
+      for await (const chunk of req) raw += chunk;
+      let body = null;
+      try { body = raw ? JSON.parse(raw) : {}; } catch { body = null; }
+      const outcome = relay.createSessionTicket({ body, principal });
+      res.writeHead(outcome.status, { "content-type": "application/json", "cache-control": "private, no-store" });
+      res.end(JSON.stringify(outcome.body));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  relay.attach(server);
+
+  if (withProductionMediaRelay) {
+    controlDir = await fs.mkdtemp(path.join(os.tmpdir(), "yt-gemini-live-"));
+    prodRelay = await startProductionMediaRelay({
+      server,
+      controlDir,
+      audience: AUDIENCE,
+      origin: ORIGIN,
+      jwksProvider,
+      reservedUpgradePath: ["/tesla-remote-play/posix-net", TESLAMON_GEMINI_LIVE_SOCKET],
+    });
+  }
+
+  t.after(async () => {
+    relay.close(server);
+    if (prodRelay) await prodRelay.close();
+    await new Promise((resolve) => server.close(resolve));
+    if (controlDir) await fs.rm(controlDir, { recursive: true, force: true });
+  });
+
+  async function requestSession({
+    body = { parkedAcknowledged: true },
+    origin = ORIGIN,
+    fetchSite = "same-origin",
+    token = mintJwt(),
+  } = {}) {
+    const headers = {
+      "content-type": "application/json",
+      origin,
+      ...(fetchSite ? { "sec-fetch-site": fetchSite } : {}),
+      ...(token ? { "cf-access-jwt-assertion": token } : {}),
+    };
+    const res = await fetch(`http://127.0.0.1:${port}/api/teslamon/gemini-live/session`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  }
+
+  function openClientWs({
+    origin = ORIGIN,
+    fetchSite = "same-origin",
+    protocol = TESLAMON_GEMINI_LIVE_SUBPROTOCOL,
+    urlPath = TESLAMON_GEMINI_LIVE_SOCKET,
+  } = {}) {
+    const headers = {
+      origin,
+      ...(fetchSite ? { "sec-fetch-site": fetchSite } : {}),
+    };
+    return protocol === null
+      ? new WebSocket(`ws://127.0.0.1:${port}${urlPath}`, { headers })
+      : new WebSocket(`ws://127.0.0.1:${port}${urlPath}`, protocol, { headers });
+  }
+
+  return { port, relay, diagnostics, requestSession, openClientWs };
+}
+
+function expectUpgradeRejection(ws) {
+  return new Promise((resolve, reject) => {
+    ws.once("open", () => {
+      ws.terminate();
+      reject(new Error("Expected upgrade rejection"));
+    });
+    ws.once("unexpected-response", (_req, res) => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    ws.once("error", () => {});
+  });
+}
+
+function collectMessages(ws) {
+  const queue = [];
+  const waiters = [];
+  ws.on("message", (data, isBinary) => {
+    const item = isBinary
+      ? { binary: true, data: Buffer.isBuffer(data) ? data : Buffer.from(data) }
+      : { binary: false, data: JSON.parse(String(data)) };
+    if (waiters.length) waiters.shift()(item);
+    else queue.push(item);
+  });
+  return {
+    next(timeoutMs = 2000) {
+      if (queue.length) return Promise.resolve(queue.shift());
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Timed out waiting for WS message")), timeoutMs);
+        waiters.push((item) => {
+          clearTimeout(timer);
+          resolve(item);
+        });
+      });
+    },
+  };
+}
+
+test("loadGeminiLiveApiKey prefers env override, uses mocked macOS Keychain fallback, and never leaks secrets", async () => {
+  let keychainCalls = 0;
+  const fromEnv = await loadGeminiLiveApiKey({
+    env: { TESLAMON_GEMINI_LIVE_API_KEY: `  ${FAKE_KEY}\n` },
+    platform: "darwin",
+    execFileFn: async () => { keychainCalls++; return "should-not-be-called"; },
+  });
+  assert.deepEqual(fromEnv, { key: FAKE_KEY, source: "env" });
+  assert.equal(keychainCalls, 0);
+
+  let seenCall = null;
+  const fromKeychain = await loadGeminiLiveApiKey({
+    env: {},
+    platform: "darwin",
+    execFileFn: async (bin, args, opts) => {
+      seenCall = { bin, args, opts };
+      return `${FAKE_KEY}\n`;
+    },
+  });
+  assert.deepEqual(fromKeychain, { key: FAKE_KEY, source: "keychain" });
+  assert.equal(seenCall.bin, "/usr/bin/security");
+  assert.deepEqual(seenCall.args, ["find-generic-password", "-s", TESLAMON_GEMINI_LIVE_KEYCHAIN_SERVICE, "-w"]);
+
+  await assert.rejects(
+    () => loadGeminiLiveApiKey({ env: {}, platform: "linux", execFileFn: async () => { throw new Error("should not call"); } }),
+    (err) => err.code === "api_key_unavailable",
+  );
+
+  await assert.rejects(
+    () => loadGeminiLiveApiKey({ env: { TESLAMON_GEMINI_LIVE_API_KEY: "bad\nkey with spaces" }, platform: "darwin" }),
+    (err) => err.code === "api_key_invalid" && !String(err.message).includes("bad"),
+  );
+
+  await assert.rejects(
+    () => loadGeminiLiveApiKey({
+      env: {},
+      platform: "darwin",
+      execFileFn: async () => { throw new Error("security: secret-stderr-detail"); },
+    }),
+    (err) => err.code === "api_key_unavailable" && !String(err.message).includes("secret-stderr-detail"),
+  );
+});
+
+test("buildGeminiLiveSetupMessage targets models/gemini-3.8-live with AUDIO output, manual VAD, and zero tools", () => {
+  const msg = buildGeminiLiveSetupMessage();
+  assert.equal(msg.setup.model, TESLAMON_GEMINI_LIVE_MODEL);
+  assert.equal(msg.setup.model, "models/gemini-3.8-live");
+  assert.deepEqual(msg.setup.generationConfig.responseModalities, ["AUDIO"]);
+  assert.equal(msg.setup.realtimeInputConfig.automaticActivityDetection.disabled, true);
+  assert.deepEqual(msg.setup.inputAudioTranscription, {});
+  assert.deepEqual(msg.setup.outputAudioTranscription, {});
+  assert.equal("tools" in msg.setup, false);
+  assert.equal("toolConfig" in msg.setup, false);
+});
+
+test("parseGeminiLiveFrame parses binary UTF-8 JSON carefully and rejects malformed frames", () => {
+  const buf = Buffer.from(JSON.stringify({ setupComplete: {} }), "utf8");
+  assert.deepEqual(parseGeminiLiveFrame(buf), { setupComplete: {} });
+  assert.deepEqual(parseGeminiLiveFrame(new Uint8Array(buf)), { setupComplete: {} });
+  assert.deepEqual(parseGeminiLiveFrame([buf.subarray(0, 6), buf.subarray(6)]), { setupComplete: {} });
+
+  assert.throws(() => parseGeminiLiveFrame(Buffer.from([0xff, 0xfe, 0xfd])), { code: "invalid_utf8_frame" });
+  assert.throws(() => parseGeminiLiveFrame(Buffer.from("not-json")), { code: "invalid_json_frame" });
+  assert.throws(() => parseGeminiLiveFrame(Buffer.from("[1,2,3]")), { code: "invalid_frame_shape" });
+  assert.throws(() => parseGeminiLiveFrame(Buffer.alloc(0)), { code: "empty_frame" });
+  assert.throws(() => parseGeminiLiveFrame(Buffer.from('{"a":"123456"}'), { maxBytes: 5 }), { code: "frame_too_large" });
+});
+
+test("extractGeminiLiveServerEvents extracts 24 kHz PCM, transcripts, and fails closed on toolCall", () => {
+  const pcm = Buffer.from([0x01, 0x02, 0x03, 0x04]);
+  const events = extractGeminiLiveServerEvents({
+    serverContent: {
+      inputTranscription: { text: "Hello Gemini" },
+      modelTurn: {
+        parts: [{
+          inlineData: {
+            mimeType: "audio/pcm;rate=24000",
+            data: pcm.toString("base64"),
+          },
+        }],
+      },
+      outputTranscription: { text: "Hi there!" },
+      turnComplete: true,
+    },
+  });
+  assert.equal(events.length, 4);
+  assert.deepEqual(events[0], { kind: "transcript", role: "user", text: "Hello Gemini" });
+  assert.equal(events[1].kind, "audio");
+  assert.equal(events[1].sampleRate, 24000);
+  assert.deepEqual(events[1].pcm, pcm);
+  assert.deepEqual(events[2], { kind: "transcript", role: "assistant", text: "Hi there!" });
+  assert.deepEqual(events[3], { kind: "turn_complete" });
+
+  const toolEvents = extractGeminiLiveServerEvents({
+    toolCall: { functionCalls: [{ name: "unlock_car", args: {} }] },
+  });
+  assert.deepEqual(toolEvents, [{ kind: "unsupported_tool_call" }]);
+});
+
+test("relay stays disabled by default and never touches keyProvider when disabled", async (t) => {
+  let keyCalls = 0;
+  const upstream = await startMockGeminiUpstream(t);
+  const h = await startRelayHarness(t, {
+    enabled: false,
+    upstreamUrl: upstream.url,
+    keyProvider: async () => { keyCalls++; return FAKE_KEY; },
+  });
+
+  const res = await h.requestSession();
+  assert.equal(res.status, 503);
+  assert.equal(res.body.code, "gemini_live_disabled");
+
+  const status = await expectUpgradeRejection(h.openClientWs());
+  assert.equal(status, 503);
+  assert.equal(keyCalls, 0);
+});
+
+test("authenticated same-origin session coexists with productionMediaRelay and rejects bad auth/origin/subprotocol/parked", async (t) => {
+  const upstream = await startMockGeminiUpstream(t, (ws) => {
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.setup) ws.send(Buffer.from(JSON.stringify({ setupComplete: {} })), { binary: true });
+    });
+  });
+  const h = await startRelayHarness(t, {
+    enabled: true,
+    upstreamUrl: upstream.url,
+    withProductionMediaRelay: true,
+  });
+
+  // Unauthenticated, expired JWT, wrong origin, wrong sec-fetch-site, missing parked ack
+  assert.equal((await h.requestSession({ token: "" })).status, 401);
+  assert.equal((await h.requestSession({ token: mintJwt({ expOffsetSec: -10 }) })).status, 401);
+  assert.equal((await h.requestSession({ origin: "https://evil.example" })).status, 403);
+  assert.equal((await h.requestSession({ fetchSite: "cross-site" })).status, 403);
+  assert.equal((await h.requestSession({ body: { parkedAcknowledged: false } })).status, 400);
+  assert.equal((await h.requestSession({ body: {} })).status, 400);
+
+  // WebSocket upgrade rejections: wrong origin, wrong fetch site, missing/wrong subprotocol
+  assert.equal(await expectUpgradeRejection(h.openClientWs({ origin: "https://evil.example" })), 403);
+  assert.equal(await expectUpgradeRejection(h.openClientWs({ fetchSite: "cross-site" })), 403);
+  assert.equal(await expectUpgradeRejection(h.openClientWs({ protocol: null })), 403);
+  assert.equal(await expectUpgradeRejection(h.openClientWs({ protocol: "wrong.v1" })), 403);
+
+  // Valid bootstrap -> valid WS upgrade coexisting with productionMediaRelay
+  const ticketRes = await h.requestSession();
+  assert.equal(ticketRes.status, 200);
+  assert.equal(ticketRes.body.model, TESLAMON_GEMINI_LIVE_MODEL);
+  assert.equal(ticketRes.body.socketPath, TESLAMON_GEMINI_LIVE_SOCKET);
+
+  const client = h.openClientWs();
+  const inbox = collectMessages(client);
+  await once(client, "open");
+  client.send(JSON.stringify({
+    type: "auth",
+    ticket: ticketRes.body.ticket,
+    parkedAcknowledged: true,
+  }));
+  const ready = await inbox.next();
+  assert.equal(ready.binary, false);
+  assert.equal(ready.data.type, "ready");
+  assert.equal(ready.data.model, "models/gemini-3.8-live");
+
+  // Reusing the same one-time ticket on a second connection fails
+  client.send(JSON.stringify({ type: "stop" }));
+  await once(client, "close");
+
+  const replay = h.openClientWs();
+  const replayInbox = collectMessages(replay);
+  await once(replay, "open");
+  replay.send(JSON.stringify({
+    type: "auth",
+    ticket: ticketRes.body.ticket,
+    parkedAcknowledged: true,
+  }));
+  const replayErr = await replayInbox.next();
+  assert.equal(replayErr.data.type, "error");
+  assert.equal(replayErr.data.code, "ticket_invalid");
+  await once(replay, "close");
+});
+
+test("full push-to-talk round-trip streams 16 kHz PCM16LE up, plays 24 kHz PCM16LE down, and never exposes API key", async (t) => {
+  const upstreamSeen = [];
+  let upstreamHeaders = null;
+  let upstreamUrl = "";
+  const inputPcm = Buffer.from([0x10, 0x00, 0x20, 0x00, 0xf0, 0xff, 0x00, 0x01]);
+  const outputPcm = Buffer.from([0x34, 0x12, 0x78, 0x56, 0xbc, 0x9a]);
+
+  const upstream = await startMockGeminiUpstream(t, (ws, req) => {
+    upstreamHeaders = req.headers;
+    upstreamUrl = req.url;
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(String(raw));
+      upstreamSeen.push(msg);
+      if (msg.setup) {
+        // Send binary JSON frame just like real Gemini Live BidiGenerateContent
+        ws.send(Buffer.from(JSON.stringify({ setupComplete: {} })), { binary: true });
+      } else if (msg.realtimeInput?.activityEnd) {
+        ws.send(Buffer.from(JSON.stringify({
+          serverContent: {
+            inputTranscription: { text: "What is the weather?" },
+          },
+        })), { binary: true });
+        ws.send(Buffer.from(JSON.stringify({
+          serverContent: {
+            modelTurn: {
+              parts: [{
+                inlineData: {
+                  mimeType: "audio/pcm;rate=24000",
+                  data: outputPcm.toString("base64"),
+                },
+              }],
+            },
+            outputTranscription: { text: "It is clear outside." },
+          },
+        })), { binary: true });
+        ws.send(Buffer.from(JSON.stringify({
+          serverContent: { turnComplete: true },
+        })), { binary: true });
+      }
+    });
+  });
+
+  const h = await startRelayHarness(t, { enabled: true, upstreamUrl: upstream.url });
+  const { body: session } = await h.requestSession();
+
+  // Ticket response never contains the API key
+  assert.equal(JSON.stringify(session).includes(FAKE_KEY), false);
+
+  const client = h.openClientWs();
+  const inbox = collectMessages(client);
+  await once(client, "open");
+  client.send(JSON.stringify({ type: "auth", ticket: session.ticket, parkedAcknowledged: true }));
+
+  const ready = await inbox.next();
+  assert.equal(ready.data.type, "ready");
+
+  // Upstream authenticated strictly via header, never in URL
+  assert.equal(upstreamHeaders["x-goog-api-key"], FAKE_KEY);
+  assert.equal(upstreamUrl.includes(FAKE_KEY), false);
+  assert.equal(upstreamSeen[0].setup.model, "models/gemini-3.8-live");
+  assert.equal("tools" in upstreamSeen[0].setup, false);
+
+  // Start turn and send 16 kHz PCM16LE binary frame
+  client.send(JSON.stringify({ type: "turn_start" }));
+  const listening = await inbox.next();
+  assert.equal(listening.data.type, "listening");
+
+  client.send(inputPcm, { binary: true });
+  client.send(JSON.stringify({ type: "turn_end" }));
+
+  const responding = await inbox.next();
+  assert.equal(responding.data.type, "responding");
+
+  const userTranscript = await inbox.next();
+  assert.deepEqual(userTranscript.data, { type: "transcript", role: "user", text: "What is the weather?" });
+
+  const audioFrame = await inbox.next();
+  assert.equal(audioFrame.binary, true);
+  assert.deepEqual(audioFrame.data, outputPcm);
+
+  const assistantTranscript = await inbox.next();
+  assert.deepEqual(assistantTranscript.data, { type: "transcript", role: "assistant", text: "It is clear outside." });
+
+  const turnComplete = await inbox.next();
+  assert.equal(turnComplete.data.type, "turn_complete");
+
+  // Check upstream received activityStart -> audio/pcm;rate=16000 -> activityEnd
+  assert.deepEqual(upstreamSeen[1], { realtimeInput: { activityStart: {} } });
+  assert.deepEqual(upstreamSeen[2], {
+    realtimeInput: {
+      audio: {
+        mimeType: "audio/pcm;rate=16000",
+        data: inputPcm.toString("base64"),
+      },
+    },
+  });
+  assert.deepEqual(upstreamSeen[3], { realtimeInput: { activityEnd: {} } });
+
+  // Clean stop
+  client.send(JSON.stringify({ type: "stop" }));
+  const [closeCode] = await once(client, "close");
+  assert.equal(closeCode, 1000);
+
+  // Diagnostics never leak API keys, transcripts, or audio
+  const diagText = JSON.stringify(h.diagnostics);
+  assert.equal(diagText.includes(FAKE_KEY), false);
+  assert.equal(diagText.includes("weather"), false);
+  assert.equal(diagText.includes("clear outside"), false);
+});
+
+test("relay rejects abnormal frames, injected setup/tools, odd PCM bytes, and upstream toolCall", async (t) => {
+  const upstream = await startMockGeminiUpstream(t, (ws) => {
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.setup) ws.send(Buffer.from(JSON.stringify({ setupComplete: {} })), { binary: true });
+    });
+  });
+  const h = await startRelayHarness(t, { enabled: true, upstreamUrl: upstream.url });
+
+  // 1) Binary frame before auth
+  const ws1 = h.openClientWs();
+  const in1 = collectMessages(ws1);
+  await once(ws1, "open");
+  ws1.send(Buffer.from([0x00, 0x01]), { binary: true });
+  assert.equal((await in1.next()).data.code, "auth_required");
+  await once(ws1, "close");
+
+  // 2) Binary frame while ready (not listening)
+  const s2 = (await h.requestSession()).body;
+  const ws2 = h.openClientWs();
+  const in2 = collectMessages(ws2);
+  await once(ws2, "open");
+  ws2.send(JSON.stringify({ type: "auth", ticket: s2.ticket, parkedAcknowledged: true }));
+  assert.equal((await in2.next()).data.type, "ready");
+  ws2.send(Buffer.from([0x00, 0x01]), { binary: true });
+  assert.equal((await in2.next()).data.code, "unexpected_binary_frame");
+  await once(ws2, "close");
+
+  // 3) Odd-length PCM16 frame while listening
+  const s3 = (await h.requestSession()).body;
+  const ws3 = h.openClientWs();
+  const in3 = collectMessages(ws3);
+  await once(ws3, "open");
+  ws3.send(JSON.stringify({ type: "auth", ticket: s3.ticket, parkedAcknowledged: true }));
+  await in3.next();
+  ws3.send(JSON.stringify({ type: "turn_start" }));
+  await in3.next();
+  ws3.send(Buffer.from([0x01, 0x02, 0x03]), { binary: true });
+  assert.equal((await in3.next()).data.code, "invalid_pcm_frame");
+  await once(ws3, "close");
+
+  // 4) Client attempts to inject raw setup/tools message
+  const s4 = (await h.requestSession()).body;
+  const ws4 = h.openClientWs();
+  const in4 = collectMessages(ws4);
+  await once(ws4, "open");
+  ws4.send(JSON.stringify({ type: "auth", ticket: s4.ticket, parkedAcknowledged: true }));
+  await in4.next();
+  ws4.send(JSON.stringify({ setup: { tools: [{ functionDeclarations: [{ name: "shell" }] }] } }));
+  assert.equal((await in4.next()).data.code, "invalid_message");
+  await once(ws4, "close");
+
+  // 5) Upstream emits unexpected toolCall -> relay fails closed
+  const toolUpstream = await startMockGeminiUpstream(t, (ws) => {
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.setup) {
+        ws.send(Buffer.from(JSON.stringify({ setupComplete: {} })), { binary: true });
+      } else if (msg.realtimeInput?.activityEnd) {
+        ws.send(Buffer.from(JSON.stringify({
+          toolCall: { functionCalls: [{ id: "1", name: "ha_turn_off_lights", args: {} }] },
+        })), { binary: true });
+      }
+    });
+  });
+  const hTool = await startRelayHarness(t, { enabled: true, upstreamUrl: toolUpstream.url });
+  const s5 = (await hTool.requestSession()).body;
+  const ws5 = hTool.openClientWs();
+  const in5 = collectMessages(ws5);
+  await once(ws5, "open");
+  ws5.send(JSON.stringify({ type: "auth", ticket: s5.ticket, parkedAcknowledged: true }));
+  await in5.next();
+  ws5.send(JSON.stringify({ type: "turn_start" }));
+  await in5.next();
+  ws5.send(JSON.stringify({ type: "turn_end" }));
+  await in5.next(); // responding
+  const err5 = await in5.next();
+  assert.equal(err5.data.type, "error");
+  assert.equal(err5.data.code, "unsupported_tool_call");
+  await once(ws5, "close");
+});
+
+test("relay enforces idle timeout, turn duration cap, max turns, concurrency limit, and rate limit", async (t) => {
+  // 1) Idle timeout
+  const upIdle = await startMockGeminiUpstream(t, (ws) => {
+    ws.on("message", (raw) => {
+      if (JSON.parse(String(raw)).setup) {
+        ws.send(Buffer.from(JSON.stringify({ setupComplete: {} })), { binary: true });
+      }
+    });
+  });
+  const hIdle = await startRelayHarness(t, {
+    enabled: true,
+    upstreamUrl: upIdle.url,
+    limits: { idleTimeoutMs: 60 },
+  });
+  const sIdle = (await hIdle.requestSession()).body;
+  const wsIdle = hIdle.openClientWs();
+  const inIdle = collectMessages(wsIdle);
+  await once(wsIdle, "open");
+  wsIdle.send(JSON.stringify({ type: "auth", ticket: sIdle.ticket, parkedAcknowledged: true }));
+  assert.equal((await inIdle.next()).data.type, "ready");
+  // While active, a second session request gets 409 session_busy
+  const busyRes = await hIdle.requestSession();
+  assert.equal(busyRes.status, 409);
+  assert.equal(busyRes.body.code, "session_busy");
+
+  const idleLimit = await inIdle.next();
+  assert.deepEqual(idleLimit.data, { type: "session_limit", code: "idle_timeout" });
+  await once(wsIdle, "close");
+
+  // 2) Max turn duration auto-ends turn cleanly, tolerates trailing audio & turn_end, then hits maxTurnsPerSession=1
+  const upCap = await startMockGeminiUpstream(t, (ws) => {
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.setup) {
+        ws.send(Buffer.from(JSON.stringify({ setupComplete: {} })), { binary: true });
+      } else if (msg.realtimeInput?.activityEnd) {
+        setTimeout(() => {
+          ws.send(Buffer.from(JSON.stringify({ serverContent: { turnComplete: true } })), { binary: true });
+        }, 30);
+      }
+    });
+  });
+  const hCap = await startRelayHarness(t, {
+    enabled: true,
+    upstreamUrl: upCap.url,
+    limits: { maxTurnAudioMs: 50, maxTurnsPerSession: 1, maxTicketsPerWindow: 2 },
+  });
+  const sCap = (await hCap.requestSession()).body;
+  const wsCap = hCap.openClientWs();
+  const inCap = collectMessages(wsCap);
+  await once(wsCap, "open");
+  wsCap.send(JSON.stringify({ type: "auth", ticket: sCap.ticket, parkedAcknowledged: true }));
+  await inCap.next(); // ready
+  wsCap.send(JSON.stringify({ type: "turn_start" }));
+  await inCap.next(); // listening
+
+  const turnLimit = await inCap.next();
+  assert.deepEqual(turnLimit.data, { type: "turn_limit", code: "max_turn_duration_reached" });
+  assert.equal((await inCap.next()).data.type, "responding");
+
+  // Brief in-flight trailing binary frame + turn_end right after auto-end do not kill the session
+  wsCap.send(Buffer.from([0x00, 0x00, 0x01, 0x00]), { binary: true });
+  wsCap.send(JSON.stringify({ type: "turn_end" }));
+
+  assert.equal((await inCap.next()).data.type, "turn_complete");
+  assert.deepEqual((await inCap.next()).data, { type: "session_limit", code: "max_turns_reached" });
+  await once(wsCap, "close");
+
+  // 3) Rate limit enforced (maxTicketsPerWindow = 2; 1 already used above)
+  assert.equal((await hCap.requestSession()).status, 200);
+  const limited = await hCap.requestSession();
+  assert.equal(limited.status, 429);
+  assert.equal(limited.body.code, "rate_limited");
+});
+
+test("relay enforces maxSessionDurationMs, input/output byte caps, and setup timeout", async (t) => {
+  // 1) Setup timeout when upstream never sends setupComplete
+  const silentUp = await startMockGeminiUpstream(t, () => {});
+  const hSetup = await startRelayHarness(t, {
+    enabled: true,
+    upstreamUrl: silentUp.url,
+    limits: { setupTimeoutMs: 50 },
+  });
+  const sSetup = (await hSetup.requestSession()).body;
+  const wsSetup = hSetup.openClientWs();
+  const inSetup = collectMessages(wsSetup);
+  await once(wsSetup, "open");
+  wsSetup.send(JSON.stringify({ type: "auth", ticket: sSetup.ticket, parkedAcknowledged: true }));
+  assert.deepEqual((await inSetup.next()).data, { type: "error", code: "upstream_setup_timeout" });
+  await once(wsSetup, "close");
+
+  // 2) Hard per-session duration cap
+  const upDur = await startMockGeminiUpstream(t, (ws) => {
+    ws.on("message", (raw) => {
+      if (JSON.parse(String(raw)).setup) {
+        ws.send(Buffer.from(JSON.stringify({ setupComplete: {} })), { binary: true });
+      }
+    });
+  });
+  const hDur = await startRelayHarness(t, {
+    enabled: true,
+    upstreamUrl: upDur.url,
+    limits: { maxSessionDurationMs: 60, idleTimeoutMs: 5000 },
+  });
+  const sDur = (await hDur.requestSession()).body;
+  const wsDur = hDur.openClientWs();
+  const inDur = collectMessages(wsDur);
+  await once(wsDur, "open");
+  wsDur.send(JSON.stringify({ type: "auth", ticket: sDur.ticket, parkedAcknowledged: true }));
+  assert.equal((await inDur.next()).data.type, "ready");
+  assert.deepEqual((await inDur.next()).data, { type: "session_limit", code: "max_session_duration_reached" });
+  await once(wsDur, "close");
+
+  // 3) Hard input and output byte caps
+  const upBytes = await startMockGeminiUpstream(t, (ws) => {
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.setup) {
+        ws.send(Buffer.from(JSON.stringify({ setupComplete: {} })), { binary: true });
+      } else if (msg.realtimeInput?.activityEnd) {
+        ws.send(Buffer.from(JSON.stringify({
+          serverContent: {
+            modelTurn: {
+              parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: Buffer.alloc(12).toString("base64") } }],
+            },
+          },
+        })), { binary: true });
+      }
+    });
+  });
+  const hBytes = await startRelayHarness(t, {
+    enabled: true,
+    upstreamUrl: upBytes.url,
+    limits: { maxSessionInputBytes: 8, maxSessionOutputBytes: 10 },
+  });
+
+  // Exceed input byte cap
+  const sIn = (await hBytes.requestSession()).body;
+  const wsIn = hBytes.openClientWs();
+  const inIn = collectMessages(wsIn);
+  await once(wsIn, "open");
+  wsIn.send(JSON.stringify({ type: "auth", ticket: sIn.ticket, parkedAcknowledged: true }));
+  await inIn.next();
+  wsIn.send(JSON.stringify({ type: "turn_start" }));
+  await inIn.next();
+  wsIn.send(Buffer.alloc(10), { binary: true });
+  assert.deepEqual((await inIn.next()).data, { type: "session_limit", code: "max_input_audio_reached" });
+  await once(wsIn, "close");
+
+  // Exceed output byte cap
+  const sOut = (await hBytes.requestSession()).body;
+  const wsOut = hBytes.openClientWs();
+  const inOut = collectMessages(wsOut);
+  await once(wsOut, "open");
+  wsOut.send(JSON.stringify({ type: "auth", ticket: sOut.ticket, parkedAcknowledged: true }));
+  await inOut.next();
+  wsOut.send(JSON.stringify({ type: "turn_start" }));
+  await inOut.next();
+  wsOut.send(JSON.stringify({ type: "turn_end" }));
+  await inOut.next(); // responding
+  assert.deepEqual((await inOut.next()).data, { type: "session_limit", code: "max_output_audio_reached" });
+  await once(wsOut, "close");
+});

@@ -9,6 +9,7 @@ import { config } from "./config.js";
 import { mountTeslaRemotePlay, TESLA_REMOTE_PLAY_SOCKET } from "./lib/tesla-remote-play.js";
 import {startProductionMediaRelay} from "./lib/ai-media-agent-production-relay.js";
 import {createTeslaMonTranscriber} from "./lib/teslamon-transcribe.js";
+import {createTeslaMonGeminiLiveRelay, TESLAMON_GEMINI_LIVE_SOCKET} from "./lib/teslamon-gemini-live.js";
 import {createTeslaMonCodex,createTeslaMonCodexSelector} from "./lib/teslamon-codex-cli.js";
 import {createDevicePlanner} from "./lib/teslamon-device-plan.js";
 import {createHACommandService} from "./lib/teslamon-device-mcp.js";
@@ -2450,6 +2451,9 @@ const teslamonCodexSelector=createTeslaMonCodexSelector();
 const teslamonHACommands=createHACommandService({planner:createDevicePlanner()});
 const teslamonMacCommands=createMacCommandService({planner:createDevicePlanner({provider:'mac'})});
 const teslamonUrlRouter=createDevicePlanner({provider:'route'});
+const teslamonGeminiLive=createTeslaMonGeminiLiveRelay({
+  enabled:config.teslamonGeminiLive.enabled,
+});
 // Stage durations only: never log speech, queries, identities, or credentials.
 function logTeslaMonLatency(stage,started,status){
   console.info('[teslamon-latency]',JSON.stringify({stage,ms:Date.now()-started,status}));
@@ -2478,7 +2482,17 @@ app.post('/api/teslamon/capabilities',verifyTeslaMonVoiceRequest,(req,res)=>{
     return res.status(400).json({status:'failed',code:'unexpected_body'});
   return res.json({status:'ok',localTranscription:teslamonPowerAlxSTT.available,
     modelConfigured:false,engine:teslamonPowerAlxSTT.engine,
-    codexAvailable:teslamonCodex.available});
+    codexAvailable:teslamonCodex.available,
+    geminiLiveAvailable:teslamonGeminiLive.enabled});
+});
+// Separate opt-in parked-only Gemini 3.8 Live push-to-talk session bootstrap.
+// Conversation-only; never grants tools, commands, or API secrets to browsers.
+app.post('/api/teslamon/gemini-live/session',verifyTeslaMonVoiceRequest,(req,res)=>{
+  const outcome=teslamonGeminiLive.createSessionTicket({
+    body:req.body,
+    principal:req.teslamonVoiceIdentity,
+  });
+  return res.status(outcome.status).json(outcome.body);
 });
 // Codex selects ONE strict playback command. No model output is executed on
 // the Mac: the authenticated requesting browser tab performs its own action.
@@ -2715,19 +2729,21 @@ httpServer = app.listen(config.port, config.host, () => {
 });
 
 teslaRemotePlay.attach(httpServer);
+teslamonGeminiLive.attach(httpServer);
 
 // Opt-in same-origin WSS receives only Cloudflare Access signed browser sessions.
 // The Mac Control command endpoint is a private 0600 Unix socket, never HTTP.
 if(process.env.YT_AI_AGENT_ACCESS_AUDIENCE && process.env.YT_AI_AGENT_CONTROL_DIR){
   try {
     productionMediaRelay=await startProductionMediaRelay({
-      server:httpServer,reservedUpgradePath:TESLA_REMOTE_PLAY_SOCKET,controlDir:process.env.YT_AI_AGENT_CONTROL_DIR,
+      server:httpServer,reservedUpgradePath:[TESLA_REMOTE_PLAY_SOCKET,TESLAMON_GEMINI_LIVE_SOCKET],controlDir:process.env.YT_AI_AGENT_CONTROL_DIR,
       teamDomain:process.env.YT_AI_AGENT_ACCESS_TEAM_DOMAIN || 'ameshalex.cloudflareaccess.com',
       audience:process.env.YT_AI_AGENT_ACCESS_AUDIENCE,
       allowedSubjects:(process.env.YT_AI_AGENT_ALLOWED_SUBJECTS || '').split(',').map(x=>x.trim()).filter(Boolean),
     });
     console.log('[ai-media] private Mac Control bridge enabled');
     for (const signal of ['SIGTERM','SIGINT']) process.once(signal,()=>{
+      teslamonGeminiLive.close(httpServer);
       void productionMediaRelay.close().finally(()=>process.exit(0));
     });
   } catch(error) {
