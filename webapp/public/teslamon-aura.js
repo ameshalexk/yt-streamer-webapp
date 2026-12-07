@@ -166,6 +166,9 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
     if(!owned(token))return false;
     const focusedInside=root.contains(doc.activeElement)&&doc.activeElement!==root;
     renderCommandPreview(view);
+    // When a playback choice is active, keep its focus cycle independent of
+    // the mode switch. Voice controls come back when the preview is closed.
+    if(voiceControls)voiceControls.hidden=Boolean(view)||!captureOnHold||typeof onTapStart!=='function';
     if(focusedInside&&(!doc.activeElement||!root.contains(doc.activeElement)||doc.activeElement.closest('[hidden]')))
       focusDialog();
     root.toggleAttribute('data-command-preview',Boolean(view));

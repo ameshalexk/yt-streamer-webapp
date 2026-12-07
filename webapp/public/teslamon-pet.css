@@ -212,3 +212,9 @@
 }
 .ta-voice-controls button:disabled { opacity: .5; }
 .ta-voice-status { width: 100%; margin: .15rem 0; font-size: .85rem; }
+
+/* Keep the primary Talk action above the fold on short landscape screens. */
+#teslamonPet .tm-voice-row { display: flex; gap: 6px; min-width: 0; }
+#teslamonPet #tmVoiceMode { flex: 0 1 8rem; min-width: 5.25rem; }
+#teslamonPet .tm-voice-row #tmMic { flex: 1 1 auto; min-width: 0; }
+#teslamonPet #tmVoiceModeNote { margin: 4px 0 6px; color: #c7d8e8; font-size: 12px; line-height: 1.35; }
