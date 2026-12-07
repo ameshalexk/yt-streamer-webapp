@@ -10,7 +10,8 @@
   const dateKey = video.dataset.progressDate;
   if (!/^[a-z0-9-]{1,90}$/.test(showId || '') || !/^\d{4}-\d{2}-\d{2}(?:-e[1-9]\d{0,5})?$/.test(dateKey || '')) return;
   const url = `/api/apne/progress/${encodeURIComponent(showId)}/${encodeURIComponent(dateKey)}`;
-  let saved = null, session = null, sequence = 0, lastSaved = 0;
+  let saved = null, session = null, sequence = 0, maxSentSequence = -1, lastSaved = 0;
+  let lastQueued = null;
   let pendingResume = new URLSearchParams(location.search).get('resume') === '1';
   let embedded = false, saving = Promise.resolve(), beginning = null;
   const duration = () => Number.isFinite(video.duration) && video.duration > 0 && video.duration <= 86400 ? video.duration : null;
@@ -19,11 +20,21 @@
     const n = Math.max(0, Math.floor(seconds));
     return `${Math.floor(n/60)}:${String(n%60).padStart(2,'0')}`;
   };
+  function resetSession() {
+    session = null;
+    sequence = 0;
+    maxSentSequence = -1;
+    lastQueued = null;
+  }
   async function json(path, method, body, keepalive=false) {
     const response = await fetch(path, {method, credentials:'same-origin', cache:'no-store',
       ...(body ? {headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {}),
       ...(keepalive ? {keepalive:true} : {})});
-    if (!response.ok) throw new Error(`APNE progress HTTP ${response.status}`);
+    if (!response.ok) {
+      const err = new Error(`APNE progress HTTP ${response.status}`);
+      err.status = response.status;
+      throw err;
+    }
     return response.json();
   }
   function showResume() {
@@ -57,14 +68,13 @@
     } catch { /* Retry on canplay or progress when Safari exposes the seek window. */ }
   }
   function stopForEmbed() {
-    embedded=true; session=null;
+    embedded=true; resetSession();
     panel.textContent='Embedded source: precise watch progress is unavailable. You can mark the episode watched from the show list.';
   }
   window.addEventListener('apne:embed',stopForEmbed);
   window.addEventListener('apne:native',() => {
     embedded=false;
-    session=null;
-    sequence=0;
+    resetSession();
     if (pendingResume) tryResume();
     else showResume();
   });
@@ -83,7 +93,12 @@
     beginning = (async () => {
       try {
         const response=await json(`${url}/session`,'POST',{});
-        if (!embedded) { session=response.sessionId; sequence=0; }
+        if (!embedded) {
+          session=response.sessionId;
+          sequence=0;
+          maxSentSequence=-1;
+          lastQueued=null;
+        }
       } catch {
         if (!embedded) panel.textContent='Playback works, but progress could not be saved.';
       } finally { beginning = null; }
@@ -92,12 +107,38 @@
   }
   function save({ended=false,keepalive=false}={}) {
     if (!session || embedded || !validPosition()) return;
-    const payload={sessionId:session,sequence:sequence++,positionSeconds:video.currentTime,
-      ...(duration() ? {durationSeconds:duration()} : {}),...(ended ? {ended:true} : {})};
-    const send=()=>json(url,'PATCH',payload,keepalive).then(result=>{
-      saved=result?.progress || saved;
-      if (ended) panel.textContent='Watched';
-    }).catch(()=>{});
+    const pos = video.currentTime;
+    const dur = duration();
+    const isEnded = Boolean(ended);
+    if (keepalive && lastQueued &&
+        lastQueued.sessionId === session &&
+        lastQueued.ended === isEnded &&
+        Math.abs(lastQueued.positionSeconds - pos) < 0.5 &&
+        (lastQueued.durationSeconds ?? null) === (dur ?? null)) {
+      return;
+    }
+    const seq = sequence++;
+    const payload={sessionId:session,sequence:seq,positionSeconds:pos,
+      ...(dur ? {durationSeconds:dur} : {}),...(isEnded ? {ended:true} : {})};
+    lastQueued = {sessionId:session,sequence:seq,positionSeconds:pos,durationSeconds:dur ?? null,ended:isEnded};
+    const send=()=>{
+      if (embedded || session !== payload.sessionId || payload.sequence <= maxSentSequence) {
+        return Promise.resolve();
+      }
+      maxSentSequence = payload.sequence;
+      return json(url,'PATCH',payload,keepalive).then(result=>{
+        saved=result?.progress || saved;
+        if (isEnded) panel.textContent='Watched';
+      }).catch(err=>{
+        if (err?.status === 409) {
+          if (session === payload.sessionId && payload.sequence >= maxSentSequence) {
+            resetSession();
+          }
+        } else if (lastQueued?.sessionId === payload.sessionId && lastQueued?.sequence === payload.sequence) {
+          lastQueued = null;
+        }
+      });
+    };
     // Serialize ordinary updates so a slower network never overwrites a newer seek.
     if (keepalive) void send();
     else saving=saving.then(send,send);

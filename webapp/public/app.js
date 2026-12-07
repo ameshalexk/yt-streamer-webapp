@@ -15,7 +15,11 @@ const api = {
         ? "Backend route is not active yet. Restart the Node webapp so the new API routes load."
         : "Backend returned a non-JSON response.");
     }
-    if (!r.ok) throw new Error(data?.error || r.statusText);
+    if (!r.ok) {
+      const error = new Error(data?.error || r.statusText);
+      error.status = r.status;
+      throw error;
+    }
     return data;
   },
   async get(p, options = {}) {

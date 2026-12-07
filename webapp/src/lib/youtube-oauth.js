@@ -27,6 +27,8 @@ const VIDEO_CATEGORIES = new Map(Object.entries({
 }));
 
 const pendingStates = new Map();
+let refreshPromise = null;
+let authGeneration = 0;
 
 function isConfigured() {
   return Boolean(config.youtubeOAuth.clientId && config.youtubeOAuth.clientSecret);
@@ -55,11 +57,27 @@ async function readTokens() {
   }
 }
 
+function computeRefreshTokenExpiresAt(tokens) {
+  if (!tokens) return null;
+  const explicit = Number(tokens.refresh_token_expires_at);
+  if (Number.isFinite(explicit) && explicit > 0) return explicit;
+  const expiresIn = Number(tokens.refresh_token_expires_in);
+  if (!Number.isFinite(expiresIn) || expiresIn <= 0) return null;
+  const base = Number(tokens.created_at || tokens.updated_at || 0);
+  if (!Number.isFinite(base) || base <= 0) return null;
+  return base + (expiresIn * 1000);
+}
+
 async function writeTokens(tokens) {
   await fs.mkdir(path.dirname(config.youtubeOAuth.tokenFile), { recursive: true });
-  const tmp = `${config.youtubeOAuth.tokenFile}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(tokens, null, 2), { encoding: "utf8", mode: 0o600 });
-  await fs.rename(tmp, config.youtubeOAuth.tokenFile);
+  const tmp = `${config.youtubeOAuth.tokenFile}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await fs.writeFile(tmp, JSON.stringify(tokens, null, 2), { encoding: "utf8", mode: 0o600, flag: "wx" });
+    await fs.rename(tmp, config.youtubeOAuth.tokenFile);
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => {});
+    throw err;
+  }
 }
 
 async function deleteTokens() {
@@ -109,7 +127,9 @@ async function markRenewalRequired(tokens, err) {
   await writeTokens(next);
 }
 
-async function apiGet(endpoint, params, accessToken) {
+async function apiGet(endpoint, params, tokenOrRef, { allowRetry = true } = {}) {
+  const tokenRef = typeof tokenOrRef === "object" && tokenOrRef !== null ? tokenOrRef : { token: tokenOrRef };
+  const accessToken = tokenRef.token;
   const u = new URL(`${API_BASE}/${endpoint}`);
   Object.entries(params || {}).forEach(([key, value]) => {
     if (value !== undefined && value !== null && value !== "") u.searchParams.set(key, value);
@@ -117,42 +137,90 @@ async function apiGet(endpoint, params, accessToken) {
   const res = await fetch(u, { headers: { Authorization: `Bearer ${accessToken}` } });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && allowRetry) {
+      const refreshedToken = await getAccessToken({ forceRefresh: true, failedAccessToken: accessToken });
+      if (refreshedToken && refreshedToken !== accessToken) {
+        tokenRef.token = refreshedToken;
+        return apiGet(endpoint, params, tokenRef, { allowRetry: false });
+      }
+    }
     const message = data.error?.message || data.error_description || `YouTube API request failed (${res.status})`;
-    throw new Error(message);
+    const err = new Error(message);
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
 
-async function getAccessToken() {
+async function refreshAccessToken({ expectedRefreshToken = null, failedAccessToken = null } = {}) {
+  if (refreshPromise) return refreshPromise;
+  const gen = authGeneration;
+  const run = (async () => {
+    const tokens = await readTokens();
+    if (!tokens?.refresh_token && !tokens?.access_token) return null;
+    if (tokens.renewal_required) throw renewalError();
+    if (!tokens.refresh_token) return tokens.access_token || null;
+
+    const expiresAt = Number(tokens.expires_at || 0);
+    if (failedAccessToken && tokens.access_token && tokens.access_token !== failedAccessToken && expiresAt > Date.now() + 60000) {
+      return tokens.access_token;
+    }
+    if (expectedRefreshToken && tokens.refresh_token !== expectedRefreshToken && tokens.access_token && expiresAt > Date.now() + 60000) {
+      return tokens.access_token;
+    }
+
+    let refreshed;
+    try {
+      refreshed = await tokenRequest({
+        client_id: config.youtubeOAuth.clientId,
+        client_secret: config.youtubeOAuth.clientSecret,
+        refresh_token: tokens.refresh_token,
+        grant_type: "refresh_token",
+      });
+    } catch (err) {
+      if (!needsRenewal(err)) throw err;
+      if (gen === authGeneration) await markRenewalRequired(tokens, err);
+      throw renewalError();
+    }
+    const now = Date.now();
+    const preservedRefreshExpiresAt = computeRefreshTokenExpiresAt(tokens);
+    const next = {
+      ...tokens,
+      ...refreshed,
+      refresh_token: refreshed.refresh_token || tokens.refresh_token,
+      expires_at: now + ((refreshed.expires_in || 3600) * 1000),
+      updated_at: now,
+    };
+    const refreshedExpiresIn = Number(refreshed.refresh_token_expires_in);
+    if (Number.isFinite(refreshedExpiresIn) && refreshedExpiresIn > 0) {
+      next.refresh_token_expires_at = now + (refreshedExpiresIn * 1000);
+    } else if (refreshed.refresh_token && refreshed.refresh_token !== tokens.refresh_token) {
+      delete next.refresh_token_expires_at;
+      delete next.refresh_token_expires_in;
+    } else if (preservedRefreshExpiresAt) {
+      next.refresh_token_expires_at = preservedRefreshExpiresAt;
+    }
+    if (gen === authGeneration) await writeTokens(next);
+    return next.access_token;
+  })();
+  refreshPromise = run;
+  try {
+    return await run;
+  } finally {
+    if (refreshPromise === run) refreshPromise = null;
+  }
+}
+
+async function getAccessToken({ forceRefresh = false, failedAccessToken = null } = {}) {
+  if (forceRefresh) return refreshAccessToken({ failedAccessToken });
+  if (refreshPromise) return refreshPromise;
   const tokens = await readTokens();
   if (!tokens?.refresh_token && !tokens?.access_token) return null;
   if (tokens.renewal_required) throw renewalError();
   const expiresAt = Number(tokens.expires_at || 0);
   if (tokens.access_token && expiresAt > Date.now() + 60000) return tokens.access_token;
   if (!tokens.refresh_token) return tokens.access_token || null;
-
-  let refreshed;
-  try {
-    refreshed = await tokenRequest({
-      client_id: config.youtubeOAuth.clientId,
-      client_secret: config.youtubeOAuth.clientSecret,
-      refresh_token: tokens.refresh_token,
-      grant_type: "refresh_token",
-    });
-  } catch (err) {
-    if (!needsRenewal(err)) throw err;
-    await markRenewalRequired(tokens, err);
-    throw renewalError();
-  }
-  const next = {
-    ...tokens,
-    ...refreshed,
-    refresh_token: refreshed.refresh_token || tokens.refresh_token,
-    expires_at: Date.now() + ((refreshed.expires_in || 3600) * 1000),
-    updated_at: Date.now(),
-  };
-  await writeTokens(next);
-  return next.access_token;
+  return refreshAccessToken({ expectedRefreshToken: tokens.refresh_token });
 }
 
 function parseDuration(value) {
@@ -196,6 +264,7 @@ export async function status(req) {
     renewalRequired: Boolean(tokens?.renewal_required),
     scopes: tokens?.scope ? String(tokens.scope).split(/\s+/).filter(Boolean) : [],
     updatedAt: tokens?.updated_at || tokens?.created_at || null,
+    refreshTokenExpiresAt: computeRefreshTokenExpiresAt(tokens),
     redirectUri: redirectUri(req),
   };
 }
@@ -230,16 +299,29 @@ export async function finishAuth(req) {
     redirect_uri: redirectUri(req),
     grant_type: "authorization_code",
   });
+  authGeneration += 1;
+  refreshPromise = null;
   const existing = await readTokens();
   const reusableRefreshToken = existing?.renewal_required ? null : existing?.refresh_token;
+  const now = Date.now();
+  const preservedRefreshExpiresAt = !tokens.refresh_token ? computeRefreshTokenExpiresAt(existing) : null;
   const next = {
     ...existing,
     ...tokens,
     refresh_token: tokens.refresh_token || reusableRefreshToken,
-    expires_at: Date.now() + ((tokens.expires_in || 3600) * 1000),
-    created_at: existing?.created_at || Date.now(),
-    updated_at: Date.now(),
+    expires_at: now + ((tokens.expires_in || 3600) * 1000),
+    created_at: tokens.refresh_token ? now : (existing?.created_at || now),
+    updated_at: now,
   };
+  const refreshExpiresIn = Number(tokens.refresh_token_expires_in);
+  if (Number.isFinite(refreshExpiresIn) && refreshExpiresIn > 0) {
+    next.refresh_token_expires_at = now + (refreshExpiresIn * 1000);
+  } else if (tokens.refresh_token) {
+    delete next.refresh_token_expires_at;
+    delete next.refresh_token_expires_in;
+  } else if (preservedRefreshExpiresAt) {
+    next.refresh_token_expires_at = preservedRefreshExpiresAt;
+  }
   if (!next.refresh_token) throw new Error("Google did not return a refresh token. Use Connect YouTube again and approve offline access.");
   delete next.renewal_required;
   delete next.renewal_reason;
@@ -248,6 +330,8 @@ export async function finishAuth(req) {
 }
 
 export async function logout() {
+  authGeneration += 1;
+  refreshPromise = null;
   const tokens = await readTokens();
   const token = tokens?.refresh_token || tokens?.access_token;
   if (token) {
@@ -268,13 +352,14 @@ export async function recommendations() {
     err.status = 401;
     throw err;
   }
+  const tokenRef = { token: accessToken };
 
   const subData = await apiGet("subscriptions", {
     part: "snippet,contentDetails",
     mine: "true",
     order: "unread",
     maxResults: 50,
-  }, accessToken);
+  }, tokenRef);
   const subscriptions = (subData.items || [])
     .filter((item) => item.snippet?.resourceId?.channelId)
     .slice(0, config.youtubeOAuth.maxChannels);
@@ -285,7 +370,7 @@ export async function recommendations() {
     part: "snippet,contentDetails",
     id: channelIds.join(","),
     maxResults: 50,
-  }, accessToken);
+  }, tokenRef);
   const channels = new Map((channelData.items || []).map((channel) => [channel.id, channel]));
   const uploadPlaylists = subscriptions
     .map((sub, subscriptionIndex) => {
@@ -305,7 +390,7 @@ export async function recommendations() {
         part: "snippet,contentDetails",
         playlistId: channel.uploadsId,
         maxResults: config.youtubeOAuth.perChannel,
-      }, accessToken);
+      }, tokenRef);
       return (page.items || []).map((item, itemIndex) => ({
         subscriptionIndex: channel.subscriptionIndex,
         itemIndex,
@@ -317,6 +402,7 @@ export async function recommendations() {
         thumbnail: bestThumbnail(item.snippet?.thumbnails),
       }));
     } catch (err) {
+      if (err?.renewalRequired) throw err;
       console.warn("[youtube-oauth] skipped uploads playlist:", channel.channelTitle, err.message);
       return [];
     }
@@ -331,7 +417,7 @@ export async function recommendations() {
     part: "snippet,contentDetails,statistics,liveStreamingDetails,status",
     id: batch.join(","),
     maxResults: 50,
-  }, accessToken));
+  }, tokenRef));
   const details = new Map(videoPages.flatMap((page) => page.items || []).map((item) => [item.id, item]));
   const now = Date.now();
   const items = candidates
