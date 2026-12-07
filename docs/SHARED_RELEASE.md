@@ -26,11 +26,13 @@ Every pull request and push to main runs **Shared release**:
    container jobs and the publication layout check. An unsuccessful lane blocks
    the gate.
 
-Use **Re-run all jobs** for a new complete attempt. Bundle names include the
-commit and run attempt, so a partial rerun cannot substitute a previous attempt's
-bundle for publication. Evidence artifacts also include the runner, lane and
-attempt. The same-tab npm fixture has a 6.5-minute watchdog and a separate
-7-minute Actions step limit.
+Use **Re-run all jobs** whenever `bundles` or `container` needs to be rebuilt so
+their attempt-suffixed bundle name stays aligned. If only a non-bundle lane
+(`regression` or `publication-layout`) is retried via **Re-run failed jobs** on
+the same push run, promotion selects the highest verified bundle attempt (`<=
+run_attempt`) attached to that exact run and commit. Evidence artifacts also
+include the runner, lane and attempt. The same-tab npm fixture has a 6.5-minute
+watchdog and a separate 7-minute Actions step limit.
 
 The PR #183 baseline was 22m12s end-to-end, with 19m49s on macOS and
 10m13s on Ubuntu. The four moved suites took about 12 minutes in series.

@@ -53,7 +53,20 @@ class PromotionTests(unittest.TestCase):
                 with self.assertRaises(promoter.PromotionError):
                     promoter.validate_run(run, self.repository, self.workflow_id, self.revision)
 
-    def test_selects_only_unique_unexpired_artifact_from_same_attempt(self):
+    def test_selects_latest_valid_unexpired_artifact_up_to_run_attempt(self):
+        attempt_one = {
+            'id': 50,
+            'name': f'shared-release-{self.revision}-1',
+            'workflow_run': {
+                'id': 100,
+                'repository_id': 42,
+                'head_repository_id': 42,
+                'head_branch': 'main',
+                'head_sha': self.revision,
+            },
+            'expired': False,
+            'digest': 'sha256:' + '0' * 64,
+        }
         selected = {
             'id': 51,
             'name': f'shared-release-{self.revision}-2',
@@ -67,9 +80,21 @@ class PromotionTests(unittest.TestCase):
             'expired': False,
             'digest': 'sha256:' + '1' * 64,
         }
+        future_attempt = {**selected, 'id': 52, 'name': f'shared-release-{self.revision}-3'}
         self.assertEqual(promoter.select_artifact([selected], 100, 2, self.revision, 42), selected)
+        self.assertEqual(promoter.select_artifact([attempt_one], 100, 2, self.revision, 42), attempt_one)
+        self.assertEqual(promoter.select_artifact([attempt_one, selected], 100, 2, self.revision, 42), selected)
         bad_association = {**selected, 'workflow_run': {**selected['workflow_run'], 'head_sha': 'b' * 40}}
-        for artifacts in ([], [selected, selected], [bad_association], [{**selected, 'expired': True}], [{**selected, 'digest': None}]):
+        for artifacts in (
+            [],
+            [selected, selected],
+            [attempt_one, attempt_one],
+            [future_attempt],
+            [attempt_one, future_attempt],
+            [bad_association],
+            [{**selected, 'expired': True}],
+            [{**selected, 'digest': None}],
+        ):
             with self.subTest(artifacts=artifacts), self.assertRaises(promoter.PromotionError):
                 promoter.select_artifact(artifacts, 100, 2, self.revision, 42)
 

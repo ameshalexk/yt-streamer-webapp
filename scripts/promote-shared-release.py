@@ -50,11 +50,25 @@ def validate_run(run, repository, workflow_id, revision):
 def select_artifact(artifacts, run_id, attempt, revision, repository_id):
     if not isinstance(artifacts, list):
         raise PromotionError('Workflow artifact list is malformed')
-    expected_name = f'shared-release-{revision}-{attempt}'
-    matches = [item for item in artifacts if isinstance(item, dict) and item.get('name') == expected_name]
-    if len(matches) != 1:
+    if not isinstance(attempt, int) or attempt < 1:
+        raise PromotionError('Workflow run attempt is invalid')
+    pattern = re.compile(rf'^shared-release-{re.escape(revision)}-([1-9][0-9]*)$')
+    by_attempt = {}
+    for item in artifacts:
+        if not isinstance(item, dict) or not isinstance(item.get('name'), str):
+            continue
+        match = pattern.fullmatch(item['name'])
+        if not match:
+            continue
+        artifact_attempt = int(match.group(1))
+        if artifact_attempt > attempt:
+            raise PromotionError('Bundle artifact attempt exceeds the verified workflow run attempt')
+        if artifact_attempt in by_attempt:
+            raise PromotionError('Expected at most one bundle artifact per run attempt')
+        by_attempt[artifact_attempt] = item
+    if not by_attempt:
         raise PromotionError('Expected exactly one bundle artifact for this run attempt')
-    artifact = matches[0]
+    artifact = by_attempt[max(by_attempt)]
     workflow_run = artifact.get('workflow_run')
     if not isinstance(workflow_run, dict):
         raise PromotionError('Bundle artifact workflow association is missing')
