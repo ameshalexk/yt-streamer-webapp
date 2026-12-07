@@ -1,6 +1,6 @@
-// Parked-only Gemini 3.8 Live push-to-talk client for TeslaMon.
+// Parked-only Gemini 3.8 Live voice client (push-to-talk and local-wake hands-free) for TeslaMon.
 // Reuses TeslaMon's microphone constraints, streams 16 kHz mono PCM16LE only
-// while explicitly held, plays 24 kHz mono PCM16LE replies, and stores nothing
+// during active turns, plays 24 kHz mono PCM16LE replies, and stores nothing
 // persistently (no audio logs, no localStorage history, no API keys in browser).
 import { requestTeslaMicrophone } from './teslamon-capture.js?v=20261204-command-preview';
 
@@ -8,15 +8,24 @@ export const GEMINI_LIVE_INPUT_RATE = 16000;
 export const GEMINI_LIVE_OUTPUT_RATE = 24000;
 export const GEMINI_LIVE_SESSION_ENDPOINT = '/api/teslamon/gemini-live/session';
 export const GEMINI_LIVE_WAKE_COOLDOWN_MS = 800;
+export const GEMINI_LIVE_HANDSFREE_FOLLOWUP_DELAY_MS = 250;
 const DEFAULT_WORKLET_URL = '/teslamon-gemini-live-worklet.js?v=20261207-gemini-live1';
 const DEFAULT_CONNECT_TIMEOUT_MS = 12_000;
 const DEFAULT_MAX_TURN_AUDIO_MS = 20_000;
+const DEFAULT_MAX_SESSION_DURATION_MS = 180_000;
+const DEFAULT_MAX_TURNS_PER_SESSION = 10;
 const DEFAULT_MAX_CLIENT_FRAME_BYTES = 16_384;
 const MAX_TRANSCRIPT_CHARS = 500;
+const MAX_GROUNDING_SOURCES = 5;
+const MAX_SEARCH_QUERIES = 3;
+const MAX_SOURCE_TITLE_CHARS = 120;
+const MAX_SOURCE_URL_CHARS = 512;
 
 const ERROR_MESSAGES = Object.freeze({
   gemini_live_disabled: 'Gemini Live is not enabled on this server.',
   parked_acknowledgment_required: 'Confirm you are parked before using Gemini Live.',
+  invalid_session_options: 'Invalid Gemini Live session options.',
+  google_search_disabled: 'Google Search grounding is disabled on this server.',
   signed_access_required: 'Sign in with Cloudflare Access before using Gemini Live.',
   session_busy: 'Another Gemini Live session is already active.',
   rate_limited: 'Too many Gemini Live requests. Wait a moment and try again.',
@@ -24,6 +33,7 @@ const ERROR_MESSAGES = Object.freeze({
   api_key_unavailable: 'Gemini Live API key is not configured on the Mac server.',
   api_key_invalid: 'Gemini Live API key on the Mac server is invalid.',
   upstream_setup_timeout: 'Gemini Live did not finish starting in time.',
+  upstream_setup_failed: 'Could not initialize Gemini Live session.',
   upstream_connect_failed: 'Could not connect to Gemini Live.',
   upstream_error: 'Gemini Live connection failed.',
   upstream_closed: 'Gemini Live disconnected.',
@@ -32,21 +42,114 @@ const ERROR_MESSAGES = Object.freeze({
   response_timeout: 'Gemini Live did not respond in time.',
   unsupported_tool_call: 'Gemini Live attempted an unsupported action and was stopped.',
   idle_timeout: 'Session closed after inactivity.',
+  inactivity_timeout: 'Hands-free session closed after inactivity.',
   max_session_duration_reached: 'Session reached the time limit and closed.',
   max_turns_reached: 'Session reached the turn limit and closed.',
+  max_search_turns_reached: 'Session reached the Google Search turn limit and closed.',
   max_input_audio_reached: 'Session reached the audio limit and closed.',
   max_output_audio_reached: 'Session reached the reply audio limit and closed.',
-  max_turn_duration_reached: 'Reached the 20-second push-to-talk limit; waiting for reply…',
+  max_turn_duration_reached: 'Reached the 20-second turn limit; waiting for reply…',
   max_turn_audio_reached: 'Reached the turn audio limit; waiting for reply…',
   connect_timeout: 'Timed out connecting to Gemini Live.',
   mic_unavailable: 'Microphone capture is unavailable in this browser.',
   mic_denied: 'Microphone permission was denied.',
+  mic_disconnected: 'Microphone disconnected. Session stopped.',
   audio_unavailable: 'Web Audio playback is unavailable in this browser.',
 });
 
 export function formatGeminiLiveMessage(code, fallback = 'Gemini Live request failed.') {
   if (typeof code === 'string' && ERROR_MESSAGES[code]) return ERROR_MESSAGES[code];
   return fallback;
+}
+
+function isPrivateOrLocalHostname(hostname) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/\.+$/, '');
+  if (!host || !host.includes('.')) return true;
+  if (host.startsWith('[') || host.includes(':')) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa')
+  ) {
+    return true;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const parts = ipv4.slice(1).map(Number);
+    if (parts.some((n) => n > 255)) return true;
+    const [a, b] = parts;
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function sanitizeGeminiGroundingUrl(rawUrl, maxChars = MAX_SOURCE_URL_CHARS) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > maxChars) return null;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.username !== '' || parsed.password !== '') return null;
+  if (isPrivateOrLocalHostname(parsed.hostname)) return null;
+  return parsed.href.length <= maxChars ? parsed.href : null;
+}
+
+function sanitizeGroundingText(text, maxChars = MAX_SOURCE_TITLE_CHARS) {
+  if (typeof text !== 'string') return null;
+  const cleaned = text.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, maxChars);
+}
+
+export function sanitizeGeminiGrounding(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const sources = [];
+  const seenUrls = new Set();
+  if (Array.isArray(payload.sources)) {
+    for (const item of payload.sources.slice(0, 16)) {
+      if (sources.length >= MAX_GROUNDING_SOURCES) break;
+      if (!item || typeof item !== 'object') continue;
+      const url = sanitizeGeminiGroundingUrl(item.url);
+      if (!url || seenUrls.has(url)) continue;
+      seenUrls.add(url);
+      let host = '';
+      try { host = new URL(url).hostname; } catch {}
+      const title = sanitizeGroundingText(item.title, MAX_SOURCE_TITLE_CHARS) || host;
+      sources.push({ url, title, host });
+    }
+  }
+  const queries = [];
+  const seenQueries = new Set();
+  if (Array.isArray(payload.queries)) {
+    for (const rawQuery of payload.queries.slice(0, 12)) {
+      if (queries.length >= MAX_SEARCH_QUERIES) break;
+      const query = sanitizeGroundingText(rawQuery, MAX_SOURCE_TITLE_CHARS);
+      if (!query) continue;
+      const key = query.toLowerCase();
+      if (seenQueries.has(key)) continue;
+      seenQueries.add(key);
+      queries.push(query);
+    }
+  }
+  if (sources.length === 0 && queries.length === 0) return null;
+  return { sources, queries };
 }
 
 export function float32ToPcm16Le(samples) {

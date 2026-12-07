@@ -2453,6 +2453,7 @@ const teslamonMacCommands=createMacCommandService({planner:createDevicePlanner({
 const teslamonUrlRouter=createDevicePlanner({provider:'route'});
 const teslamonGeminiLive=createTeslaMonGeminiLiveRelay({
   enabled:config.teslamonGeminiLive.enabled,
+  googleSearchEnabled:config.teslamonGeminiLive.googleSearchEnabled,
 });
 // Stage durations only: never log speech, queries, identities, or credentials.
 function logTeslaMonLatency(stage,started,status){
@@ -2483,7 +2484,8 @@ app.post('/api/teslamon/capabilities',verifyTeslaMonVoiceRequest,(req,res)=>{
   return res.json({status:'ok',localTranscription:teslamonPowerAlxSTT.available,
     modelConfigured:false,engine:teslamonPowerAlxSTT.engine,
     codexAvailable:teslamonCodex.available,
-    geminiLiveAvailable:teslamonGeminiLive.enabled});
+    geminiLiveAvailable:teslamonGeminiLive.enabled,
+    geminiLiveGoogleSearchAvailable:teslamonGeminiLive.enabled&&teslamonGeminiLive.googleSearchEnabled});
 });
 // Separate opt-in parked-only Gemini 3.8 Live push-to-talk session bootstrap.
 // Conversation-only; never grants tools, commands, or API secrets to browsers.
