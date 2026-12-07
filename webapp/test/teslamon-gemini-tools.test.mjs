@@ -675,6 +675,177 @@ test("sanitizeTeslaChargingStatus fails closed on empty/non-charging payloads", 
     ok: false,
     code: "invalid_upstream_response",
   });
+  assert.deepEqual(
+    sanitizeTeslaChargingStatus({
+      observed_at: new Date(BASE_NOW - 5_000).toISOString(),
+      source: "Tesla Fleet API live request",
+      data: { charge_state: { vin: "private" }, vin: "private" },
+    }),
+    { ok: false, code: "invalid_upstream_response" },
+  );
+});
+
+test("Tesla Fleet live wrapper data.charge_state returns only sanitized fields, verified provider/observed timestamp, no VIN/leaks, and no extra MCP actions", async () => {
+  const fetchCalls = [];
+  const providerTimestampMs = BASE_NOW - 25_000;
+  const wrapperObservedAt = new Date(BASE_NOW - 5_000).toISOString();
+  const verifiedWrapperPayload = {
+    observed_at: wrapperObservedAt,
+    source: "Tesla Fleet API live request",
+    data: {
+      charge_state: {
+        battery_level: 62,
+        charging_state: "Charging",
+        timestamp: providerTimestampMs,
+      },
+      vin: "private",
+    },
+  };
+
+  const transport = createTeslaChargingTransport({
+    configDir: "/mock/tesla-config",
+    readFileImpl: async () => `${VALID_CAPABILITY}\n`,
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      fetchCalls.push({ url, init, body });
+      if (fetchCalls.length === 1) {
+        return makeJsonResponse({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-03-26" } });
+      }
+      return makeJsonResponse({
+        jsonrpc: "2.0",
+        id: 2,
+        result: {
+          content: [{ type: "text", text: JSON.stringify(verifiedWrapperPayload) }],
+        },
+      });
+    },
+  });
+
+  const executor = createTeslaMonGeminiToolExecutor({
+    enabled: true,
+    teslaEnabled: true,
+    callTeslaCharging: transport,
+    now: () => BASE_NOW,
+  });
+
+  const result = await executor.executeToolCall(
+    { id: "tesla-wrapper-1", name: TESLAMON_GEMINI_TOOL_NAMES.GET_TESLA_CHARGING_STATUS, args: {} },
+    { session: makeSession({ sessionId: "sess-tesla-wrapper-1" }) },
+  );
+
+  // Only initialize + exact tesla_charging_status with {} args; no extra MCP actions.
+  assert.equal(fetchCalls.length, 2);
+  assert.deepEqual(fetchCalls.map((c) => c.body.method), ["initialize", "tools/call"]);
+  assert.deepEqual(fetchCalls[1].body.params, { name: TESLA_ALLOWED_MCP_TOOL, arguments: {} });
+  assert.equal(
+    fetchCalls[1].url,
+    `http://${TESLA_FIXED_LOOPBACK_HOST}:${TESLA_FIXED_LOOPBACK_PORT}/${VALID_CAPABILITY}/mcp`,
+  );
+  assert.equal(fetchCalls[1].init.redirect, "error");
+
+  // Only whitelisted sanitized fields + provider timestamp.
+  assert.deepEqual(result, {
+    ok: true,
+    chargingState: "charging",
+    batteryLevelPct: 62,
+    pluggedIn: true,
+    observedAt: new Date(providerTimestampMs).toISOString(),
+    freshnessSeconds: 25,
+  });
+
+  const serialized = JSON.stringify(result);
+  for (const forbidden of ["vin", "private", "Tesla Fleet API", "source", "charge_state", "data", VALID_CAPABILITY]) {
+    assert.equal(serialized.includes(forbidden), false, `must not leak ${forbidden}`);
+  }
+
+  // Fallback to wrapper observed_at when provider charge_state.timestamp is omitted or unverified.
+  const withoutProviderTs = sanitizeTeslaChargingStatus(
+    {
+      observed_at: wrapperObservedAt,
+      source: "Tesla Fleet API live request",
+      data: {
+        charge_state: {
+          battery_level: 62,
+          charging_state: "Charging",
+        },
+        vin: "private",
+      },
+    },
+    { now: () => BASE_NOW },
+  );
+  assert.deepEqual(withoutProviderTs, {
+    ok: true,
+    chargingState: "charging",
+    batteryLevelPct: 62,
+    pluggedIn: true,
+    observedAt: wrapperObservedAt,
+    freshnessSeconds: 5,
+  });
+
+  const invalidProviderTs = sanitizeTeslaChargingStatus(
+    {
+      observed_at: wrapperObservedAt,
+      source: "Tesla Fleet API live request",
+      data: {
+        charge_state: {
+          battery_level: 62,
+          charging_state: "Charging",
+          timestamp: BASE_NOW + 600_000,
+        },
+        vin: "private",
+      },
+    },
+    { now: () => BASE_NOW },
+  );
+  assert.deepEqual(invalidProviderTs, {
+    ok: true,
+    chargingState: "charging",
+    batteryLevelPct: 62,
+    pluggedIn: true,
+    observedAt: wrapperObservedAt,
+    freshnessSeconds: 5,
+  });
+
+  // Existing aliases remain supported (flat data wrapper and charging wrapper).
+  const flatDataAlias = sanitizeTeslaChargingStatus(
+    {
+      observed_at: wrapperObservedAt,
+      data: {
+        battery_level: 71,
+        charging_state: "Stopped",
+        vin: "private",
+      },
+    },
+    { now: () => BASE_NOW },
+  );
+  assert.deepEqual(flatDataAlias, {
+    ok: true,
+    chargingState: "stopped",
+    batteryLevelPct: 71,
+    pluggedIn: true,
+    observedAt: wrapperObservedAt,
+    freshnessSeconds: 5,
+  });
+
+  const chargingAlias = sanitizeTeslaChargingStatus(
+    {
+      charging: {
+        battery_level: 55,
+        charging_state: "Disconnected",
+        timestamp: BASE_NOW - 12_000,
+      },
+      vin: "private",
+    },
+    { now: () => BASE_NOW },
+  );
+  assert.deepEqual(chargingAlias, {
+    ok: true,
+    chargingState: "disconnected",
+    batteryLevelPct: 55,
+    pluggedIn: false,
+    observedAt: new Date(BASE_NOW - 12_000).toISOString(),
+    freshnessSeconds: 12,
+  });
 });
 
 test("HA hard timeout, oversized adapter payload, Tesla JSON text content, MCP error suppression, and clearSession", async () => {

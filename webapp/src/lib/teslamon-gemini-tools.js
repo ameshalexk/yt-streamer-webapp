@@ -389,18 +389,29 @@ export function sanitizeTeslaChargingStatus(rawPayload, { now = Date.now } = {})
   if (!isPlainObject(rawPayload)) {
     return { ok: false, code: "invalid_upstream_response" };
   }
+  const dataWrapper = isPlainObject(rawPayload.data) ? rawPayload.data : null;
   const nested = isPlainObject(rawPayload.charge_state)
     ? rawPayload.charge_state
     : isPlainObject(rawPayload.charging)
       ? rawPayload.charging
-      : isPlainObject(rawPayload.data)
-        ? rawPayload.data
-        : null;
+      : isPlainObject(dataWrapper?.charge_state)
+        ? dataWrapper.charge_state
+        : isPlainObject(dataWrapper?.charging)
+          ? dataWrapper.charging
+          : dataWrapper;
 
   const pick = (...keys) => {
     for (const key of keys) {
       if (nested && Object.prototype.hasOwnProperty.call(nested, key) && nested[key] !== undefined) {
         return nested[key];
+      }
+      if (
+        dataWrapper &&
+        dataWrapper !== nested &&
+        Object.prototype.hasOwnProperty.call(dataWrapper, key) &&
+        dataWrapper[key] !== undefined
+      ) {
+        return dataWrapper[key];
       }
       if (Object.prototype.hasOwnProperty.call(rawPayload, key) && rawPayload[key] !== undefined) {
         return rawPayload[key];
@@ -473,6 +484,8 @@ export function sanitizeTeslaChargingStatus(rawPayload, { now = Date.now } = {})
   const verifiedTime = parseVerifiedTimestamp(
     [
       pick("timestamp", "observed_at", "observedAt", "updated_at", "updatedAt", "as_of"),
+      dataWrapper?.timestamp,
+      dataWrapper?.observed_at,
       rawPayload.timestamp,
       rawPayload.observed_at,
     ],
