@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
 import {
@@ -20,9 +20,12 @@ import {
   createTeslaMonGeminiLiveRelay,
   extractGeminiLiveServerEvents,
   normalizeGeminiLiveModelAndThinking,
+  resolveGeminiLiveClientCapabilitiesConfigFromEnv,
   resolveGeminiLiveModelConfigFromEnv,
+  resolveReadOnlyToolsConfigFromEnv,
 } from "../src/lib/teslamon-gemini-live.js";
 import {
+  HA_ALLOWED_MCP_TOOL,
   HA_ALLOWED_WRITE_MCP_TOOL,
   OBSIDIAN_EXPORT_MARKER_FILENAME,
   OBSIDIAN_EXPORT_MARKER_SCHEMA,
@@ -38,11 +41,14 @@ import {
 } from "../src/lib/teslamon-gemini-tools.js";
 import { callHA } from "../src/lib/teslamon-device-mcp.js";
 import { startProductionMediaRelay } from "../src/lib/ai-media-agent-production-relay.js";
+import { TrustedBrowserRegistrationFlow } from "../src/lib/ai-media-agent-trusted-browser-flow.js";
 
 const ORIGIN = "https://stream.ameshalex.com";
 const ISSUER = "https://gemini-cap-test.cloudflareaccess.com";
 const AUDIENCE = "gemini-cap-test-audience";
 const OWNER_SUB = "owner-mock-sub";
+const OWNER_ACCESS_SUB = "123e4567-e89b-42d3-a456-426614174000";
+const OWNER_EMAIL = "owner@example.com";
 const FAKE_KEY = "AIzaSyMockDeterministicTestKey1234567890";
 const BASE_NOW = Date.UTC(2026, 11, 7, 18, 0, 0);
 
@@ -51,10 +57,10 @@ const jwk = { ...publicKey.export({ format: "jwk" }), kid: "cap-test-kid", alg: 
 const jwksProvider = { issuer: ISSUER, get: async () => ({ keys: [jwk] }) };
 const b64u = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
 
-function mintJwt({ aud = AUDIENCE, sub = OWNER_SUB, expOffsetSec = 600 } = {}) {
+function mintJwt({ aud = AUDIENCE, sub = OWNER_SUB, expOffsetSec = 600, iss = ISSUER, claims = {} } = {}) {
   const nowSec = Math.floor(Date.now() / 1000);
   const head = b64u({ alg: "RS256", kid: "cap-test-kid" });
-  const payload = b64u({ iss: ISSUER, aud, sub, iat: nowSec - 5, exp: nowSec + expOffsetSec });
+  const payload = b64u({ iss, aud, sub, iat: nowSec - 5, exp: nowSec + expOffsetSec, ...claims });
   const data = `${head}.${payload}`;
   return `${data}.${sign("RSA-SHA256", Buffer.from(data), privateKey).toString("base64url")}`;
 }
@@ -969,6 +975,243 @@ test("model config resolution, owner capabilities gating, and signed parked tick
   wsReplay.send(JSON.stringify({ type: "auth", ticket: validTicket.body.ticket, parkedAcknowledged: true }));
   assert.equal((await inReplay.next()).data.code, "ticket_invalid");
   await once(wsReplay, "close");
+});
+
+test("signed Access owner authorization survives HTTP, one-time WS ticket, and tool dispatch", { timeout: 3000 }, async (t) => {
+  // Exercise the actual relay upgrade and frame handlers with in-process sockets.
+  // Only the transport handshake and provider are replaced.
+  class FixtureSocket extends EventEmitter {
+    readyState = WebSocket.OPEN;
+    bufferedAmount = 0;
+    send(raw) {
+      this.emit("sent", JSON.parse(raw));
+    }
+    receive(frame) {
+      this.emit("message", Buffer.from(JSON.stringify(frame)), false);
+    }
+    close() {
+      this.readyState = WebSocket.CLOSED;
+      this.emit("close");
+    }
+  }
+
+  const server = new EventEmitter();
+  t.mock.method(WebSocketServer.prototype, "handleUpgrade", (_req, socket, _head, accept) => accept(socket));
+  function connect() {
+    const socket = new FixtureSocket();
+    server.emit("upgrade", {
+      url: TESLAMON_GEMINI_LIVE_SOCKET,
+      headers: { origin: ORIGIN, upgrade: "websocket", "sec-websocket-protocol": TESLAMON_GEMINI_LIVE_SUBPROTOCOL },
+    }, socket, Buffer.alloc(0));
+    return socket;
+  }
+  const upstream = new FixtureSocket();
+  const calls = [];
+  let now = Date.now();
+  const env = {
+    TESLAMON_GEMINI_LIVE_OWNER_EMAIL: OWNER_EMAIL,
+    TESLAMON_GEMINI_LIVE_OWNER_ISSUER: ISSUER,
+    TESLAMON_GEMINI_LIVE_READONLY_TOOLS_ENABLED: "1",
+    TESLAMON_GEMINI_LIVE_HA_READ_ENABLED: "1",
+    TESLAMON_GEMINI_LIVE_PLAYBACK_ENABLED: "1",
+    TESLAMON_GEMINI_LIVE_FULLSCREEN_ENABLED: "1",
+    TESLAMON_GEMINI_LIVE_HA_LABELS_JSON: '{"Kitchen Light":"light.kitchen_main"}',
+  };
+  assert.deepEqual(resolveGeminiLiveClientCapabilitiesConfigFromEnv(env).ownerPrincipal,
+    { email: OWNER_EMAIL, issuer: ISSUER });
+  assert.deepEqual(resolveReadOnlyToolsConfigFromEnv(env).ownerPrincipal,
+    { email: OWNER_EMAIL, issuer: ISSUER });
+  assert.equal(resolveGeminiLiveClientCapabilitiesConfigFromEnv({
+    ...env, TESLAMON_GEMINI_LIVE_OWNER_SUBJECT: OWNER_ACCESS_SUB,
+  }).ownerPrincipal, null);
+
+  const flow = new TrustedBrowserRegistrationFlow({
+    jwksProvider, audience: AUDIENCE, allowedSubjects: [], accessPolicyOnly: true,
+    allowedOrigins: [ORIGIN],
+  });
+  const authenticate = (token, extras = {}) => flow.authenticateHttp({
+    method: "POST",
+    headers: {
+      origin: ORIGIN,
+      "sec-fetch-site": "same-origin",
+      "cf-access-jwt-assertion": token,
+      "x-authenticated-user-email": OWNER_EMAIL,
+      ...extras,
+    },
+  });
+  const toolConfig = resolveReadOnlyToolsConfigFromEnv(env);
+  const relay = createTeslaMonGeminiLiveRelay({
+    enabled: true,
+    origin: ORIGIN,
+    ...resolveGeminiLiveClientCapabilitiesConfigFromEnv(env),
+    now: () => now,
+    onDiagnostic: () => {},
+    keyProvider: async () => ({ key: FAKE_KEY, source: "test" }),
+    webSocketFactory() {
+      queueMicrotask(() => upstream.emit("open"));
+      return upstream;
+    },
+    readOnlyTools: {
+      ...toolConfig,
+      callHA: async (name, args, { beforeDispatch }) => {
+        assert.equal(beforeDispatch(), true);
+        calls.push({ name, args });
+        return { entity_id: "light.kitchen_main", state: "off" };
+      },
+    },
+  });
+  relay.attach(server);
+  t.after(() => relay.close(server));
+  const valid = mintJwt({ sub: OWNER_ACCESS_SUB, claims: {
+    type: "app", email: OWNER_EMAIL,
+  } });
+  const principal = await authenticate(valid);
+  assert.equal(Object.isFrozen(principal), true);
+  assert.deepEqual(principal, { subject: OWNER_ACCESS_SUB, issuer: ISSUER, expires_at: principal.expires_at });
+  const caps = relay.getCapabilitiesForPrincipal(principal);
+  assert.equal(caps.capabilities.haRead, true);
+  const ticket = relay.createSessionTicket({
+    body: { parkedAcknowledged: true, privateTools: true }, principal,
+  });
+  assert.equal(ticket.status, 200);
+  assert.equal(ticket.body.capabilities.haRead, true);
+  assert.equal(JSON.stringify(ticket.body).includes(OWNER_EMAIL), false);
+  assert.equal(JSON.stringify(ticket.body).includes(OWNER_ACCESS_SUB), false);
+
+  assert.equal(caps.capabilities.playbackEnabled, true);
+  assert.equal(caps.capabilities.fullscreenEnabled, true);
+  assert.equal(caps.capabilities.haLightWrite, false);
+  assert.equal(caps.capabilities.teslaRead, false);
+  assert.equal(caps.capabilities.obsidianRead, false);
+
+  // A later valid login for the same email must not replace the original ticket's subject.
+  const laterPrincipal = await authenticate(mintJwt({
+    sub: "123e4567-e89b-42d3-a456-426614174001",
+    claims: { type: "app", email: OWNER_EMAIL },
+  }));
+  assert.equal(relay.createSessionTicket({
+    body: { parkedAcknowledged: true, privateTools: true }, principal: laterPrincipal,
+  }).status, 200);
+
+  const client = connect();
+  const setup = once(upstream, "sent");
+  client.receive({ type: "auth", ticket: ticket.body.ticket, parkedAcknowledged: true });
+  const [setupFrame] = await setup;
+  assert.deepEqual(setupFrame.setup.tools.flatMap(group => group.functionDeclarations.map(decl => decl.name)),
+    [TESLAMON_GEMINI_TOOL_NAMES.GET_HOME_STATUS]);
+  const ready = once(client, "sent");
+  upstream.receive({ setupComplete: {} });
+  const [readyFrame] = await ready;
+  assert.equal(readyFrame.type, "ready");
+  assert.deepEqual(readyFrame.capabilities, ticket.body.capabilities);
+  assert.equal(readyFrame.accessExpiresAt, principal.expires_at);
+  assert.equal(JSON.stringify(readyFrame).includes(OWNER_EMAIL), false);
+  assert.equal(JSON.stringify(readyFrame).includes(OWNER_ACCESS_SUB), false);
+
+  client.receive({ type: "turn_start" });
+  client.receive({ type: "turn_end" });
+  const response = once(upstream, "sent");
+  upstream.receive({ toolCall: { functionCalls: [{
+    id: "signed-owner-read",
+    name: TESLAMON_GEMINI_TOOL_NAMES.GET_HOME_STATUS,
+    args: { label: "Kitchen Light" },
+  }] } });
+  const [toolFrame] = await response;
+  assert.deepEqual(calls, [{ name: HA_ALLOWED_MCP_TOOL, args: { entity_id: "light.kitchen_main" } }]);
+  assert.equal(toolFrame.toolResponse.functionResponses[0].response.ok, true);
+  client.receive({ type: "stop" });
+  const replay = connect();
+  const denial = once(replay, "sent");
+  replay.receive({ type: "auth", ticket: ticket.body.ticket, parkedAcknowledged: true });
+  assert.equal((await denial)[0].code, "ticket_invalid");
+
+  const ownerOptions = { parkedAcknowledged: true, privateTools: true };
+  assert.equal(relay.createSessionTicket({ body: { ...ownerOptions, parkedAcknowledged: false }, principal }).status, 400);
+  assert.equal(relay.createSessionTicket({ body: { ...ownerOptions, googleSearch: true }, principal }).status, 400);
+  assert.equal(relay.createSessionTicket({ body: { ...ownerOptions, principal }, principal }).status, 400);
+  assert.equal(relay.createSessionTicket({ body: ownerOptions, principal: { ...principal, email: OWNER_EMAIL } }).status, 403);
+
+  const legacy = createTeslaMonGeminiLiveRelay({
+    enabled: true, playbackEnabled: true,
+    readOnlyTools: { enabled: false },
+    ownerPrincipal: { subject: OWNER_ACCESS_SUB, issuer: ISSUER },
+  });
+  t.after(() => legacy.close());
+  assert.equal(legacy.getCapabilitiesForPrincipal(await authenticate(mintJwt({ sub: OWNER_ACCESS_SUB })))
+    .capabilities.playbackEnabled, true);
+
+  const conflictingRelay = createTeslaMonGeminiLiveRelay({
+    enabled: true,
+    origin: ORIGIN,
+    ownerPrincipal: { email: OWNER_EMAIL, issuer: ISSUER },
+    keyProvider: async () => ({ key: FAKE_KEY, source: "test" }),
+    readOnlyTools: {
+      enabled: true, haEnabled: true,
+      haConfig: { "Kitchen Light": "light.kitchen_main" },
+      ownerPrincipal: { subject: OWNER_ACCESS_SUB, issuer: ISSUER },
+      callHA: async () => ({ state: "off" }),
+    },
+  });
+  assert.equal(conflictingRelay.getCapabilitiesForPrincipal(principal).capabilities.haRead, false);
+  assert.equal(conflictingRelay.createSessionTicket({
+    body: { parkedAcknowledged: true, privateTools: true }, principal,
+  }).status, 403);
+
+  for (const claims of [
+    {},
+    { type: "app" },
+    { type: "org", email: OWNER_EMAIL },
+    { type: "app", email: "guest@example.com" },
+    { type: "app", email: "owner+alias@example.com" },
+    { type: "app", email: OWNER_EMAIL, common_name: "owner" },
+    { type: "app", email: OWNER_EMAIL, service_token_id: "service" },
+    { type: "app", email: OWNER_EMAIL, service_token_status: true },
+    { type: "app", email: OWNER_EMAIL, email_verified: false },
+    { type: "app", email: OWNER_EMAIL.toUpperCase() },
+    { type: "app", email: "alias@example.test" },
+  ]) {
+    const deniedPrincipal = await authenticate(mintJwt({ sub: OWNER_ACCESS_SUB, claims }));
+    assert.equal(relay.getCapabilitiesForPrincipal(deniedPrincipal).capabilities.haRead, false);
+    assert.equal(relay.createSessionTicket({
+      body: { parkedAcknowledged: true, privateTools: true }, principal: deniedPrincipal,
+    }).status, 403);
+  }
+  await assert.rejects(authenticate(mintJwt({ sub: OWNER_ACCESS_SUB, aud: "wrong-audience", claims: { type: "app", email: OWNER_EMAIL } })));
+  await assert.rejects(authenticate(mintJwt({ sub: OWNER_ACCESS_SUB, iss: "https://wrong.cloudflareaccess.com", claims: { type: "app", email: OWNER_EMAIL } })));
+  await assert.rejects(authenticate(mintJwt({ sub: OWNER_ACCESS_SUB, expOffsetSec: -1, claims: { type: "app", email: OWNER_EMAIL } })));
+  for (const claims of [{ sub: "" }, { exp: undefined }, { iat: undefined }, { nbf: Math.floor(now / 1000) + 60 }]) {
+    await assert.rejects(authenticate(mintJwt({
+      sub: OWNER_ACCESS_SUB, claims: { type: "app", email: OWNER_EMAIL, ...claims },
+    })));
+  }
+  const [header, payload, signature] = valid.split(".");
+  const changed = (signature[0] === "A" ? "B" : "A") + signature.slice(1);
+  const badSignature = `${header}.${payload}.${changed}`;
+  await assert.rejects(authenticate(badSignature));
+  await assert.rejects(authenticate(mintJwt({ sub: OWNER_ACCESS_SUB, claims: { type: "app", email: OWNER_EMAIL } }), {
+    "cf-access-jwt-assertion": undefined,
+  }));
+  const nonNative = await authenticate(mintJwt({ claims: { type: "app", email: OWNER_EMAIL } }));
+  assert.equal(relay.createSessionTicket({ body: ownerOptions, principal: nonNative }).status, 403);
+
+  const guest = await authenticate(mintJwt({ sub: OWNER_ACCESS_SUB, claims: { type: "app", email: "guest@example.com" } }));
+  const guestTicket = relay.createSessionTicket({ body: { parkedAcknowledged: true }, principal: guest });
+  assert.equal(guestTicket.status, 200);
+  assert.equal(guestTicket.body.capabilities.playbackEnabled, false);
+  assert.equal(guestTicket.body.capabilities.haRead, false);
+
+  const shortLivedPrincipal = await authenticate(mintJwt({
+    sub: OWNER_ACCESS_SUB, expOffsetSec: 8, claims: { type: "app", email: OWNER_EMAIL },
+  }));
+  const expiring = relay.createSessionTicket({ body: ownerOptions, principal: shortLivedPrincipal });
+  assert.equal(expiring.body.expiresAt, shortLivedPrincipal.expires_at);
+  now = shortLivedPrincipal.expires_at;
+  assert.equal(relay.getCapabilitiesForPrincipal(shortLivedPrincipal).capabilities.haRead, false);
+  assert.equal(relay.createSessionTicket({ body: ownerOptions, principal: shortLivedPrincipal }).status, 401);
+  const expired = connect();
+  const expiryDenial = once(expired, "sent");
+  expired.receive({ type: "auth", ticket: expiring.body.ticket, parkedAcknowledged: true });
+  assert.equal((await expiryDenial)[0].code, "ticket_invalid");
 });
 
 test("thinking is allowed ONLY for Gemini 4 Live with NON_BLOCKING tools and clean intermediate/final turn boundary", async (t) => {

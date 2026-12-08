@@ -1857,7 +1857,7 @@ export function createTeslaChargingTransport({
  */
 export function verifySessionEntitlement(
   session,
-  { now = Date.now, allowedOwnerSubjects = null, allowedOwnerIssuers = null } = {},
+  { now = Date.now, allowedOwnerSubjects = null, allowedOwnerIssuers = null, authorizePrincipal = null } = {},
 ) {
   if (!isPlainObject(session)) return { ok: false, code: "session_entitlement_lost" };
   if (typeof session.sessionId !== "string" || !SESSION_ID_PATTERN.test(session.sessionId)) {
@@ -1886,6 +1886,9 @@ export function verifySessionEntitlement(
     return { ok: false, code: "session_entitlement_lost" };
   }
   if (allowedOwnerIssuers && !allowedOwnerIssuers.has(principal.issuer)) {
+    return { ok: false, code: "session_entitlement_lost" };
+  }
+  if (authorizePrincipal !== null && authorizePrincipal(principal) !== true) {
     return { ok: false, code: "session_entitlement_lost" };
   }
   if (typeof session.isEntitled === "function") {
@@ -2324,6 +2327,7 @@ export function createTeslaMonGeminiToolExecutor({
   obsidianConfig = null,
   allowedOwnerSubjects = null,
   allowedOwnerIssuers = null,
+  authorizePrincipal = null,
   callHA = defaultCallHA,
   callTeslaCharging = null,
   obsidianAdapter = null,
@@ -2342,8 +2346,12 @@ export function createTeslaMonGeminiToolExecutor({
   const allowObsidian = masterEnabled && obsidianEnabled === true;
   const allowFullscreen = masterEnabled && fullscreenEnabled === true;
 
-  const ownerSubjects = normalizeStringSet(allowedOwnerSubjects);
-  const ownerIssuers = normalizeStringSet(allowedOwnerIssuers);
+  const entitlementOptions = {
+    now,
+    allowedOwnerSubjects: normalizeStringSet(allowedOwnerSubjects),
+    allowedOwnerIssuers: normalizeStringSet(allowedOwnerIssuers),
+    authorizePrincipal,
+  };
   const haRegistry = validateOwnerHaConfig(haConfig, { maxEntries: limits.maxHaLabels });
   const haLightWriteRegistry = validateOwnerHaLightWriteConfig(haLightWriteConfig, { maxEntries: limits.maxHaLabels });
   const validatedObsidianConfig = validateOwnerObsidianConfig(obsidianConfig);
@@ -2473,11 +2481,7 @@ export function createTeslaMonGeminiToolExecutor({
       return Object.freeze({ ok: false, code: "tools_disabled" });
     }
 
-    const entitlementBefore = verifySessionEntitlement(session, {
-      now,
-      allowedOwnerSubjects: ownerSubjects,
-      allowedOwnerIssuers: ownerIssuers,
-    });
+    const entitlementBefore = verifySessionEntitlement(session, entitlementOptions);
     if (!entitlementBefore.ok) {
       return Object.freeze({ ok: false, code: "session_entitlement_lost" });
     }
@@ -2611,11 +2615,7 @@ export function createTeslaMonGeminiToolExecutor({
     inFlightCalls += 1;
     try {
       const checkEntitlementBeforeDispatch = () =>
-        verifySessionEntitlement(session, {
-          now,
-          allowedOwnerSubjects: ownerSubjects,
-          allowedOwnerIssuers: ownerIssuers,
-        }).ok;
+        verifySessionEntitlement(session, entitlementOptions).ok;
       let rawResult;
       if (parsed.name === TESLAMON_GEMINI_TOOL_NAMES.GET_HOME_STATUS) {
         // Strictly exact `get_entity_state` with validated owner entity_id only.
@@ -2670,11 +2670,7 @@ export function createTeslaMonGeminiToolExecutor({
 
       // Re-verify session entitlement after async resolution so late/revoked
       // sessions never leak upstream data.
-      const entitlementAfter = verifySessionEntitlement(session, {
-        now,
-        allowedOwnerSubjects: ownerSubjects,
-        allowedOwnerIssuers: ownerIssuers,
-      });
+      const entitlementAfter = verifySessionEntitlement(session, entitlementOptions);
       if (!entitlementAfter.ok) {
         return Object.freeze({ ok: false, code: "session_entitlement_lost" });
       }

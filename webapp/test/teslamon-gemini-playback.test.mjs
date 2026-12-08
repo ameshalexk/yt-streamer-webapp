@@ -227,3 +227,72 @@ test('Gemini preview uses the existing yt-dlp source ordering and generic releva
     ['search_media', {query: 'नया हिंदी गाना', limit: 8}],
   ]);
 });
+
+test('synthetic “Play MKBHD’s latest video” intent plays and expands the same tab player',async()=>{
+  const actions=[];
+  const selected='MKBhd000001';
+  let mediaId='',phase='idle',fullscreen='none';
+  const fixture={
+    get_player_state:()=>({media_id:mediaId,playback_phase:phase,fullscreen_kind:fullscreen}),
+    execute:async(action,args,options={})=>{
+      actions.push({action,args,options});
+      if(action==='search_media')return {status:'completed',result:{results:[
+        {media_id:'Other000001',title:'A different creator upload',creator:'Other Channel'},
+        {media_id:selected,title:'Latest synthetic upload',creator:'Marques Brownlee',adapterPin:'fixture-pin'}
+      ]}};
+      if(action==='play_media'){
+        mediaId=args.media_id;phase='playing';
+        return {status:'accepted'};
+      }
+      if(action==='request_fullscreen'){
+        fullscreen='in_page';
+        return {status:'completed'};
+      }
+      if(action==='get_player_state')return {status:'completed',state:{media_id:mediaId,
+        playback_phase:phase,fullscreen_kind:fullscreen}};
+      return {status:'failed'};
+    }
+  };
+  const player=createTeslaMonLocalPlayer({getPlayer:()=>fixture,sleep:async()=>{}});
+  let playback;
+  const route=createGeminiOwnerPlaybackRouter({
+    isCurrentSession:turn=>turn.sessionId==='fixture-session',
+    isPlaybackEnabled:()=>true,
+    onPrivateQueryChange:()=>{},
+    routeFullscreen:()=>{},
+    routePreview:(video,isCurrent)=>{
+      assert.deepEqual(video,{
+        intent:{tool:'preview_search',args:{query:'MKBHD latest videos',source:'latest_mkbhd'}},
+        searchOnly:false,
+      });
+      playback=(async()=>{
+        const preview=await player.resolvePreview(video.intent,{isCurrent});
+        assert.equal(preview.status,'resolved');
+        assert.equal(preview.autoPlay,true);
+        assert.equal(preview.preview.media_id,selected);
+        return player.commitPreview(preview.preview,{isCurrent});
+      })();
+    }
+  });
+  route({role:'user',finalized:true,sessionId:'fixture-session',turnId:'t1',privateTools:true,
+    text:'Play MKBHD’s latest video'});
+  const prompt=route.getPendingPrivateQuery();
+  assert.equal(prompt.query,'MKBHD latest videos');
+  assert.deepEqual(actions,[]);
+  assert.equal(route.confirmPrivateQuery(prompt,{type:'click',isTrusted:false}),false);
+  assert.deepEqual(actions,[]);
+  assert.equal(route.confirmPrivateQuery(prompt,{type:'click',isTrusted:true}),true);
+  assert.deepEqual(await playback,{status:'accepted',code:'preview_committed',mediaId:selected});
+  assert.equal(actions[1].args.source,'latest_mkbhd');
+  assert.equal(actions.find(call=>call.action==='play_media').args.media_id,selected);
+  assert.equal(actions.find(call=>call.action==='play_media').options.intentOwner,'preview');
+
+  const expanded=await player.run({tool:'request_fullscreen',args:{}});
+  assert.equal(expanded.status,'observed');
+  assert.equal(expanded.fullscreenMode,'in_page');
+  assert.equal(actions.filter(call=>call.action==='request_fullscreen').length,1);
+  assert.deepEqual(actions.map(call=>call.action),[
+    'get_player_state','search_media','get_player_state','play_media',
+    'request_fullscreen','get_player_state'
+  ]);
+});

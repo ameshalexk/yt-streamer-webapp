@@ -26,6 +26,7 @@
 //   grounding so private results never enter web search in the same session.
 import { randomBytes } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
+import { matchesVerifiedAccessEmail } from "./ai-media-agent-trusted-browser-flow.js";
 import { GEMINI_API_KEY_PATTERN, loadGeminiLiveApiKey } from "./teslamon-gemini-credential.js";
 import {
   TESLAMON_GEMINI_TOOL_NAMES,
@@ -448,22 +449,24 @@ export function normalizeOwnerPrincipal(principal) {
   return Object.freeze({ subject, issuer });
 }
 
+function resolveOwnerPrincipalFromEnv(env) {
+  const subject = env?.TESLAMON_GEMINI_LIVE_OWNER_SUBJECT;
+  const email = env?.TESLAMON_GEMINI_LIVE_OWNER_EMAIL;
+  const issuer = env?.TESLAMON_GEMINI_LIVE_OWNER_ISSUER;
+  const hasSubject = subject != null && subject !== "";
+  const hasEmail = email != null && email !== "";
+  if (!hasSubject && !hasEmail && (issuer == null || issuer === "")) return undefined;
+  if (hasSubject === hasEmail) return null;
+  return resolveConfiguredOwnerPrincipal({
+    ownerPrincipal: hasEmail ? { email, issuer } : { subject, issuer },
+  });
+}
+
 export function resolveGeminiLiveClientCapabilitiesConfigFromEnv(env = process.env) {
-  const playbackEnabled = env?.TESLAMON_GEMINI_LIVE_PLAYBACK_ENABLED === "1";
-  const fullscreenEnabled = env?.TESLAMON_GEMINI_LIVE_FULLSCREEN_ENABLED === "1";
-  const rawSubject = typeof env?.TESLAMON_GEMINI_LIVE_OWNER_SUBJECT === "string"
-    ? env.TESLAMON_GEMINI_LIVE_OWNER_SUBJECT
-    : "";
-  const rawIssuer = typeof env?.TESLAMON_GEMINI_LIVE_OWNER_ISSUER === "string"
-    ? env.TESLAMON_GEMINI_LIVE_OWNER_ISSUER
-    : "";
-  const ownerPrincipal = rawSubject && rawIssuer
-    ? normalizeOwnerPrincipal({ subject: rawSubject, issuer: rawIssuer })
-    : null;
   return Object.freeze({
-    playbackEnabled,
-    fullscreenEnabled,
-    ownerPrincipal,
+    playbackEnabled: env?.TESLAMON_GEMINI_LIVE_PLAYBACK_ENABLED === "1",
+    fullscreenEnabled: env?.TESLAMON_GEMINI_LIVE_FULLSCREEN_ENABLED === "1",
+    ownerPrincipal: resolveOwnerPrincipalFromEnv(env),
   });
 }
 
@@ -475,15 +478,6 @@ export function resolveReadOnlyToolsConfigFromEnv(env = process.env) {
   const haLightWriteEnabled = env?.TESLAMON_GEMINI_LIVE_HA_LIGHT_WRITE_ENABLED === "1";
   const teslaEnabled = env?.TESLAMON_GEMINI_LIVE_TESLA_READ_ENABLED === "1";
   const obsidianEnabled = env?.TESLAMON_GEMINI_LIVE_OBSIDIAN_READ_ENABLED === "1";
-  const rawSubject = typeof env?.TESLAMON_GEMINI_LIVE_OWNER_SUBJECT === "string"
-    ? env.TESLAMON_GEMINI_LIVE_OWNER_SUBJECT
-    : "";
-  const rawIssuer = typeof env?.TESLAMON_GEMINI_LIVE_OWNER_ISSUER === "string"
-    ? env.TESLAMON_GEMINI_LIVE_OWNER_ISSUER
-    : "";
-  const ownerPrincipal = rawSubject && rawIssuer
-    ? normalizeOwnerPrincipal({ subject: rawSubject, issuer: rawIssuer })
-    : null;
 
   let configInvalid = false;
   let haConfig = null;
@@ -535,7 +529,7 @@ export function resolveReadOnlyToolsConfigFromEnv(env = process.env) {
     haLightWriteEnabled,
     teslaEnabled,
     obsidianEnabled,
-    ownerPrincipal,
+    ownerPrincipal: resolveOwnerPrincipalFromEnv(env),
     haConfig,
     haLightWriteConfig,
     obsidianConfig,
@@ -544,38 +538,46 @@ export function resolveReadOnlyToolsConfigFromEnv(env = process.env) {
 
 export const resolveToolsConfigFromEnv = resolveReadOnlyToolsConfigFromEnv;
 
-function normalizeOwnerAllowlist(rawValues, normalizer) {
-  const list = rawValues instanceof Set ? [...rawValues] : Array.isArray(rawValues) ? rawValues : null;
-  if (!list || list.length === 0) return null;
-  const out = new Set();
-  for (const item of list) {
-    const normalized = normalizer(item);
-    if (!normalized) return null;
-    out.add(normalized);
-  }
-  return out.size > 0 ? Object.freeze(out) : null;
+function hasConfiguredOwner(config) {
+  return config?.ownerPrincipal !== undefined ||
+    config?.allowedOwnerSubjects !== undefined ||
+    config?.allowedOwnerIssuers !== undefined;
 }
 
-function resolveConfiguredOwnerPrincipal(rawConfig) {
-  if (!isPlainObject(rawConfig)) return null;
-  if (rawConfig.ownerPrincipal !== undefined) {
-    if (!isPlainObject(rawConfig.ownerPrincipal) || !exactKeys(rawConfig.ownerPrincipal, ["issuer", "subject"])) {
-      return null;
-    }
-    const normalized = normalizeOwnerPrincipal(rawConfig.ownerPrincipal);
-    if (!normalized) return null;
-    return Object.freeze({
-      subjects: Object.freeze(new Set([normalized.subject])),
-      issuers: Object.freeze(new Set([normalized.issuer])),
-    });
+function resolveConfiguredOwnerPrincipal(config) {
+  if (!isPlainObject(config)) return null;
+  if (config.ownerPrincipal !== undefined) {
+    const owner = config.ownerPrincipal;
+    if (!isPlainObject(owner) ||
+        config.allowedOwnerSubjects !== undefined || config.allowedOwnerIssuers !== undefined) return null;
+    if (exactKeys(owner, ["issuer", "subject"])) return normalizeOwnerPrincipal(owner);
+    if (!exactKeys(owner, ["email", "issuer"])) return null;
+    const { email, issuer } = owner;
+    if (typeof email !== "string" || email.length > 254 ||
+        !/^[a-z0-9.!#$%&'+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(email) ||
+        normalizeOwnerIssuer(issuer) !== issuer ||
+        !/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer)) return null;
+    return Object.freeze({ email, issuer });
   }
-  if (rawConfig.allowedOwnerSubjects !== undefined || rawConfig.allowedOwnerIssuers !== undefined) {
-    const subjects = normalizeOwnerAllowlist(rawConfig.allowedOwnerSubjects, normalizeOwnerSubject);
-    const issuers = normalizeOwnerAllowlist(rawConfig.allowedOwnerIssuers, normalizeOwnerIssuer);
-    if (!subjects || !issuers) return null;
-    return Object.freeze({ subjects, issuers });
+
+  const subjects = config.allowedOwnerSubjects;
+  const issuers = config.allowedOwnerIssuers;
+  const subjectList = subjects instanceof Set ? [...subjects] : subjects;
+  const issuerList = issuers instanceof Set ? [...issuers] : issuers;
+  if (!Array.isArray(subjectList) || subjectList.length !== 1 ||
+      !Array.isArray(issuerList) || issuerList.length !== 1) return null;
+  return normalizeOwnerPrincipal({ subject: subjectList[0], issuer: issuerList[0] });
+}
+
+function matchesConfiguredOwner(owner, principal, now) {
+  if (!owner || !principal) return false;
+  const expiry = principal.expires_at;
+  if (expiry !== undefined && (!Number.isSafeInteger(expiry) || expiry <= now())) return false;
+  if (owner.email !== undefined) {
+    return Number.isSafeInteger(expiry) && matchesVerifiedAccessEmail(principal, owner.email, owner.issuer);
   }
-  return null;
+  const normalized = normalizeOwnerPrincipal(principal);
+  return normalized?.subject === owner.subject && normalized?.issuer === owner.issuer;
 }
 
 function buildCapabilitiesObject({
@@ -618,20 +620,15 @@ function createDisabledReadOnlyTools(now) {
   const executor = createTeslaMonGeminiToolExecutor({ enabled: false, now });
   return Object.freeze({
     executor,
-    ownerSubjects: null,
-    ownerIssuers: null,
+    entitlementOptions: { now, authorizePrincipal: () => false },
     enabled: false,
     capabilities: DISABLED_CAPABILITIES,
     isAuthorizedPrincipal: () => false,
   });
 }
 
-function createRelayReadOnlyTools(rawConfig, { now }) {
-  if (!isPlainObject(rawConfig) || rawConfig.enabled !== true) {
-    return createDisabledReadOnlyTools(now);
-  }
-  const owner = resolveConfiguredOwnerPrincipal(rawConfig);
-  if (!owner) {
+function createRelayReadOnlyTools(rawConfig, { now, owner }) {
+  if (!owner || !isPlainObject(rawConfig) || rawConfig.enabled !== true) {
     return createDisabledReadOnlyTools(now);
   }
   const haEnabled = rawConfig.haEnabled === true;
@@ -652,6 +649,8 @@ function createRelayReadOnlyTools(rawConfig, { now }) {
     return createDisabledReadOnlyTools(now);
   }
 
+  const authorizePrincipal = (principal) => matchesConfiguredOwner(owner, principal, now);
+  const entitlementOptions = Object.freeze({ now, authorizePrincipal });
   try {
     const executorOptions = {
       enabled: true,
@@ -664,9 +663,7 @@ function createRelayReadOnlyTools(rawConfig, { now }) {
       haConfig: haEnabled ? rawConfig.haConfig : null,
       haLightWriteConfig: haLightWriteEnabled ? rawConfig.haLightWriteConfig : null,
       obsidianConfig: obsidianEnabled ? rawConfig.obsidianConfig : null,
-      allowedOwnerSubjects: owner.subjects,
-      allowedOwnerIssuers: owner.issuers,
-      now,
+      ...entitlementOptions,
     };
     if (rawConfig.callHA !== undefined) executorOptions.callHA = rawConfig.callHA;
     if (rawConfig.callTeslaCharging !== undefined) executorOptions.callTeslaCharging = rawConfig.callTeslaCharging;
@@ -693,8 +690,7 @@ function createRelayReadOnlyTools(rawConfig, { now }) {
 
     return Object.freeze({
       executor,
-      ownerSubjects: owner.subjects,
-      ownerIssuers: owner.issuers,
+      entitlementOptions,
       enabled: true,
       capabilities: Object.freeze({
         haRead: executor.enabledTools.has(TESLAMON_GEMINI_TOOL_NAMES.GET_HOME_STATUS),
@@ -704,13 +700,7 @@ function createRelayReadOnlyTools(rawConfig, { now }) {
           executor.enabledTools.has(TESLAMON_GEMINI_TOOL_NAMES.SEARCH_OBSIDIAN_NOTES) &&
           executor.enabledTools.has(TESLAMON_GEMINI_TOOL_NAMES.READ_OBSIDIAN_NOTE),
       }),
-      isAuthorizedPrincipal(normalizedPrincipal) {
-        if (!normalizedPrincipal) return false;
-        return (
-          owner.subjects.has(normalizedPrincipal.subject) &&
-          owner.issuers.has(normalizedPrincipal.issuer)
-        );
-      },
+      isAuthorizedPrincipal: authorizePrincipal,
     });
   } catch {
     return createDisabledReadOnlyTools(now);
@@ -1087,33 +1077,21 @@ export function createTeslaMonGeminiLiveRelay({
   const relayDefaultModel = defaultModelCheck.model;
   const relayDefaultThinkingLevel = defaultModelCheck.thinkingLevel;
   const rawToolsConfig = tools !== undefined ? tools : readOnlyTools;
-  const hasExplicitTopLevelOwner =
-    (ownerPrincipal !== undefined && ownerPrincipal !== null) ||
-    allowedOwnerSubjects !== undefined ||
-    allowedOwnerIssuers !== undefined;
-  const topLevelOwner = hasExplicitTopLevelOwner
-    ? resolveConfiguredOwnerPrincipal({
-        ...(ownerPrincipal !== undefined ? { ownerPrincipal } : {}),
-        ...(allowedOwnerSubjects !== undefined ? { allowedOwnerSubjects } : {}),
-        ...(allowedOwnerIssuers !== undefined ? { allowedOwnerIssuers } : {}),
-      })
-    : null;
-  const effectiveToolsConfig =
-    isPlainObject(rawToolsConfig) &&
-    topLevelOwner &&
-    rawToolsConfig.ownerPrincipal === undefined &&
-    rawToolsConfig.allowedOwnerSubjects === undefined &&
-    rawToolsConfig.allowedOwnerIssuers === undefined
-      ? {
-          ...rawToolsConfig,
-          allowedOwnerSubjects: topLevelOwner.subjects,
-          allowedOwnerIssuers: topLevelOwner.issuers,
-        }
-      : rawToolsConfig;
-  const toolsRuntime = createRelayReadOnlyTools(effectiveToolsConfig, { now });
-  const clientOwner = hasExplicitTopLevelOwner
-    ? topLevelOwner
-    : resolveConfiguredOwnerPrincipal(rawToolsConfig);
+  const topLevelOwnerConfig = { ownerPrincipal, allowedOwnerSubjects, allowedOwnerIssuers };
+  const topLevelOwner = resolveConfiguredOwnerPrincipal(topLevelOwnerConfig);
+  const toolsOwner = resolveConfiguredOwnerPrincipal(rawToolsConfig);
+  let clientOwner = topLevelOwner ?? toolsOwner;
+  if (hasConfiguredOwner(topLevelOwnerConfig) && hasConfiguredOwner(rawToolsConfig)) {
+    // Production supplies the same local policy to both. Conflicting or invalid
+    // settings must never enable either set of owner capabilities.
+    if (!topLevelOwner || !toolsOwner || topLevelOwner.issuer !== toolsOwner.issuer ||
+        topLevelOwner.subject !== toolsOwner.subject || topLevelOwner.email !== toolsOwner.email) {
+      clientOwner = null;
+    }
+  } else if (hasConfiguredOwner(topLevelOwnerConfig)) {
+    clientOwner = topLevelOwner;
+  }
+  const toolsRuntime = createRelayReadOnlyTools(rawToolsConfig, { now, owner: clientOwner });
   const requestedPlaybackEnabled = playbackEnabled !== undefined
     ? playbackEnabled === true
     : isPlainObject(rawToolsConfig) && rawToolsConfig.playbackEnabled === true;
@@ -1178,34 +1156,12 @@ export function createTeslaMonGeminiLiveRelay({
     return reqOrigin === origin && (!fetchSite || fetchSite === "same-origin");
   }
 
-  function normalizeNonExpiredPrincipal(principal) {
-    if (!principal || typeof principal !== "object") return null;
-    if (
-      principal.expires_at !== undefined &&
-      (!Number.isSafeInteger(principal.expires_at) || principal.expires_at <= now())
-    ) {
-      return null;
-    }
-    return normalizeOwnerPrincipal({
-      subject: principal.subject,
-      issuer: principal.issuer,
-    });
-  }
-
   function isClientOwnerAuthorized(principal) {
-    if (!clientOwner) return false;
-    const normalized = normalizeNonExpiredPrincipal(principal);
-    if (!normalized) return false;
-    return (
-      clientOwner.subjects.has(normalized.subject) &&
-      clientOwner.issuers.has(normalized.issuer)
-    );
+    return matchesConfiguredOwner(clientOwner, principal, now);
   }
 
   function isOwnerPrincipalAuthorized(principal) {
-    if (!toolsRuntime.enabled) return false;
-    const normalized = normalizeNonExpiredPrincipal(principal);
-    return Boolean(normalized && toolsRuntime.isAuthorizedPrincipal(normalized));
+    return toolsRuntime.enabled && toolsRuntime.isAuthorizedPrincipal(principal);
   }
 
   function getCapabilitiesForPrincipal(principal) {
@@ -1333,8 +1289,11 @@ export function createTeslaMonGeminiLiveRelay({
 
     const ticket = randomBytes(32).toString("base64url");
     tickets.set(ticket, {
-      subject: principal.subject,
-      issuer: principal.issuer,
+      principal: Object.isFrozen(principal) ? principal : Object.freeze({
+        subject: principal.subject,
+        issuer: principal.issuer,
+        expires_at: principal.expires_at,
+      }),
       expiresAt,
       accessExpiresAt: principal.expires_at,
       model: modelCheck.model,
@@ -1725,11 +1684,7 @@ export function createTeslaMonGeminiLiveRelay({
       }
 
       const callSession = ctx.createCallSession(callController.signal);
-      const preCheck = verifySessionEntitlement(callSession, {
-        now,
-        allowedOwnerSubjects: toolsRuntime.ownerSubjects,
-        allowedOwnerIssuers: toolsRuntime.ownerIssuers,
-      });
+      const preCheck = verifySessionEntitlement(callSession, toolsRuntime.entitlementOptions);
       if (!preCheck.ok) {
         ctx.abortController.signal.removeEventListener("abort", onSessionAbort);
         session.terminate(1008, "session_entitlement_lost", "session_entitlement_lost");
@@ -1799,11 +1754,7 @@ export function createTeslaMonGeminiLiveRelay({
           session.terminate(1008, "session_entitlement_lost", "session_entitlement_lost");
           return;
         }
-        const postCheck = verifySessionEntitlement(callSession, {
-          now,
-          allowedOwnerSubjects: toolsRuntime.ownerSubjects,
-          allowedOwnerIssuers: toolsRuntime.ownerIssuers,
-        });
+        const postCheck = verifySessionEntitlement(callSession, toolsRuntime.entitlementOptions);
         if (!postCheck.ok) {
           session.terminate(1008, "session_entitlement_lost", "session_entitlement_lost");
           return;
@@ -1873,11 +1824,7 @@ export function createTeslaMonGeminiLiveRelay({
       }
 
       const callSession = ctx.createCallSession(callController.signal);
-      const preCheck = verifySessionEntitlement(callSession, {
-        now,
-        allowedOwnerSubjects: toolsRuntime.ownerSubjects,
-        allowedOwnerIssuers: toolsRuntime.ownerIssuers,
-      });
+      const preCheck = verifySessionEntitlement(callSession, toolsRuntime.entitlementOptions);
       if (!preCheck.ok) {
         ctx.abortController.signal.removeEventListener("abort", onSessionAbort);
         session.terminate(1008, "session_entitlement_lost", "session_entitlement_lost");
@@ -1957,11 +1904,7 @@ export function createTeslaMonGeminiLiveRelay({
           session.terminate(1008, "session_entitlement_lost", "session_entitlement_lost");
           return;
         }
-        const postCheck = verifySessionEntitlement(callSession, {
-          now,
-          allowedOwnerSubjects: toolsRuntime.ownerSubjects,
-          allowedOwnerIssuers: toolsRuntime.ownerIssuers,
-        });
+        const postCheck = verifySessionEntitlement(callSession, toolsRuntime.entitlementOptions);
         if (!postCheck.ok) {
           session.terminate(1008, "session_entitlement_lost", "session_entitlement_lost");
           return;
@@ -2354,18 +2297,10 @@ export function createTeslaMonGeminiLiveRelay({
         session.googleSearch = claim.googleSearch;
         session.state = "connecting";
 
-        // Create per-session authorized server tool executor context and bind
-        // signed owner client capabilities ONLY after verified Cloudflare
-        // principal + parked acknowledgment on ticket promote.
-        const normalizedPrincipal = normalizeOwnerPrincipal({
-          subject: claim.subject,
-          issuer: claim.issuer,
-        });
-        const clientOwnerAuthorized = Boolean(
-          session.parkedAcknowledged === true &&
-          normalizedPrincipal &&
-          isClientOwnerAuthorized({ ...normalizedPrincipal, expires_at: session.accessExpiresAt }),
-        );
+        // The one-time ticket retains the exact verified server principal.
+        // Recheck owner authorization before binding any WS capability.
+        const principal = claim.principal;
+        const clientOwnerAuthorized = session.parkedAcknowledged && isClientOwnerAuthorized(principal);
         session.playbackEnabled = Boolean(
           clientOwnerAuthorized &&
           claim.playbackEnabled === true &&
@@ -2381,8 +2316,7 @@ export function createTeslaMonGeminiLiveRelay({
           claim.privateTools === true &&
           toolsRuntime.enabled &&
           session.parkedAcknowledged === true &&
-          normalizedPrincipal &&
-          toolsRuntime.isAuthorizedPrincipal(normalizedPrincipal)
+          toolsRuntime.isAuthorizedPrincipal(principal)
         ) {
           const rawDeclarations = toolsRuntime.executor.getToolDeclarations({
             nonBlocking: session.thinkingActive,
@@ -2407,7 +2341,7 @@ export function createTeslaMonGeminiLiveRelay({
               get active() {
                 return !session.closed && activeSession === session;
               },
-              principal: normalizedPrincipal,
+              principal,
               accessExpiresAt: session.accessExpiresAt,
               signal: callSignal,
               isEntitled() {
@@ -2416,22 +2350,18 @@ export function createTeslaMonGeminiLiveRelay({
                   activeSession === session &&
                   session.parkedAcknowledged === true &&
                   now() < session.accessExpiresAt &&
-                  toolsRuntime.isAuthorizedPrincipal(normalizedPrincipal)
+                  toolsRuntime.isAuthorizedPrincipal(principal)
                 );
               },
             });
             const initialEntitlement = verifySessionEntitlement(
               createCallSession(abortController.signal),
-              {
-                now,
-                allowedOwnerSubjects: toolsRuntime.ownerSubjects,
-                allowedOwnerIssuers: toolsRuntime.ownerIssuers,
-              },
+              toolsRuntime.entitlementOptions,
             );
             if (initialEntitlement.ok) {
               session.toolContext = {
                 sessionId,
-                principal: normalizedPrincipal,
+                principal,
                 abortController,
                 capabilities: toolsRuntime.capabilities,
                 safeDeclarations: Object.freeze(safeDeclarations),

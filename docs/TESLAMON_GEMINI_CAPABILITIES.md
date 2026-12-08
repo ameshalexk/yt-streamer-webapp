@@ -21,9 +21,22 @@ These are server settings. Keep them local to the authorized Mac deployment and
 do not put values for an owner, vault, or secret in GitHub or browser assets.
 The Gemini key remains in the existing owner-only Mac credential file.
 
-- Set the exact signed owner subject and issuer with
-  `TESLAMON_GEMINI_LIVE_OWNER_SUBJECT` and `TESLAMON_GEMINI_LIVE_OWNER_ISSUER`.
-  Do not guess them or use a login email in place of the signed subject.
+- For the existing Streamer sign-in, set `TESLAMON_GEMINI_LIVE_OWNER_EMAIL`
+  to the exact owner email (example `owner@example.com`) and
+  `TESLAMON_GEMINI_LIVE_OWNER_ISSUER` to the exact issuer already pinned by
+  the Streamer Access verifier (example `https://your-team.cloudflareaccess.com`).
+  Leave `TESLAMON_GEMINI_LIVE_OWNER_SUBJECT` unset in email mode. Play and
+  private tools reuse the existing Access application session without an
+  additional sign-in or pairing step.
+- Email mode requires a signed Access identity application token for the
+  existing Streamer audience, with the exact email, a native Access user
+  UUID, and a valid lifetime. Email comparison is case-sensitive and
+  preserves dots and plus tags. The signed subject and issuer bind the
+  one-time ticket and tool session. [Cloudflare application token claims](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/application-token/)
+- Existing deployments can keep the explicit
+  `TESLAMON_GEMINI_LIVE_OWNER_SUBJECT` and `TESLAMON_GEMINI_LIVE_OWNER_ISSUER`
+  pair. Configure exactly one owner selector. Missing, invalid, or
+  conflicting owner settings disable owner capabilities.
 - Same-tab playback and fullscreen have separate default-off gates:
   `TESLAMON_GEMINI_LIVE_PLAYBACK_ENABLED` and
   `TESLAMON_GEMINI_LIVE_FULLSCREEN_ENABLED`. A browser gesture may still be
