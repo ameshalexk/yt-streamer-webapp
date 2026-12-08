@@ -5,28 +5,29 @@
 // - Disabled by default (TESLAMON_GEMINI_LIVE_ENABLED=1 required).
 // - No public relay or token endpoint: session tickets require the existing
 //   Cloudflare Access JWT + pinned same-origin POST verification.
-// - API secret stays strictly on the Mac server (env override or macOS Keychain
-//   service "teslamon-gemini-live" loaded lazily at session start only).
-// - Never transmitted to browsers, URLs, logs, errors, or persistent storage.
+// - API key is loaded server-side only after ticket redemption, from the shared
+//   owner-only file on macOS or the explicit runtime env on other platforms.
+// - Never transmitted to browsers, URLs, logs, or errors.
 // - No write/control/fullscreen/media/browser/shell tools.
 //   Optional built-in Google Search grounding is strictly opt-in, capped, and
 //   public-web-only. Optional read-only Home Assistant (configured light/climate
 //   labels via exact `get_entity_state`) and fixed-loopback Tesla charging status
 //   queries are disabled by default and require explicit opt-in + exact configured
 //   normalized owner principal; all other tools (including fullscreen) fail closed.
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
+import { GEMINI_API_KEY_PATTERN, loadGeminiLiveApiKey } from "./teslamon-gemini-credential.js";
 import {
   TESLAMON_GEMINI_TOOL_NAMES,
   createTeslaMonGeminiToolExecutor,
   verifySessionEntitlement,
 } from "./teslamon-gemini-tools.js";
 
+export { loadGeminiLiveApiKey };
+
 export const TESLAMON_GEMINI_LIVE_SOCKET = "/api/teslamon/gemini-live";
 export const TESLAMON_GEMINI_LIVE_SUBPROTOCOL = "teslamon-gemini-live.v1";
 export const TESLAMON_GEMINI_LIVE_MODEL = "models/gemini-3.8-live";
-export const TESLAMON_GEMINI_LIVE_KEYCHAIN_SERVICE = "teslamon-gemini-live";
 export const TESLAMON_GEMINI_LIVE_MODES = Object.freeze(["ptt", "handsfree"]);
 export const TESLAMON_GEMINI_LIVE_UPSTREAM_URL =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -41,7 +42,6 @@ const DEFAULT_ORIGIN = "https://stream.ameshalex.com";
 const TICKET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const CALL_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 const MAX_HANDLED_TOOL_CALL_IDS = 128;
-const API_KEY_PATTERN = /^[\x21-\x7e]{10,512}$/;
 const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true });
 const REJECT_TEXT = Object.freeze({
   401: "Unauthorized",
@@ -720,65 +720,6 @@ export function extractGeminiLiveServerEvents(
   return events;
 }
 
-function defaultExecFile(file, args, options) {
-  return new Promise((resolve, reject) => {
-    execFile(file, args, options, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(stdout);
-    });
-  });
-}
-
-/**
- * Runtime-only secret lookup strictly on the server:
- * 1) TESLAMON_GEMINI_LIVE_API_KEY env override
- * 2) macOS Keychain generic-password service "teslamon-gemini-live"
- * Never logs or exposes the key in error messages.
- */
-export async function loadGeminiLiveApiKey({
-  env = process.env,
-  platform = process.platform,
-  execFileFn = defaultExecFile,
-  keychainService = TESLAMON_GEMINI_LIVE_KEYCHAIN_SERVICE,
-  timeoutMs = 2500,
-} = {}) {
-  const fromEnv = typeof env?.TESLAMON_GEMINI_LIVE_API_KEY === "string"
-    ? env.TESLAMON_GEMINI_LIVE_API_KEY.trim()
-    : "";
-  if (fromEnv) {
-    if (!API_KEY_PATTERN.test(fromEnv)) {
-      throw Object.assign(new Error("api_key_invalid"), { code: "api_key_invalid" });
-    }
-    return { key: fromEnv, source: "env" };
-  }
-
-  if (platform !== "darwin") {
-    throw Object.assign(new Error("api_key_unavailable"), { code: "api_key_unavailable" });
-  }
-
-  let raw;
-  try {
-    raw = await execFileFn(
-      "/usr/bin/security",
-      ["find-generic-password", "-s", keychainService, "-w"],
-      {
-        encoding: "utf8",
-        timeout: timeoutMs,
-        maxBuffer: 2048,
-        windowsHide: true,
-      },
-    );
-  } catch {
-    throw Object.assign(new Error("api_key_unavailable"), { code: "api_key_unavailable" });
-  }
-
-  const fromKeychain = String(raw || "").trim();
-  if (!API_KEY_PATTERN.test(fromKeychain)) {
-    throw Object.assign(new Error("api_key_unavailable"), { code: "api_key_unavailable" });
-  }
-  return { key: fromKeychain, source: "keychain" };
-}
-
 function resolveLimits(overrides = {}) {
   const merged = { ...TESLAMON_GEMINI_LIVE_LIMITS, ...overrides };
   for (const [key, value] of Object.entries(merged)) {
@@ -1291,7 +1232,7 @@ export function createTeslaMonGeminiLiveRelay({
       try {
         const loaded = await keyProvider();
         apiKey = typeof loaded === "string" ? loaded.trim() : String(loaded?.key || "").trim();
-        if (!API_KEY_PATTERN.test(apiKey)) {
+        if (!GEMINI_API_KEY_PATTERN.test(apiKey)) {
           throw Object.assign(new Error("api_key_invalid"), { code: "api_key_invalid" });
         }
       } catch {
