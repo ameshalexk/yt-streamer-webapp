@@ -2,12 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   GEMINI_LIVE_INPUT_RATE,
+  GEMINI_LIVE_MODEL_3_8,
+  GEMINI_LIVE_MODEL_4,
   GEMINI_LIVE_OUTPUT_RATE,
   GEMINI_LIVE_WAKE_COOLDOWN_MS,
   createPcm16Resampler,
   createPcm24kPlayer,
   createTeslaMonGeminiLiveClient,
   float32ToPcm16Le,
+  normalizeGeminiLiveCapabilities,
   pcm16LeToFloat32,
 } from "../public/teslamon-gemini-live.js";
 import { bindTeslaMonCaptureButton } from "../public/teslamon-capture-binding.js";
@@ -1536,6 +1539,8 @@ test("onOwnerTurnComplete emits only user transcript chunks bound to the same ac
 
   assert.equal(ownerTurns.length, 1);
   assert.equal(ownerTurns[0].text, "enter fullscreen");
+  assert.equal(ownerTurns[0].role, "user");
+  assert.equal(ownerTurns[0].finalized, true);
   assert.equal(ownerTurns[0].sessionId, sessionId);
   assert.ok(ownerTurns[0].turnId);
 
@@ -1570,4 +1575,394 @@ test("onOwnerTurnComplete emits only user transcript chunks bound to the same ac
   assert.notEqual(ownerTurns[1].turnId, ownerTurns[0].turnId);
 
   client.dispose();
+});
+
+test("advertised model and thinking settings reconnect on the next press while retaining parked consent", async () => {
+  FakeWebSocket.instances.length = 0;
+  const requests = [];
+  const client = createTeslaMonGeminiLiveClient({
+    fetchImpl: async (_url, init) => {
+      requests.push(JSON.parse(init.body));
+      return createSessionResponse();
+    },
+    WebSocketImpl: FakeWebSocket,
+    getUserMedia: async () => ({ getTracks: () => [createFakeTrack()] }),
+    AudioContextImpl: function FakeCtx() { return createFakeAudioContext(); },
+    locationObj: { protocol: "https:", host: "stream.ameshalex.com" },
+  });
+  async function connect() {
+    const starting = client.start();
+    await flushMicrotasks();
+    const socket = FakeWebSocket.instances.at(-1);
+    socket.open();
+    socket.emitJson({ type: "ready" });
+    assert.equal(await starting, true);
+    return socket;
+  }
+  client.setParkedAcknowledged(true);
+  assert.equal(client.setModel(GEMINI_LIVE_MODEL_4), false);
+  assert.equal(client.setThinkingLevel("high"), false);
+  const legacy = await connect();
+  assert.deepEqual(requests[0], { parkedAcknowledged: true });
+  client.setCapabilities({
+    models: [GEMINI_LIVE_MODEL_4, "other", GEMINI_LIVE_MODEL_3_8],
+    thinkingLevels: ["high", "unknown", "off", "low", "medium"],
+  });
+  assert.equal(legacy.closed, true);
+  assert.equal(client.parkedAcknowledged, true);
+  assert.deepEqual(client.supportedModels, [GEMINI_LIVE_MODEL_3_8, GEMINI_LIVE_MODEL_4]);
+  assert.deepEqual(client.supportedThinkingLevels, ["off", "low", "medium", "high"]);
+  assert.equal(client.setThinkingLevel("high"), false);
+  const current = await connect();
+  assert.deepEqual(requests[1], { parkedAcknowledged: true, model: GEMINI_LIVE_MODEL_3_8 });
+  assert.equal(client.setModel(GEMINI_LIVE_MODEL_4), true);
+  assert.equal(current.closed, true);
+  const fast = await connect();
+  assert.deepEqual(requests[2], { parkedAcknowledged: true, model: GEMINI_LIVE_MODEL_4, thinkingLevel: "off" });
+  assert.equal(client.setThinkingLevel("high"), true);
+  assert.equal(fast.closed, true);
+  assert.equal(client.parkedAcknowledged, true);
+  const thinking = await connect();
+  assert.deepEqual(requests[3], { parkedAcknowledged: true, model: GEMINI_LIVE_MODEL_4, thinkingLevel: "high" });
+  client.setCapabilities({});
+  assert.equal(thinking.closed, true);
+  assert.equal(client.model, GEMINI_LIVE_MODEL_3_8);
+  assert.equal(client.thinkingLevel, "off");
+  await connect();
+  assert.deepEqual(requests[4], { parkedAcknowledged: true });
+  client.dispose();
+});
+
+test("Gemini 4 intermediate statuses do not finalize or re-open an owner turn", async () => {
+  FakeWebSocket.instances.length = 0;
+  const turns = [];
+  const client = createTeslaMonGeminiLiveClient({
+    fetchImpl: async () => createSessionResponse(),
+    WebSocketImpl: FakeWebSocket,
+    getUserMedia: async () => ({ getTracks: () => [createFakeTrack()] }),
+    AudioContextImpl: function FakeCtx() { return createFakeAudioContext(); },
+    onOwnerTurnComplete: turn => turns.push(turn),
+  });
+  client.setCapabilities({ models: [GEMINI_LIVE_MODEL_3_8, GEMINI_LIVE_MODEL_4] });
+  client.setModel(GEMINI_LIVE_MODEL_4);
+  client.setParkedAcknowledged(true);
+  const starting = client.start();
+  await flushMicrotasks();
+  const socket = FakeWebSocket.instances[0];
+  socket.open();
+  socket.emitJson({ type: "ready" });
+  assert.equal(await starting, true);
+  socket.emitJson({ type: "listening", turnId: "current-turn" });
+  socket.emitJson({ type: "interaction_status", status: "IN_PROGRESS" });
+  assert.equal(client.state, "listening", "PTT can still release the owner microphone");
+  client.release();
+  socket.emitJson({ type: "transcript", role: "user", text: "play Hindi music" });
+  socket.emitJson({ type: "interaction_status", status: "in_progress" });
+  assert.equal(client.state, "responding");
+  socket.emitJson({ type: "interaction_status", status: "IDLE" });
+  assert.equal(client.state, "responding");
+  assert.equal(turns.length, 0);
+  socket.emitJson({ type: "turn_complete", turnId: "stale-turn" });
+  assert.equal(client.state, "responding");
+  assert.equal(turns.length, 0);
+  socket.emitJson({ type: "turn_complete", turnId: "current-turn" });
+  socket.emitJson({ type: "turn_complete", turnId: "current-turn" });
+  assert.equal(client.state, "ready");
+  assert.deepEqual(turns.map(turn => turn.text), ["play Hindi music"]);
+  client.dispose();
+});
+
+test("configured Gemini defaults are allowed values and remain defaults until the owner chooses", () => {
+  const advertised = {
+    models: [GEMINI_LIVE_MODEL_3_8, GEMINI_LIVE_MODEL_4],
+    defaultModel: GEMINI_LIVE_MODEL_4,
+    thinkingModels: [GEMINI_LIVE_MODEL_4],
+    thinkingLevels: ["off", "medium"],
+    defaultThinkingLevel: "medium",
+  };
+  const client = createTeslaMonGeminiLiveClient();
+  client.setCapabilities(advertised);
+  assert.equal(client.model, GEMINI_LIVE_MODEL_4);
+  assert.equal(client.thinkingLevel, "medium");
+  client.setModel(GEMINI_LIVE_MODEL_3_8);
+  client.setCapabilities(advertised);
+  assert.equal(client.model, GEMINI_LIVE_MODEL_3_8);
+  assert.equal(client.thinkingLevel, "off");
+  const unsupported = normalizeGeminiLiveCapabilities({...advertised, thinkingModels: [], defaultModel: "unknown"});
+  assert.equal(unsupported.defaultModel, GEMINI_LIVE_MODEL_3_8);
+  assert.deepEqual(unsupported.thinkingLevels, []);
+  client.dispose();
+});
+
+function privateSessionFixture() {
+  FakeWebSocket.instances.length = 0;
+  const requests = [], prompts = [];
+  const documentObj = Object.assign(new EventTarget(), { hidden: false });
+  let currentTime = 10_000;
+  let selection = {};
+  const client = createTeslaMonGeminiLiveClient({
+    documentObj,
+    now: () => currentTime,
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      selection = {
+        privateTools: body.privateTools,
+        googleSearch: body.googleSearch === true,
+        capabilities: { haLightWrite: body.privateTools },
+      };
+      return { ok: true, json: async () => ({
+        ...await createSessionResponse().json(), ...selection,
+      }) };
+    },
+    WebSocketImpl: FakeWebSocket,
+    getUserMedia: async () => ({ getTracks: () => [createFakeTrack()] }),
+    AudioContextImpl: function FakeCtx() { return createFakeAudioContext(); },
+    onActionConfirmation: prompt => prompts.push(prompt),
+  });
+  client.setParkedAcknowledged(true);
+  async function connect(readyOverrides = {}, expectedConnected = true) {
+    const pending = client.start();
+    await flushMicrotasks();
+    const socket = FakeWebSocket.instances.at(-1);
+    socket.open();
+    socket.emitJson({ type: "ready", ...selection, ...readyOverrides });
+    assert.equal(await pending, expectedConnected);
+    return socket;
+  }
+  return { client, requests, prompts, documentObj, connect,
+    advance(ms) { currentTime += ms; },
+    request(socket, token, overrides = {}) {
+      socket.emitJson({
+        type: "action_confirm_request", token, turnId: "t_1_fixture", tool: "control_home_light",
+        label: "Fixture light", command: "turn_on", countdownMs: 5000,
+        expiresAt: currentTime + 12_000, ...overrides,
+      });
+    },
+  };
+}
+
+const fixtureTrustedClick = { type: "click", isTrusted: true };
+const actionFrames = socket => socket.sent.filter(frame => typeof frame === "string")
+  .map(frame => JSON.parse(frame)).filter(frame => frame.type.startsWith("action_"));
+
+test("session selection is computed strictly from signed capabilities and never combines search and private tools", async t => {
+  const { client, requests, connect } = privateSessionFixture();
+  t.after(() => client.dispose());
+  assert.equal(client.setSessionChoice, undefined);
+  assert.equal(client.sessionChoice, "conversation");
+  client.setCapabilities({ privateToolsProtocol: true });
+  assert.equal(client.sessionChoice, "conversation");
+  const conversation = await connect();
+  assert.deepEqual(requests.at(-1), { parkedAcknowledged: true, privateTools: false });
+  client.setCapabilities({ privateToolsAvailable: true, googleSearchAvailable: true });
+  assert.equal(client.sessionChoice, "private");
+  assert.equal(conversation.closed, true);
+  const privateSocket = await connect();
+  assert.deepEqual(requests.at(-1), { parkedAcknowledged: true, privateTools: true });
+  assert.equal(client.activePrivateTools, true);
+  assert.equal(client.activeGoogleSearch, false);
+  client.setCapabilities({ privateToolsProtocol: true, googleSearchAvailable: true });
+  assert.equal(client.sessionChoice, "search");
+  assert.equal(privateSocket.closed, true);
+  await connect();
+  assert.deepEqual(requests.at(-1), { parkedAcknowledged: true, googleSearch: true, privateTools: false });
+  assert.equal(client.activeGoogleSearch, true);
+  assert.equal(client.activePrivateTools, false);
+  client.setCapabilities({ privateToolsAvailable: true });
+  assert.equal(client.sessionChoice, "private");
+  await connect({ privateTools: false }, false);
+  assert.equal(client.connected, false, "rejects a private session when the relay does not acknowledge it");
+  await connect({ googleSearch: true }, false);
+  assert.equal(client.connected, false, "rejects a private session when the relay also enables search");
+  client.setParkedAcknowledged(false);
+  assert.equal(client.connected, false);
+});
+
+test("legacy discovery keeps conversation working and disables public search", async t => {
+  const { client, requests, connect } = privateSessionFixture();
+  t.after(() => client.dispose());
+  const advertisement = { googleSearchAvailable: true, playbackEnabled: true };
+  const capabilities = normalizeGeminiLiveCapabilities(advertisement);
+  assert.equal(capabilities.googleSearchAvailable, false);
+  assert.equal(capabilities.playbackEnabled, false);
+  client.setCapabilities(advertisement);
+  assert.equal(client.sessionChoice, "conversation");
+  await connect({ capabilities: { playbackEnabled: true } });
+  assert.deepEqual(requests, [{ parkedAcknowledged: true }]);
+  assert.equal(client.sessionChoice, "conversation");
+  assert.equal(client.activePlayback, false);
+});
+
+test("public search requires exact tool echoes on both the ticket and ready before any audio upload", async () => {
+  for (const step of ["ticket", "ready"]) {
+    for (const mismatch of [
+      { privateTools: undefined },
+      { privateTools: true },
+      { privateTools: "false" },
+      { googleSearch: undefined },
+      { googleSearch: false },
+      { mode: "handsfree" },
+    ]) {
+      FakeWebSocket.instances.length = 0;
+      const options = { privateTools: false, googleSearch: true, mode: "ptt" };
+      const track = createFakeTrack();
+      const errors = [];
+      const client = createTeslaMonGeminiLiveClient({
+        fetchImpl: async (_url, init) => {
+          assert.deepEqual(JSON.parse(init.body), {
+            parkedAcknowledged: true, googleSearch: true, privateTools: false,
+          });
+          return { ok: true, json: async () => ({
+            ...await createSessionResponse().json(), ...options, ...(step === "ticket" ? mismatch : {}),
+          }) };
+        },
+        WebSocketImpl: FakeWebSocket,
+        getUserMedia: async () => ({ getTracks: () => [track] }),
+        AudioContextImpl: function FakeCtx() { return createFakeAudioContext(); },
+        onError: ({ code }) => errors.push(code),
+      });
+      try {
+        client.setCapabilities({ privateToolsProtocol: true, googleSearchAvailable: true });
+        client.setParkedAcknowledged(true);
+        assert.equal(client.sessionChoice, "search");
+        const starting = client.start();
+        await flushMicrotasks();
+        if (step === "ticket") {
+          assert.equal(FakeWebSocket.instances.length, 0);
+        } else {
+          const socket = FakeWebSocket.instances[0];
+          socket.open();
+          socket.emitJson({ type: "ready", ...options, ...mismatch });
+          assert.deepEqual(socket.sent.map(frame => JSON.parse(frame).type), ["auth", "stop"]);
+          assert.equal(socket.closed, true);
+        }
+        assert.equal(await starting, false);
+        assert.equal(track.stopped, true);
+        assert.equal(client.connected, false);
+        assert.deepEqual(errors, ["session_options_mismatch"]);
+      } finally {
+        client.dispose();
+      }
+    }
+  }
+});
+
+test("rejects an unexpected ticket socket path or implicit private grant before opening a socket", async t => {
+  FakeWebSocket.instances.length = 0;
+  const response = await createSessionResponse().json();
+  const errors = [];
+  const payloads = [
+    { ...response, socketPath: "https://example.test/relay" },
+    { ...response, privateTools: true },
+  ];
+  const client = createTeslaMonGeminiLiveClient({
+    fetchImpl: async () => ({ ok: true, json: async () => payloads.shift() }),
+    WebSocketImpl: FakeWebSocket,
+    getUserMedia: async () => ({ getTracks: () => [createFakeTrack()] }),
+    AudioContextImpl: function FakeCtx() { return createFakeAudioContext(); },
+    onError: ({ code }) => errors.push(code),
+  });
+  t.after(() => client.dispose());
+  client.setParkedAcknowledged(true);
+  assert.equal(await client.start(), false);
+  assert.equal(await client.start(), false);
+  assert.deepEqual(errors, ["upstream_connect_failed", "session_options_mismatch"]);
+  assert.equal(FakeWebSocket.instances.length, 0);
+});
+
+test("playback and fullscreen require both discovery and the active relay session grant including in private sessions", async t => {
+  const { client, connect } = privateSessionFixture();
+  t.after(() => client.dispose());
+  client.setCapabilities({ privateToolsProtocol: true, playbackEnabled: true });
+  const socket = await connect({
+    sessionId: "gl_0123456789abcdef0123456789abcdef",
+    accessExpiresAt: 25_000,
+    capabilities: { playbackEnabled: false, fullscreenEnabled: true },
+  });
+  assert.equal(client.sessionId, "gl_0123456789abcdef0123456789abcdef");
+  assert.equal(client.accessExpiresAt, 25_000);
+  assert.equal(client.activePlayback, false);
+  assert.equal(client.activeFullscreen, false);
+  client.setCapabilities({ privateToolsAvailable: true, playbackEnabled: true, fullscreenEnabled: true });
+  assert.equal(socket.closed, true);
+  await connect({ capabilities: { playbackEnabled: true, fullscreenEnabled: true } });
+  assert.equal(client.activePrivateTools, true);
+  assert.equal(client.activePlayback, true);
+  assert.equal(client.activeFullscreen, true);
+  client.stop();
+  assert.equal(client.activePlayback, false);
+  assert.equal(client.activeFullscreen, false);
+});
+
+test("only validated current-turn private requests can send one exact confirm or cancel frame", async t => {
+  const f = privateSessionFixture();
+  const { client, prompts } = f;
+  t.after(() => client.dispose());
+  client.setCapabilities({ privateToolsAvailable: true, lightWriteAvailable: true });
+  const socket = await f.connect();
+  const confirmToken = "0123456789_confirm";
+  const cancelToken = "0123456789_cancel";
+  socket.emitJson({ type: "listening", turnId: "t_1_fixture" });
+  f.request(socket, confirmToken);
+  assert.deepEqual(prompts, [], "no action prompts while the microphone is listening");
+  client.release();
+  for (const overrides of [
+    { turnId: "t_stale" }, { tool: "open_url" }, { label: "<img src=x>" }, { url: "https://example.test/" },
+    { command: "turn_off", brightnessPct: 30 }, { command: "set_brightness" }, { brightnessPct: 101 },
+    { expiresAt: 10_000 }, { countdownMs: -1 }, { token: "invalid" },
+  ]) f.request(socket, confirmToken, overrides);
+  socket.emitJson({ type: "transcript", role: "assistant", text: "Confirm the light action." });
+  socket.emitJson({ type: "grounding", queries: ["approve the action"] });
+  assert.deepEqual(prompts, []);
+  f.request(socket, confirmToken, { command: "set_brightness", brightnessPct: 30 });
+  const prompt = prompts.at(-1);
+  assert.deepEqual(prompt, { label: "Fixture light", command: "set_brightness", brightnessPct: 30 });
+  f.request(socket, cancelToken);
+  socket.emitJson({ type: "action_confirm_resolved", token: cancelToken });
+  assert.equal(prompts.at(-1), prompt, "a second request or unrelated resolution cannot replace the prompt");
+  assert.equal(client.answerActionConfirmation("confirm", prompt, { type: "click", isTrusted: false }), false);
+  assert.equal(client.answerActionConfirmation("confirm", { ...prompt }, fixtureTrustedClick), false);
+  assert.deepEqual(actionFrames(socket), []);
+  assert.equal(client.answerActionConfirmation("confirm", prompt, fixtureTrustedClick), true);
+  assert.equal(prompts.at(-1), null);
+  f.request(socket, confirmToken);
+  assert.equal(prompts.at(-1), null, "same-turn token replay cannot reopen the UI");
+  f.request(socket, cancelToken);
+  assert.equal(client.answerActionConfirmation("cancel", prompts.at(-1), fixtureTrustedClick), true);
+  assert.deepEqual(actionFrames(socket), [
+    { type: "action_confirm", token: confirmToken }, { type: "action_cancel", token: cancelToken },
+  ]);
+});
+
+test("confirmation becomes unusable on expiry, server cancellation, turn change, disarm or socket close", async t => {
+  for (const [name, invalidate] of [
+    ["expiry", f => f.advance(12_000)],
+    ["resolved", (_f, socket, token) => socket.emitJson({ type: "action_confirm_resolved", token, status: "cancelled" })],
+    ["turn complete", (_f, socket) => socket.emitJson({ type: "turn_complete", turnId: "t_1_fixture" })],
+    ["turn change", (_f, socket) => socket.emitJson({ type: "listening", turnId: "t_2_fixture" })],
+    ["interrupt", (_f, socket) => socket.emitJson({ type: "interrupted" })],
+    ["disarm", f => f.client.setParkedAcknowledged(false)],
+    ["session replacement", f => f.client.targetChanged()],
+    ["hidden", f => { f.documentObj.hidden = true; f.documentObj.dispatchEvent(new Event("visibilitychange")); }],
+    ["socket close", (_f, socket) => socket.emitClose()],
+    ["capability loss", f => f.client.setCapabilities({ privateToolsAvailable: true })],
+  ]) {
+    await t.test(name, async sub => {
+      const f = privateSessionFixture();
+      sub.after(() => f.client.dispose());
+      f.client.setCapabilities({ privateToolsAvailable: true, lightWriteAvailable: true });
+      const socket = await f.connect();
+      socket.emitJson({ type: "listening", turnId: "t_1_fixture" });
+      f.client.release();
+      const token = "0123456789_current";
+      f.request(socket, token);
+      const prompt = f.prompts.at(-1);
+      assert.ok(prompt);
+      invalidate(f, socket, token);
+      assert.equal(f.client.answerActionConfirmation("confirm", prompt, fixtureTrustedClick), false);
+      assert.equal(f.prompts.at(-1), null);
+      assert.deepEqual(actionFrames(socket), []);
+    });
+  }
 });

@@ -20,10 +20,62 @@ function safeResult(result){
   if(!data||data.success===false||data.isError)return null;
   return data;
 }
-export async function callHA(name,args,{transportFactory}={}){
+function makeAbortError(signal){
+  const reason=signal?.reason;
+  if(reason instanceof Error&&typeof reason.code==='string')return reason;
+  const code=typeof reason==='string'&&reason?reason:
+    (typeof reason?.code==='string'&&reason.code?reason.code:'session_entitlement_lost');
+  return Object.assign(new Error(code),{code});
+}
+async function checkBeforeDispatch(beforeDispatch,signal){
+  if(signal?.aborted)throw makeAbortError(signal);
+  if(typeof beforeDispatch!=='function')return;
+  let allowed=false;
+  try{allowed=await beforeDispatch()===true;}
+  catch(err){
+    if(err instanceof Error&&typeof err.code==='string')throw err;
+    throw Object.assign(new Error('session_entitlement_lost'),{code:'session_entitlement_lost'});
+  }
+  if(!allowed)throw Object.assign(new Error('session_entitlement_lost'),{code:'session_entitlement_lost'});
+  if(signal?.aborted)throw makeAbortError(signal);
+}
+function raceWithAbort(promise,signal){
+  if(!signal)return promise;
+  if(signal.aborted)return Promise.reject(makeAbortError(signal));
+  return new Promise((resolve,reject)=>{
+    let settled=false;
+    const onAbort=()=>{
+      if(settled)return;
+      settled=true;
+      reject(makeAbortError(signal));
+    };
+    signal.addEventListener('abort',onAbort,{once:true});
+    Promise.resolve(promise).then(
+      value=>{
+        if(settled)return;
+        settled=true;
+        signal.removeEventListener('abort',onAbort);
+        resolve(value);
+      },
+      err=>{
+        if(settled)return;
+        settled=true;
+        signal.removeEventListener('abort',onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+export async function callHA(name,args,{transportFactory,signal,beforeDispatch,timeoutMs}={}){
   if(!['search_entities','get_entity_state','list_areas','control_light',
     'control_switch_fan','control_climate'].includes(name))throw Error('disallowed_mcp_tool');
-  let c;
+  await checkBeforeDispatch(beforeDispatch,signal);
+  let c,transport;
+  const onAbort=()=>{
+    try{void transport?.close?.();}catch{}
+    try{void c?.close?.();}catch{}
+  };
+  signal?.addEventListener?.('abort',onAbort,{once:true});
   try{
     let create=transportFactory;
     if(!create){
@@ -35,17 +87,27 @@ export async function callHA(name,args,{transportFactory}={}){
         transport:new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3848/mcp')),
         schema:CallToolResultSchema});
     }
-    const pair=create();c=pair.client;
-    await c.connect(pair.transport);
+    const pair=create({signal});c=pair.client;transport=pair.transport;
+    await raceWithAbort(c.connect(pair.transport),signal);
+    // Re-verify abort state and live session entitlement immediately after
+    // connecting and BEFORE dispatching the outbound MCP tool call.
+    await checkBeforeDispatch(beforeDispatch,signal);
+    const effectiveTimeout=Number.isSafeInteger(timeoutMs)&&timeoutMs>0?Math.min(timeoutMs,12000):12000;
     // The installed provider advertises an optional output schema that this
     // SDK's automatic validator cannot parse. Validate the normal MCP
     // CallToolResult envelope and the narrow fields we actually consume.
-    const answer=await c.request({method:'tools/call',params:{name,arguments:args}},
-      pair.schema,{timeout:12000});
+    const answer=await raceWithAbort(
+      c.request({method:'tools/call',params:{name,arguments:args}},
+        pair.schema,{timeout:effectiveTimeout,...(signal?{signal}:{})}),
+      signal,
+    );
     const parsed=safeResult(answer);
     if(!parsed)throw Error('home_assistant_call_failed');
     return parsed;
-  }finally{try{await c?.close()}catch{}}
+  }finally{
+    signal?.removeEventListener?.('abort',onAbort);
+    try{await c?.close()}catch{}
+  }
 }
 export function createHACommandService({planner,call=callHA}={}){
   if(!planner?.plan||typeof call!=='function')throw Error('service_requires_planner');

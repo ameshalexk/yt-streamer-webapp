@@ -1,4 +1,4 @@
-// Parked-only Gemini 3.8 Live voice client (push-to-talk and local-wake hands-free) for TeslaMon.
+// Parked-only Gemini Live voice client (push-to-talk and local-wake hands-free) for TeslaMon.
 // Reuses TeslaMon's microphone constraints, streams 16 kHz mono PCM16LE only
 // during active turns, plays 24 kHz mono PCM16LE replies, and stores nothing
 // persistently (no audio logs, no localStorage history, no API keys in browser).
@@ -15,6 +15,40 @@ export const GEMINI_LIVE_INPUT_RATE = 16000;
 export const GEMINI_LIVE_OUTPUT_RATE = 24000;
 export const GEMINI_LIVE_SESSION_ENDPOINT = '/api/teslamon/gemini-live/session';
 export const GEMINI_LIVE_MODES = Object.freeze(['ptt', 'handsfree']);
+export const GEMINI_LIVE_MODEL_3_8 = 'models/gemini-3.8-live';
+export const GEMINI_LIVE_MODEL_4 = 'models/gemini-4-live';
+const LIVE_MODELS = [GEMINI_LIVE_MODEL_3_8, GEMINI_LIVE_MODEL_4];
+const THINKING_LEVELS = ['off', 'low', 'medium', 'high'];
+
+export function normalizeGeminiLiveCapabilities(capabilities) {
+  const allowed = (values, known) => Object.freeze(known.filter(value =>
+    Array.isArray(values) && values.includes(value)));
+  const models = allowed(capabilities?.models, LIVE_MODELS);
+  const allowsThinking = models.includes(GEMINI_LIVE_MODEL_4) &&
+    (!Array.isArray(capabilities?.thinkingModels) || capabilities.thinkingModels.includes(GEMINI_LIVE_MODEL_4));
+  const thinkingLevels = allowsThinking
+    ? allowed(capabilities?.thinkingLevels, THINKING_LEVELS) : Object.freeze([]);
+  const defaultModel = models.includes(capabilities?.defaultModel)
+    ? capabilities.defaultModel : models[0] || GEMINI_LIVE_MODEL_3_8;
+  const defaultThinkingLevel = defaultModel === GEMINI_LIVE_MODEL_4 &&
+    thinkingLevels.includes(capabilities?.defaultThinkingLevel) ? capabilities.defaultThinkingLevel : 'off';
+  const privateToolsAvailable = capabilities?.privateToolsAvailable === true;
+  const privateToolsProtocol = capabilities?.privateToolsProtocol === true || privateToolsAvailable;
+  return Object.freeze({
+    models,
+    thinkingLevels,
+    defaultModel,
+    defaultThinkingLevel,
+    // Never allow built-in public Google Search when scoped personal tools are available,
+    // or when the server does not advertise an explicit non-private tool handshake.
+    googleSearchAvailable: privateToolsProtocol && !privateToolsAvailable && capabilities?.googleSearchAvailable === true,
+    privateToolsProtocol,
+    privateToolsAvailable,
+    lightWriteAvailable: privateToolsAvailable && capabilities?.lightWriteAvailable === true,
+    playbackEnabled: privateToolsProtocol && capabilities?.playbackEnabled === true,
+    fullscreenEnabled: capabilities?.fullscreenEnabled === true,
+  });
+}
 export const GEMINI_LIVE_WAKE_COOLDOWN_MS = 800;
 export const GEMINI_LIVE_HANDSFREE_FOLLOWUP_DELAY_MS = 250;
 const DEFAULT_WORKLET_URL = '/teslamon-gemini-live-worklet.js?v=20261207-gemini-live1';
@@ -28,12 +62,19 @@ const MAX_GROUNDING_SOURCES = 5;
 const MAX_SEARCH_QUERIES = 3;
 const MAX_SOURCE_TITLE_CHARS = 120;
 const MAX_SOURCE_URL_CHARS = 512;
+const LIVE_SOCKET_PATH = '/api/teslamon/gemini-live';
+const ACTION_TOKEN = /^[A-Za-z0-9_-]{16,64}$/;
+const LIGHT_LABEL = /^[\p{L}\p{N} '\-]{2,60}$/u;
+const ACTION_FIELDS = ['type', 'token', 'turnId', 'tool', 'label', 'command', 'countdownMs', 'expiresAt'];
 
 const ERROR_MESSAGES = Object.freeze({
   gemini_live_disabled: 'Gemini Live is not enabled on this server.',
   parked_acknowledgment_required: 'Confirm you are parked before using Gemini Live.',
   invalid_session_options: 'Invalid Gemini Live session options.',
   google_search_disabled: 'Google Search grounding is disabled on this server.',
+  private_tools_unavailable: 'Private tools are unavailable for this account or session.',
+  private_tools_web_search_conflict: 'Choose either private tools or public Google Search.',
+  session_options_mismatch: 'The server could not start Gemini Live with the selected session tools.',
   signed_access_required: 'Sign in with Cloudflare Access before using Gemini Live.',
   session_busy: 'Another Gemini Live session is already active.',
   rate_limited: 'Too many Gemini Live requests. Wait a moment and try again.',
@@ -781,7 +822,9 @@ export function createTeslaMonGeminiLiveClient({
   onState = () => {},
   onTranscript = () => {},
   onOwnerTurnComplete = () => {},
+  onTurnInvalidated = () => {},
   onGrounding = () => {},
+  onActionConfirmation = () => {},
   onError = () => {},
 } = {}) {
   let disposed = false;
@@ -789,9 +832,16 @@ export function createTeslaMonGeminiLiveClient({
   let mode = 'ptt'; // 'ptt' | 'handsfree'
   let sessionMode = null; // null | 'ptt' | 'handsfree'
   let connectingMode = null;
-  let googleSearchEnabled = false;
   let activeGoogleSearch = false;
-  let connectingGoogleSearch = false;
+  let activePrivateTools = false;
+  let activeLightWrite = false;
+  let activePlayback = false;
+  let activeFullscreen = false;
+  let capabilities = normalizeGeminiLiveCapabilities();
+  let model = GEMINI_LIVE_MODEL_3_8;
+  let thinkingLevel = 'off';
+  let modelPreference = null;
+  let thinkingPreference = null;
   let state = 'idle'; // idle | connecting | ready | listening | responding | error
   let detail = '';
   let ws = null;
@@ -810,8 +860,12 @@ export function createTeslaMonGeminiLiveClient({
   let sessionToken = 0;
   let activeSessionId = null;
   let activeSessionExpiresAt = 0;
+  let lastServerTurnId = null;
   let turnCounter = 0;
   let activeOwnerTurn = null; // { turnId, sessionId, sessionToken, socket, chunks, completed }
+  let pendingAction = null;
+  let actionTimer = null;
+  const seenActionTokens = new Set();
   let awaitingTurnComplete = false;
   let turnsRemaining = null;
   let capture = null; // { token, handsFree, uplinkEnabled, stream, ctx, source, node, sink, flush, resetBuffer, trackListeners, stopped }
@@ -819,11 +873,18 @@ export function createTeslaMonGeminiLiveClient({
   let wasPlaying = false;
   let wakeInhibitedUntil = -Infinity;
 
-  function clearActiveOwnerTurn() {
+  function notifyTurnInvalidated(reason = 'turn_invalidated') {
+    try { onTurnInvalidated({ reason }); } catch {}
+  }
+
+  function clearActiveOwnerTurn(reason = null) {
     activeOwnerTurn = null;
+    clearActionConfirmation();
+    if (reason) notifyTurnInvalidated(reason);
   }
 
   function startActiveOwnerTurn() {
+    clearActiveOwnerTurn('turn_started');
     if (
       disposed ||
       !ws ||
@@ -833,7 +894,6 @@ export function createTeslaMonGeminiLiveClient({
       !parkedAcknowledged ||
       documentObj?.hidden === true
     ) {
-      activeOwnerTurn = null;
       return null;
     }
     const turn = {
@@ -850,7 +910,7 @@ export function createTeslaMonGeminiLiveClient({
 
   const handleDocumentVisibilityChange = () => {
     if (documentObj?.hidden === true) {
-      clearActiveOwnerTurn();
+      clearActiveOwnerTurn('document_hidden');
     }
   };
   if (typeof documentObj?.addEventListener === 'function') {
@@ -866,6 +926,72 @@ export function createTeslaMonGeminiLiveClient({
 
   function isStartAllowed() {
     try { return Boolean(canStart()); } catch { return false; }
+  }
+
+  function clearActionConfirmation() {
+    actionTimer = clearTimer(actionTimer);
+    if (!pendingAction) return;
+    pendingAction = null;
+    try { onActionConfirmation(null); } catch {}
+  }
+
+  function canConfirmCurrentTurn() {
+    return !disposed && parkedAcknowledged && documentObj?.hidden !== true &&
+      capabilities.privateToolsAvailable && capabilities.lightWriteAvailable &&
+      activePrivateTools && activeLightWrite && !activeGoogleSearch &&
+      state === 'responding' && awaitingTurnComplete && wsReady && ws?.readyState === 1 &&
+      activeOwnerTurn?.serverTurnId && activeOwnerTurn.socket === ws &&
+      activeOwnerTurn.sessionToken === sessionToken && activeOwnerTurn.sessionId === activeSessionId &&
+      now() < activeSessionExpiresAt && isStartAllowed();
+  }
+
+  function receiveActionConfirmation(msg) {
+    if (!canConfirmCurrentTurn() || pendingAction || msg.turnId !== activeOwnerTurn.serverTurnId ||
+        msg.tool !== 'control_home_light' || typeof msg.token !== 'string' || !ACTION_TOKEN.test(msg.token) ||
+        typeof msg.label !== 'string' || !LIGHT_LABEL.test(msg.label) ||
+        !['turn_on', 'turn_off', 'set_brightness'].includes(msg.command) ||
+        !Number.isSafeInteger(msg.expiresAt) || !Number.isSafeInteger(msg.countdownMs) ||
+        msg.countdownMs <= 0 || seenActionTokens.has(msg.token) || seenActionTokens.size >= 128) return;
+    const hasBrightness = Object.hasOwn(msg, 'brightnessPct');
+    const keys = Object.keys(msg);
+    if (keys.length !== ACTION_FIELDS.length + Number(hasBrightness) ||
+        !ACTION_FIELDS.every(key => Object.hasOwn(msg, key)) ||
+        (hasBrightness && (msg.command === 'turn_off' || !Number.isInteger(msg.brightnessPct) ||
+          msg.brightnessPct < 1 || msg.brightnessPct > 100)) ||
+        (!hasBrightness && msg.command === 'set_brightness')) return;
+
+    const expiresAt = Math.min(msg.expiresAt, activeSessionExpiresAt);
+    const remaining = expiresAt - now();
+    if (!(remaining > 0)) return;
+    seenActionTokens.add(msg.token);
+    const prompt = Object.freeze({
+      label: msg.label,
+      command: msg.command,
+      brightnessPct: hasBrightness ? msg.brightnessPct : null,
+    });
+    pendingAction = { token: msg.token, turn: activeOwnerTurn, prompt, expiresAt };
+    actionTimer = timers.setTimeout(clearActionConfirmation, remaining);
+    try { onActionConfirmation(prompt); } catch {}
+  }
+
+  function answerActionConfirmation(decision, prompt, event) {
+    if (event?.type !== 'click' || event.isTrusted !== true ||
+        (decision !== 'confirm' && decision !== 'cancel')) return false;
+    const pending = pendingAction;
+    if (!pending || pending.prompt !== prompt) return false;
+    if (pending.turn !== activeOwnerTurn || !canConfirmCurrentTurn() || !(now() < pending.expiresAt)) {
+      clearActionConfirmation();
+      return false;
+    }
+    const socket = ws;
+    try {
+      socket.send(JSON.stringify({ type: decision === 'confirm' ? 'action_confirm' : 'action_cancel', token: pending.token }));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      clearActionConfirmation();
+    }
   }
 
   function isWakeInhibited() {
@@ -920,6 +1046,12 @@ export function createTeslaMonGeminiLiveClient({
     },
   });
 
+  function selectedSessionChoice(caps = capabilities) {
+    if (caps.privateToolsAvailable) return 'private';
+    if (caps.privateToolsProtocol && caps.googleSearchAvailable) return 'search';
+    return 'conversation';
+  }
+
   function setState(nextState, nextDetail = '') {
     state = nextState;
     detail = nextDetail;
@@ -934,10 +1066,15 @@ export function createTeslaMonGeminiLiveClient({
         mode,
         sessionMode,
         handsFreeActive: Boolean(handsFreeRun),
-        googleSearchEnabled,
+        sessionChoice: selectedSessionChoice(),
         activeGoogleSearch,
+        activePrivateTools,
         sessionId: wsReady ? activeSessionId : null,
         accessExpiresAt: wsReady ? activeSessionExpiresAt : 0,
+        model,
+        thinkingLevel,
+        supportedModels: capabilities.models,
+        supportedThinkingLevels: capabilities.thinkingLevels,
       });
     } catch {}
   }
@@ -1148,12 +1285,17 @@ export function createTeslaMonGeminiLiveClient({
     wsReady = false;
     awaitingTurnComplete = false;
     clearActiveOwnerTurn();
+    seenActionTokens.clear();
     activeSessionId = null;
     activeSessionExpiresAt = 0;
+    lastServerTurnId = null;
     sessionMode = null;
     connectingMode = null;
     activeGoogleSearch = false;
-    connectingGoogleSearch = false;
+    activePrivateTools = false;
+    activeLightWrite = false;
+    activePlayback = false;
+    activeFullscreen = false;
     turnsRemaining = null;
     const socket = ws;
     ws = null;
@@ -1334,20 +1476,35 @@ export function createTeslaMonGeminiLiveClient({
       if (msg.mode === 'ptt' || msg.mode === 'handsfree') {
         sessionMode = msg.mode;
       }
-      if (typeof msg.googleSearch === 'boolean') {
-        activeGoogleSearch = msg.googleSearch;
-      }
+      activeGoogleSearch = capabilities.googleSearchAvailable && msg.googleSearch === true;
+      activePrivateTools = capabilities.privateToolsAvailable && msg.privateTools === true && !activeGoogleSearch;
+      activeLightWrite = activePrivateTools && capabilities.lightWriteAvailable && msg.capabilities?.haLightWrite === true;
+      activePlayback = capabilities.playbackEnabled && msg.capabilities?.playbackEnabled === true;
+      activeFullscreen = capabilities.fullscreenEnabled && msg.capabilities?.fullscreenEnabled === true;
       if (Number.isInteger(limits.maxTurnsPerSession)) {
         turnsRemaining = limits.maxTurnsPerSession;
       }
       const maxDur = Number(limits.maxSessionDurationMs) || DEFAULT_MAX_SESSION_DURATION_MS;
       const currentNow = Number(now());
       const baseNow = Number.isFinite(currentNow) ? currentNow : Date.now();
-      activeSessionId = `gemini-live-${sessionToken}`;
-      activeSessionExpiresAt = Math.floor(baseNow + Math.max(1000, maxDur));
+      activeSessionId = typeof msg.sessionId === 'string' && /^gl_[0-9a-f]{32}$/.test(msg.sessionId)
+        ? msg.sessionId : `gemini-live-${sessionToken}`;
+      const sessionDeadline = Math.floor(baseNow + Math.max(1000, maxDur));
+      // New relays can send the signed Access deadline in epoch milliseconds.
+      // Older relays are bounded by their advertised maximum session length.
+      activeSessionExpiresAt = Number.isFinite(msg.accessExpiresAt)
+        ? Math.min(sessionDeadline, msg.accessExpiresAt) : sessionDeadline;
       return;
     }
     if (msg.type === 'listening') {
+      if (activeOwnerTurn?.serverTurnId && msg.turnId !== activeOwnerTurn.serverTurnId) {
+        clearActiveOwnerTurn();
+      }
+      if (activeOwnerTurn && typeof msg.turnId === 'string' && msg.turnId &&
+          msg.turnId !== lastServerTurnId && !activeOwnerTurn.serverTurnId) {
+        activeOwnerTurn.serverTurnId = msg.turnId;
+        lastServerTurnId = msg.turnId;
+      }
       if (Number.isInteger(msg.turnsRemaining)) {
         turnsRemaining = msg.turnsRemaining;
       }
@@ -1358,6 +1515,14 @@ export function createTeslaMonGeminiLiveClient({
       } else if (holding) {
         setState('listening', 'Listening… release to send.');
       }
+      return;
+    }
+    if (msg.type === 'action_confirm_request') {
+      receiveActionConfirmation(msg);
+      return;
+    }
+    if (msg.type === 'action_confirm_resolved') {
+      if (pendingAction?.token === msg.token) clearActionConfirmation();
       return;
     }
     if (msg.type === 'responding') {
@@ -1391,6 +1556,7 @@ export function createTeslaMonGeminiLiveClient({
           activeOwnerTurn.socket === ws &&
           activeOwnerTurn.sessionToken === sessionToken &&
           activeOwnerTurn.sessionId === activeSessionId &&
+          (!msg.turnId || msg.turnId === activeOwnerTurn.serverTurnId) &&
           wsReady &&
           ws &&
           ws.readyState === 1 &&
@@ -1416,6 +1582,8 @@ export function createTeslaMonGeminiLiveClient({
       return;
     }
     if (msg.type === 'turn_complete') {
+      if (activeOwnerTurn?.serverTurnId && msg.turnId !== activeOwnerTurn.serverTurnId) return;
+      if (msg.turnId && !activeOwnerTurn?.serverTurnId) return;
       awaitingTurnComplete = false;
       if (Number.isInteger(msg.turnsRemaining)) {
         turnsRemaining = msg.turnsRemaining;
@@ -1447,15 +1615,18 @@ export function createTeslaMonGeminiLiveClient({
           .filter(Boolean)
           .join(' ')
           .slice(0, MAX_TRANSCRIPT_CHARS);
-        if (text) {
+        if (text && Number(now()) < activeSessionExpiresAt) {
           try {
             onOwnerTurnComplete({
+              role: 'user',
+              finalized: true,
               text,
               turnId: completedTurn.turnId,
               sessionId: completedTurn.sessionId,
               accessExpiresAt: activeSessionExpiresAt,
               mode: sessionMode,
               googleSearch: activeGoogleSearch,
+              privateTools: activePrivateTools,
             });
           } catch {}
         }
@@ -1467,6 +1638,17 @@ export function createTeslaMonGeminiLiveClient({
         } else {
           setState('ready', 'Ready · hold to talk again or tap Stop.');
         }
+      }
+      return;
+    }
+    if (msg.type === 'interaction_status') {
+      // Gemini 4 can pause between tool updates. IDLE is not turn_complete.
+      if (model === GEMINI_LIVE_MODEL_4 && activeOwnerTurn &&
+          typeof msg.status === 'string' && msg.status.toLowerCase() === 'in_progress' &&
+          (sessionMode === 'handsfree' || awaitingTurnComplete)) {
+        if (sessionMode === 'handsfree') muteHandsFreeUplink();
+        awaitingTurnComplete = true;
+        setState('responding', 'Gemini Live is working…');
       }
       return;
     }
@@ -1491,18 +1673,30 @@ export function createTeslaMonGeminiLiveClient({
 
   async function ensureSession({
     mode: requestedMode = 'ptt',
-    googleSearch: requestedGoogleSearch = googleSearchEnabled,
   } = {}) {
     const normalizedMode = requestedMode === 'handsfree' ? 'handsfree' : 'ptt';
-    const wantSearch = Boolean(requestedGoogleSearch);
+    const choice = selectedSessionChoice();
+    const wantPrivate = choice === 'private' && capabilities.privateToolsAvailable;
+    const wantSearch = !wantPrivate && choice === 'search' && capabilities.privateToolsProtocol && capabilities.googleSearchAvailable;
+    const explicitToolSelection = capabilities.privateToolsProtocol;
+    const matchesSessionOptions = payload => {
+      if (payload.mode !== undefined && payload.mode !== normalizedMode) return false;
+      if (explicitToolSelection) {
+        return payload.googleSearch === wantSearch && payload.privateTools === wantPrivate;
+      }
+      // Older conversation relays omit tool flags. An explicit grant of
+      // either tool would contradict the conversation-only request.
+      return (payload.googleSearch === undefined || payload.googleSearch === false) &&
+        (payload.privateTools === undefined || payload.privateTools === false);
+    };
 
     if (ws && wsReady && ws.readyState === 1) {
-      if (sessionMode === normalizedMode && activeGoogleSearch === wantSearch) return true;
+      if (sessionMode === normalizedMode && activeGoogleSearch === wantSearch && activePrivateTools === wantPrivate) return true;
       sessionToken++;
       closeSocket(true);
     }
     if (connectPromise) {
-      if (connectingMode === normalizedMode && connectingGoogleSearch === wantSearch) {
+      if (connectingMode === normalizedMode) {
         return connectPromise;
       }
       sessionToken++;
@@ -1515,9 +1709,7 @@ export function createTeslaMonGeminiLiveClient({
 
     const token = ++sessionToken;
     connectingMode = normalizedMode;
-    connectingGoogleSearch = wantSearch;
     sessionMode = normalizedMode;
-    activeGoogleSearch = wantSearch;
     setState(
       'connecting',
       normalizedMode === 'handsfree'
@@ -1526,8 +1718,15 @@ export function createTeslaMonGeminiLiveClient({
     );
 
     const requestBody = { parkedAcknowledged: true };
+    // Private-tool relays can default to private on omission. Older relays
+    // reject the field, so require the advertisement and verify both echoes.
+    if (explicitToolSelection) requestBody.privateTools = wantPrivate;
     if (normalizedMode !== 'ptt') requestBody.mode = normalizedMode;
     if (wantSearch) requestBody.googleSearch = true;
+    if (capabilities.models.includes(model)) requestBody.model = model;
+    if (model === GEMINI_LIVE_MODEL_4 && capabilities.thinkingLevels.includes(thinkingLevel)) {
+      requestBody.thinkingLevel = thinkingLevel;
+    }
 
     let pendingConnect;
     pendingConnect = (async () => {
@@ -1552,10 +1751,18 @@ export function createTeslaMonGeminiLiveClient({
         }
 
         if (token !== sessionToken || disposed || !parkedAcknowledged) return false;
-        if (!response?.ok || payload?.status !== 'ok' || typeof payload?.ticket !== 'string' || typeof payload?.socketPath !== 'string') {
+        if (!response?.ok || payload?.status !== 'ok' || typeof payload?.ticket !== 'string' || payload.socketPath !== LIVE_SOCKET_PATH) {
           sessionMode = null;
           activeGoogleSearch = false;
+          activePrivateTools = false;
           reportError(payload?.code || 'upstream_connect_failed');
+          return false;
+        }
+        if (!matchesSessionOptions(payload)) {
+          sessionMode = null;
+          activeGoogleSearch = false;
+          activePrivateTools = false;
+          reportError('session_options_mismatch');
           return false;
         }
         if (payload.limits && typeof payload.limits === 'object') {
@@ -1564,13 +1771,10 @@ export function createTeslaMonGeminiLiveClient({
         if (payload.mode === 'ptt' || payload.mode === 'handsfree') {
           sessionMode = payload.mode;
         }
-        if (typeof payload.googleSearch === 'boolean') {
-          activeGoogleSearch = payload.googleSearch;
-        }
 
         const proto = locationObj?.protocol === 'http:' ? 'ws:' : 'wss:';
         const host = locationObj?.host || 'stream.ameshalex.com';
-        const wsUrl = `${proto}//${host}${payload.socketPath}`;
+        const wsUrl = `${proto}//${host}${LIVE_SOCKET_PATH}`;
 
         return await new Promise((resolve) => {
           let settled = false;
@@ -1581,7 +1785,6 @@ export function createTeslaMonGeminiLiveClient({
             if (token === sessionToken) {
               connectTimer = clearTimer(connectTimer);
               connectingMode = null;
-              connectingGoogleSearch = false;
             }
             if (abortConnect === cancelThisConnect) {
               abortConnect = null;
@@ -1646,6 +1849,14 @@ export function createTeslaMonGeminiLiveClient({
               let parsed;
               try { parsed = JSON.parse(data); } catch { return; }
               if (!wsReady && parsed?.type === 'ready') {
+                if (!matchesSessionOptions(parsed)) {
+                  invalidatePress({ flush: false });
+                  closeSocket(true);
+                  reportError('session_options_mismatch');
+                  finishHandsFreeRun(false);
+                  finish(false);
+                  return;
+                }
                 wsReady = true;
                 handleServerMessage(parsed);
                 if (state === 'connecting') {
@@ -1664,9 +1875,10 @@ export function createTeslaMonGeminiLiveClient({
                 finish(false);
                 return;
               }
-              handleServerMessage(parsed);
+              if (wsReady && parsed?.type !== 'ready') handleServerMessage(parsed);
               return;
             }
+            if (!wsReady) return;
             if (data instanceof ArrayBuffer) {
               if (sessionMode === 'handsfree' && state === 'listening') {
                 muteHandsFreeUplink();
@@ -1725,7 +1937,6 @@ export function createTeslaMonGeminiLiveClient({
         if (connectPromise === pendingConnect) {
           connectPromise = null;
           connectingMode = null;
-          connectingGoogleSearch = false;
         }
       }
     })();
@@ -1805,7 +2016,7 @@ export function createTeslaMonGeminiLiveClient({
     capture = owner;
     attachTrackDisconnectListeners(owner);
 
-    const connected = await ensureSession({ mode: 'ptt', googleSearch: googleSearchEnabled });
+    const connected = await ensureSession({ mode: 'ptt' });
     if (!connected || !isCurrentPress() || !isStartAllowed() || capture !== owner || !wsReady || !ws || ws.readyState !== 1) {
       cleanupPressOwner(owner, token);
       return false;
@@ -2017,7 +2228,7 @@ export function createTeslaMonGeminiLiveClient({
       }
     };
 
-    const connected = await ensureSession({ mode: 'handsfree', googleSearch: googleSearchEnabled });
+    const connected = await ensureSession({ mode: 'handsfree' });
     if (!connected || !isCurrentHandsFree() || !isStartAllowed() || !wsReady || !ws || ws.readyState !== 1) {
       failHandsFreeSetup();
       return await runDone;
@@ -2125,15 +2336,45 @@ export function createTeslaMonGeminiLiveClient({
     return true;
   }
 
-  function setGoogleSearchEnabled(value) {
-    const next = Boolean(value);
-    if (googleSearchEnabled === next) return;
-    googleSearchEnabled = next;
-    if ((ws || connectPromise) && activeGoogleSearch !== next) {
-      stop(defaultIdleDetail());
-      return;
+  function settingsChanged() {
+    if (holding || handsFreeRun || ws || connectPromise || capture || player.playing) {
+      stop('Gemini Live settings changed. Start a new session to apply them.');
+    } else {
+      setState(state, detail);
     }
-    setState(state, detail);
+  }
+
+  function setCapabilities(nextCapabilities) {
+    const next = normalizeGeminiLiveCapabilities(nextCapabilities);
+    const previous = capabilities;
+    capabilities = next;
+    if (!next.models.includes(modelPreference)) modelPreference = null;
+    model = modelPreference || next.defaultModel;
+    if (model !== GEMINI_LIVE_MODEL_4 || !next.thinkingLevels.includes(thinkingPreference)) thinkingPreference = null;
+    thinkingLevel = thinkingPreference || (model === next.defaultModel ? next.defaultThinkingLevel : 'off');
+    if (JSON.stringify(previous) !== JSON.stringify(next)) settingsChanged();
+  }
+
+  function setModel(next) {
+    if (!capabilities.models.includes(next)) return false;
+    modelPreference = next;
+    if (model !== next) {
+      model = next;
+      thinkingPreference = null;
+      thinkingLevel = model === capabilities.defaultModel ? capabilities.defaultThinkingLevel : 'off';
+      settingsChanged();
+    }
+    return true;
+  }
+
+  function setThinkingLevel(next) {
+    if (model !== GEMINI_LIVE_MODEL_4 || !capabilities.thinkingLevels.includes(next)) return false;
+    thinkingPreference = next;
+    if (thinkingLevel !== next) {
+      thinkingLevel = next;
+      settingsChanged();
+    }
+    return true;
   }
 
   function setParkedAcknowledged(value) {
@@ -2176,23 +2417,33 @@ export function createTeslaMonGeminiLiveClient({
     targetChanged: () => stop({ resetMode: true }),
     setParkedAcknowledged,
     setMode,
-    setGoogleSearchEnabled,
+    setCapabilities,
+    setModel,
+    setThinkingLevel,
+    answerActionConfirmation,
     canClaimLocalWake,
     onLocalWake,
     dispose,
     isWakeInhibited,
     get state() { return state; },
     get detail() { return detail; },
-    get connected() { return wsReady; },
+    get connected() { return wsReady && ws?.readyState === 1; },
     get parkedAcknowledged() { return parkedAcknowledged; },
     get holding() { return holding; },
     get playing() { return player.playing; },
     get mode() { return mode; },
     get sessionMode() { return sessionMode; },
     get handsFreeActive() { return Boolean(handsFreeRun); },
-    get googleSearchEnabled() { return googleSearchEnabled; },
+    get sessionChoice() { return selectedSessionChoice(); },
     get activeGoogleSearch() { return activeGoogleSearch; },
+    get activePrivateTools() { return activePrivateTools; },
+    get activePlayback() { return activePlayback; },
+    get activeFullscreen() { return activeFullscreen; },
     get sessionId() { return wsReady ? activeSessionId : null; },
     get accessExpiresAt() { return wsReady ? activeSessionExpiresAt : 0; },
+    get model() { return model; },
+    get thinkingLevel() { return thinkingLevel; },
+    get supportedModels() { return capabilities.models; },
+    get supportedThinkingLevels() { return capabilities.thinkingLevels; },
   });
 }
