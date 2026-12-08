@@ -41,20 +41,25 @@ This document describes the separate, opt-in **Gemini 3.8 Live** push-to-talk (P
   - Browser input: PCM16 little-endian mono at **16 kHz** (`audio/pcm;rate=16000`) via `teslamon-gemini-live-worklet.js` (with ScriptProcessor resampler fallback).
   - Model output: PCM16 little-endian mono at **24 kHz** decoded from Gemini Live binary JSON `serverContent.modelTurn.parts[].inlineData` frames and played via Web Audio.
 
-## Safe Opt-In Configuration (Mac Server Only)
+## Credential Setup and Migration
 
 The feature is **disabled by default** (`TESLAMON_GEMINI_LIVE_ENABLED` unset or not `"1"`).
 
-### 1. Store the Gemini API key strictly on the Mac server
+### 1. Provision the shared credential on the Mac server
 
-Never commit, store in browser code, pass in URLs, or paste the key into logs/screenshots. Choose one of the two runtime-only sources:
+On macOS, Gemini Live and Gemini Command STT both use `~/Library/Application Support/YTStreamerSecrets/gemini.key` in the server account's registered home directory. Keep that directory outside the repository, deployment directory, and public files. The key is **plaintext**, readable by processes running as that account and by root. Exclude the directory from unencrypted backups.
 
-- **Recommended (macOS Keychain)**: store a generic password under service `teslamon-gemini-live` in the Mac server user's login keychain:
-  ```sh
-  security add-generic-password -U -a "$USER" -s "teslamon-gemini-live" -w
-  ```
-  The server reads this lazily via `/usr/bin/security find-generic-password -s teslamon-gemini-live -w` **only** when an authenticated WebSocket session starts, and sends it upstream exclusively in the `x-goog-api-key` WebSocket handshake header (never in the URL).
-- **Alternative (environment override)**: set `TESLAMON_GEMINI_LIVE_API_KEY` in the Mac server's private launchd environment. If set, it takes precedence over Keychain.
+Run the provisioner from the project root in Terminal, as the account running YT Streamer, without `sudo`:
+
+```sh
+python3 -IS webapp/src/lib/teslamon-gemini-credential.py provision
+```
+
+Use an installed Python 3 from Apple Command Line Tools or Homebrew. The relay uses the installed interpreter directly under `/Library/Developer/CommandLineTools/usr/bin`, `/opt/homebrew/bin`, or `/usr/local/bin`. The script prompts once with echo disabled and writes or atomically replaces the key. The secret directory requires mode `0700` and the file requires mode `0600`. Both must be owned by the server account and free of extended ACLs. A symlink in the path or a linked key file is rejected. The script expects the account's `Library/Application Support` directory to exist. Keep the key out of arguments, shell history, logs, screenshots, and browser code.
+
+For migration, provision the file before running the updated Mac relay. Remove `TESLAMON_GEMINI_LIVE_API_KEY` and `TESLAMON_GEMINI_COMMAND_STT_API_KEY` from the Mac service environment during the authorized migration. Both variables are ignored on macOS, and the previous Keychain item is never read or migrated automatically. Missing, unsafe, or invalid files produce `api_key_unavailable`. Both relays read the file only after successful WebSocket ticket redemption and send the key upstream in the `x-goog-api-key` handshake header. Rotation uses the same provisioner and takes effect on new authenticated sessions.
+
+On non-Mac hosts with intentionally enabled Gemini relays, Live still reads `TESLAMON_GEMINI_LIVE_API_KEY`. Command STT reads `TESLAMON_GEMINI_COMMAND_STT_API_KEY` first and uses `TESLAMON_GEMINI_LIVE_API_KEY` if the dedicated variable is unset or blank. Keep those variables in the private service environment.
 
 ### 2. Enable the feature flag
 
@@ -76,7 +81,9 @@ Run inside `webapp/` (uses deterministic local loopback mocks only — never rea
 
 ```sh
 npm run check
-node --test test/teslamon-gemini-live-server.test.mjs test/teslamon-gemini-live-client.test.mjs
+node --test test/teslamon-gemini-live-server.test.mjs test/teslamon-gemini-live-client.test.mjs test/teslamon-voice-modes.test.mjs
+# macOS only. Uses fake keys and disposable fixtures inside webapp/.
+python3 -ISB test/teslamon-gemini-credential-mac.py
 npm test
 node scripts/mobile-player-browser-check.mjs
 ```

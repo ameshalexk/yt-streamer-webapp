@@ -6,22 +6,22 @@
 // - Separate from the parked-only Gemini 3.8 Live conversation feature.
 // - No public relay or token endpoint: session tickets require the existing
 //   Cloudflare Access JWT + pinned same-origin POST verification.
-// - API secret stays strictly on the server via the narrowly scoped runtime
-//   loader (env override or macOS Keychain service "teslamon-gemini-live"),
-//   loaded lazily at authenticated WebSocket session start only.
-// - Never transmitted to browsers, URLs, logs, errors, or persistent storage.
+// - API key is loaded server-side only after ticket redemption, from the shared
+//   owner-only file on macOS or the explicit runtime env on other platforms.
+// - Never transmitted to browsers, URLs, logs, or errors.
 // - One dedicated WebSocket per bounded command; never receives wake monitoring
 //   or idle audio; zero tools or server actions; fails closed on toolCall.
 // - Diagnostics emit only bounded metadata (never audio, transcripts, tokens,
 //   tickets, API keys, or identities).
 import { randomBytes } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
+import { GEMINI_API_KEY_PATTERN, loadGeminiCommandSttApiKey } from "./teslamon-gemini-credential.js";
 import {
-  TESLAMON_GEMINI_LIVE_KEYCHAIN_SERVICE,
   TESLAMON_GEMINI_LIVE_UPSTREAM_URL,
-  loadGeminiLiveApiKey,
   parseGeminiLiveFrame,
 } from "./teslamon-gemini-live.js";
+
+export { loadGeminiCommandSttApiKey };
 
 export const TESLAMON_GEMINI_COMMAND_STT_SOCKET = "/api/teslamon/gemini-command-stt";
 export const TESLAMON_GEMINI_COMMAND_STT_SUBPROTOCOL = "teslamon-gemini-command-stt.v1";
@@ -31,7 +31,6 @@ export const TESLAMON_GEMINI_COMMAND_STT_INPUT_RATE = 16000;
 
 const DEFAULT_ORIGIN = "https://stream.ameshalex.com";
 const TICKET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
-const API_KEY_PATTERN = /^[\x21-\x7e]{10,512}$/;
 const REJECT_TEXT = Object.freeze({
   401: "Unauthorized",
   403: "Forbidden",
@@ -68,37 +67,6 @@ function isPlainObject(value) {
 function exactKeys(obj, sortedExpected) {
   const keys = Object.keys(obj).sort();
   return keys.length === sortedExpected.length && keys.every((k, i) => k === sortedExpected[i]);
-}
-
-/**
- * Narrowly scoped runtime Gemini API key loader for command STT:
- * 1) TESLAMON_GEMINI_COMMAND_STT_API_KEY env override (if explicitly set)
- * 2) Existing loadGeminiLiveApiKey() (TESLAMON_GEMINI_LIVE_API_KEY or macOS Keychain)
- * Never reads broad env vars or arbitrary files, and never exposes secret values.
- */
-export async function loadGeminiCommandSttApiKey({
-  env = process.env,
-  platform = process.platform,
-  execFileFn,
-  keychainService = TESLAMON_GEMINI_LIVE_KEYCHAIN_SERVICE,
-  timeoutMs = 2500,
-} = {}) {
-  const dedicatedEnv = typeof env?.TESLAMON_GEMINI_COMMAND_STT_API_KEY === "string"
-    ? env.TESLAMON_GEMINI_COMMAND_STT_API_KEY.trim()
-    : "";
-  if (dedicatedEnv) {
-    if (!API_KEY_PATTERN.test(dedicatedEnv)) {
-      throw Object.assign(new Error("api_key_invalid"), { code: "api_key_invalid" });
-    }
-    return { key: dedicatedEnv, source: "env" };
-  }
-  return loadGeminiLiveApiKey({
-    env,
-    platform,
-    ...(execFileFn ? { execFileFn } : {}),
-    keychainService,
-    timeoutMs,
-  });
 }
 
 /**
@@ -515,7 +483,7 @@ export function createTeslaMonGeminiCommandSttRelay({
       try {
         const loaded = await keyProvider();
         apiKey = typeof loaded === "string" ? loaded.trim() : String(loaded?.key || "").trim();
-        if (!API_KEY_PATTERN.test(apiKey)) {
+        if (!GEMINI_API_KEY_PATTERN.test(apiKey)) {
           throw Object.assign(new Error("api_key_invalid"), { code: "api_key_invalid" });
         }
       } catch (error) {

@@ -4,11 +4,10 @@ import http from "node:http";
 import os from "node:os";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
 import {
-  TESLAMON_GEMINI_LIVE_KEYCHAIN_SERVICE,
   TESLAMON_GEMINI_LIVE_MODEL,
   TESLAMON_GEMINI_LIVE_SOCKET,
   TESLAMON_GEMINI_LIVE_SUBPROTOCOL,
@@ -18,6 +17,12 @@ import {
   loadGeminiLiveApiKey,
   parseGeminiLiveFrame,
 } from "../src/lib/teslamon-gemini-live.js";
+import {
+  TESLAMON_GEMINI_COMMAND_STT_SOCKET,
+  TESLAMON_GEMINI_COMMAND_STT_SUBPROTOCOL,
+  createTeslaMonGeminiCommandSttRelay,
+  loadGeminiCommandSttApiKey,
+} from "../src/lib/teslamon-gemini-command-stt.js";
 import { startProductionMediaRelay } from "../src/lib/ai-media-agent-production-relay.js";
 
 const ORIGIN = "https://stream.ameshalex.com";
@@ -217,47 +222,149 @@ function collectMessages(ws) {
   };
 }
 
-test("loadGeminiLiveApiKey prefers env override, uses mocked macOS Keychain fallback, and never leaks secrets", async () => {
-  let keychainCalls = 0;
-  const fromEnv = await loadGeminiLiveApiKey({
-    env: { TESLAMON_GEMINI_LIVE_API_KEY: `  ${FAKE_KEY}\n` },
-    platform: "darwin",
-    execFileFn: async () => { keychainCalls++; return "should-not-be-called"; },
+test("both Gemini loaders use only the Mac file and preserve non-Mac env precedence", async () => {
+  const legacyKey = "legacy-fake-gemini-key";
+  const env = {
+    TESLAMON_GEMINI_LIVE_API_KEY: `  ${legacyKey}\n`,
+    TESLAMON_GEMINI_COMMAND_STT_API_KEY: FAKE_KEY,
+  };
+  for (const loader of [loadGeminiLiveApiKey, loadGeminiCommandSttApiKey]) {
+    const options = { env, platform: "darwin", readMacKey: async () => `${FAKE_KEY}\n` };
+    assert.deepEqual(await loader(options), { key: FAKE_KEY, source: "file" });
+    await assert.rejects(
+      loader({ ...options, readMacKey: async () => { throw new Error("private file detail"); } }),
+      { code: "api_key_unavailable", message: "api_key_unavailable" },
+    );
+    await assert.rejects(
+      loader({ ...options, readMacKey: async () => ` ${FAKE_KEY}` }),
+      { code: "api_key_unavailable" },
+    );
+  }
+
+  const nonMac = {
+    platform: "linux",
+    env,
+    readMacKey: () => assert.fail("Non-Mac loader read a Mac file"),
+  };
+  assert.deepEqual(await loadGeminiLiveApiKey(nonMac), { key: legacyKey, source: "env" });
+  assert.deepEqual(await loadGeminiCommandSttApiKey(nonMac), { key: FAKE_KEY, source: "env" });
+  assert.deepEqual(await loadGeminiCommandSttApiKey({
+    ...nonMac, env: { TESLAMON_GEMINI_LIVE_API_KEY: legacyKey },
+  }), { key: legacyKey, source: "env" });
+  await assert.rejects(loadGeminiLiveApiKey({ ...nonMac, env: {} }), { code: "api_key_unavailable" });
+  await assert.rejects(loadGeminiCommandSttApiKey({
+    ...nonMac, env: { ...env, TESLAMON_GEMINI_COMMAND_STT_API_KEY: "invalid" },
+  }), { code: "api_key_invalid" });
+});
+
+test("both Gemini relays authenticate before loading the shared Mac key, including after restart", async (t) => {
+  class MockSocket extends EventEmitter {
+    readyState = WebSocket.OPEN;
+    bufferedAmount = 0;
+    outgoing = [];
+
+    send(raw) { this.outgoing.push(JSON.parse(String(raw))); }
+    receive(body) { this.emit("message", Buffer.from(JSON.stringify(body)), false); }
+    close(code, reason) {
+      this.readyState = WebSocket.CLOSED;
+      this.closeReason = reason;
+      this.emit("close", code, reason);
+    }
+    terminate() { this.close(); }
+  }
+
+  // Exercise each upgrade handler with an in-memory WebSocket transport.
+  t.mock.method(WebSocketServer.prototype, "handleUpgrade", (_req, socket, _head, connected) => {
+    connected(socket.ws);
   });
-  assert.deepEqual(fromEnv, { key: FAKE_KEY, source: "env" });
-  assert.equal(keychainCalls, 0);
+  const principal = { issuer: ISSUER, subject: "mock", expires_at: Date.now() + 60_000 };
+  const upstreamUrl = "ws://mock.local/gemini";
+  const env = {
+    TESLAMON_GEMINI_LIVE_API_KEY: "unwanted-legacy-live-key",
+    TESLAMON_GEMINI_COMMAND_STT_API_KEY: "unwanted-legacy-command-key",
+  };
+  for (const commandStt of [false, true]) {
+    const createRelay = commandStt ? createTeslaMonGeminiCommandSttRelay : createTeslaMonGeminiLiveRelay;
+    const loadKey = commandStt ? loadGeminiCommandSttApiKey : loadGeminiLiveApiKey;
+    const url = commandStt ? TESLAMON_GEMINI_COMMAND_STT_SOCKET : TESLAMON_GEMINI_LIVE_SOCKET;
+    const protocol = commandStt ? TESLAMON_GEMINI_COMMAND_STT_SUBPROTOCOL : TESLAMON_GEMINI_LIVE_SUBPROTOCOL;
+    const body = commandStt ? { mode: "wake", parked: true } : { parkedAcknowledged: true };
+    const missingPark = commandStt ? { mode: "wake", parked: false } : { parkedAcknowledged: false };
+    const auth = (ticket) => ({ type: "auth", ticket, ...(commandStt ? {} : { parkedAcknowledged: true }) });
+    const server = new EventEmitter();
+    const upgrade = (origin = ORIGIN) => {
+      const socket = { ws: new MockSocket(), end: t.mock.fn() };
+      server.emit("upgrade", {
+        url, headers: { origin, upgrade: "websocket", "sec-websocket-protocol": protocol },
+      }, socket, Buffer.alloc(0));
+      return socket;
+    };
 
-  let seenCall = null;
-  const fromKeychain = await loadGeminiLiveApiKey({
-    env: {},
-    platform: "darwin",
-    execFileFn: async (bin, args, opts) => {
-      seenCall = { bin, args, opts };
-      return `${FAKE_KEY}\n`;
-    },
-  });
-  assert.deepEqual(fromKeychain, { key: FAKE_KEY, source: "keychain" });
-  assert.equal(seenCall.bin, "/usr/bin/security");
-  assert.deepEqual(seenCall.args, ["find-generic-password", "-s", TESLAMON_GEMINI_LIVE_KEYCHAIN_SERVICE, "-w"]);
+    let priorTicket;
+    for (const state of ["start", "restart", "missing", "off"]) {
+      const enabled = state !== "off";
+      const readMacKey = t.mock.fn(async () => {
+        if (state === "missing") throw new Error("mock credential read error");
+        return FAKE_KEY;
+      });
+      const connect = t.mock.fn(() => {
+        const upstream = new MockSocket();
+        queueMicrotask(() => {
+          upstream.emit("open");
+          upstream.receive({ setupComplete: {} });
+        });
+        return upstream;
+      });
+      const relay = createRelay({
+        enabled, upstreamUrl, webSocketFactory: connect, onDiagnostic() {},
+        keyProvider: () => loadKey({ env, platform: "darwin", readMacKey }),
+      });
+      relay.attach(server);
+      try {
+        assert.equal(readMacKey.mock.callCount(), 0);
+        const ticket = (request, identity = principal) =>
+          relay.createSessionTicket({ body: request, principal: identity });
+        if (!enabled) {
+          assert.equal(ticket(body).status, 503);
+          assert.match(upgrade().end.mock.calls[0].arguments[0], /HTTP\/1.1 503/);
+          assert.equal(readMacKey.mock.callCount(), 0);
+          assert.equal(connect.mock.callCount(), 0);
+          continue;
+        }
+        assert.equal(ticket(body, null).status, 401);
+        assert.equal(ticket(missingPark).status, 400);
+        if (commandStt) assert.equal(ticket({}).status, 200);
+        assert.match(upgrade("https://wrong.example").end.mock.calls[0].arguments[0], /HTTP\/1.1 403/);
+        const denied = upgrade().ws;
+        denied.receive(auth(priorTicket ?? "invalid"));
+        assert.equal(denied.readyState, WebSocket.CLOSED);
+        const permit = ticket(body);
+        assert.equal(permit.status, 200);
+        assert.equal(JSON.stringify(permit.body).includes(FAKE_KEY), false);
+        assert.equal(readMacKey.mock.callCount(), 0);
+        assert.equal(connect.mock.callCount(), 0);
 
-  await assert.rejects(
-    () => loadGeminiLiveApiKey({ env: {}, platform: "linux", execFileFn: async () => { throw new Error("should not call"); } }),
-    (err) => err.code === "api_key_unavailable",
-  );
-
-  await assert.rejects(
-    () => loadGeminiLiveApiKey({ env: { TESLAMON_GEMINI_LIVE_API_KEY: "bad\nkey with spaces" }, platform: "darwin" }),
-    (err) => err.code === "api_key_invalid" && !String(err.message).includes("bad"),
-  );
-
-  await assert.rejects(
-    () => loadGeminiLiveApiKey({
-      env: {},
-      platform: "darwin",
-      execFileFn: async () => { throw new Error("security: secret-stderr-detail"); },
-    }),
-    (err) => err.code === "api_key_unavailable" && !String(err.message).includes("secret-stderr-detail"),
-  );
+        priorTicket = permit.body.ticket;
+        const client = upgrade().ws;
+        client.receive(auth(priorTicket));
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(readMacKey.mock.callCount(), 1);
+        if (state === "missing") {
+          assert.equal(client.closeReason, "api_key_unavailable");
+          assert.equal(connect.mock.callCount(), 0);
+          continue;
+        }
+        assert.equal(connect.mock.callCount(), 1);
+        const [target, options] = connect.mock.calls[0].arguments;
+        assert.equal(target, upstreamUrl);
+        assert.deepEqual(options.headers, { "x-goog-api-key": FAKE_KEY });
+        assert.ok(client.outgoing.some((message) => message.type === "ready"));
+        assert.equal(JSON.stringify(client.outgoing).includes(FAKE_KEY), false);
+      } finally {
+        relay.close(server);
+      }
+    }
+  }
 });
 
 test("buildGeminiLiveSetupMessage targets models/gemini-3.8-live with AUDIO output, manual VAD, and zero tools", () => {
