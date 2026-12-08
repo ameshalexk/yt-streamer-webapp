@@ -306,11 +306,16 @@ function commitSeek(value) {
   if (!audio.seeking && Math.abs(audio.currentTime - target) < 0.001) return;
   // Record ownership at the gesture, before a late seek completion can run.
   claimProgress();
+  const wasFinished = finished || endedHandled;
   blockedTarget = undefined;
   finished = false;
   endedHandled = false;
   requestedSeek = target;
   audio.currentTime = target;
+  if (wasFinished && !wantPlaying) {
+    status.textContent = "Paused";
+    showPlayAction(target > 0 ? "Resume" : "Play");
+  }
   renderTime(target);
   scheduleStall();
 }
