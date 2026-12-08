@@ -97,7 +97,7 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
     }
     const button=event.target.closest?.('button,select');
     if(event.key==='Tab'){
-      const stops=[root,...root.querySelectorAll('.tmcp-choices button:not([hidden]), .tmcp-actions button:not([hidden]), .ta-voice-controls button:not([hidden]):not(:disabled), .ta-voice-controls select')]
+      const stops=[root,...root.querySelectorAll('button:not(:disabled), select:not(:disabled)')]
         .filter(node=>!node.closest('[hidden]'));
       const index=stops.indexOf(doc.activeElement);
       const next=(index+(event.shiftKey?-1:1)+stops.length)%stops.length;
