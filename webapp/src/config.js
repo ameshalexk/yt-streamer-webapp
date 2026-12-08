@@ -97,7 +97,7 @@ export const config = {
   // with optional thinking) in TeslaMon. Disabled by default; API secret is loaded
   // lazily at runtime only. Optional HA/Tesla/Obsidian tools and same-tab
   // playback/fullscreen gates are strictly default-off and require explicit opt-in
-  // plus normalized owner issuer + subject.
+  // plus an exact Access owner email or an explicit owner subject and issuer.
   teslamonGeminiLive: {
     enabled: process.env.TESLAMON_GEMINI_LIVE_ENABLED === "1",
     googleSearchEnabled: process.env.TESLAMON_GEMINI_LIVE_GOOGLE_SEARCH !== "0",

@@ -6,6 +6,14 @@ import {randomUUID} from "node:crypto";
 import {verifyAccessJwt} from "./ai-media-agent-remote-authorization.js";
 import {AuthenticatedBrowserRegistrationRegistry} from "./ai-media-agent-browser-registration.js";
 
+// Keep signed identity claims out of the generic HTTP principal and JSON.
+// Only the exact object created by authenticateHttp can prove this match.
+const verifiedApplicationEmails=new WeakMap();
+const accessUserSubject=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export function matchesVerifiedAccessEmail(principal,email,issuer){
+  return typeof email==="string"&&principal?.issuer===issuer&&verifiedApplicationEmails.get(principal)===email;
+}
+
 const deny=(code='unknown')=>{
   const error=Error('trusted_browser_denied');
   error.authCode=code;
@@ -45,8 +53,10 @@ export class TrustedBrowserRegistrationFlow {
     // the browser Origin unchanged. Require the pinned public Origin and
     // Cloudflare-signed app JWT instead of equating these different hosts.
     if(h["sec-fetch-site"] && h["sec-fetch-site"]!=="same-origin")deny('fetch_site');
-    const {identity,expiresAt}=await this.#verifyIdentity(h);
-    return {subject:identity.subject,issuer:identity.issuer,expires_at:expiresAt};
+    const {identity,expiresAt,applicationEmail}=await this.#verifyIdentity(h);
+    const principal=Object.freeze({subject:identity.subject,issuer:identity.issuer,expires_at:expiresAt});
+    if(applicationEmail!==null)verifiedApplicationEmails.set(principal,applicationEmail);
+    return principal;
   }
   async connect(req){
     const h=req?.headers;
@@ -73,7 +83,7 @@ export class TrustedBrowserRegistrationFlow {
     // a present but invalid assertion to a cookie supplied by the browser.
     const jwt=header||cookie;
     if(!jwt)deny('no_signed_jwt');
-    let identity,expiresAt;
+    let identity,expiresAt,applicationEmail=null;
     try{
       let jwks=await this.#jwks.get();
       const verifyCurrent=keys=>verifyAccessJwt(jwt,{jwks:keys,
@@ -110,6 +120,15 @@ export class TrustedBrowserRegistrationFlow {
       expiresAt=body.exp*1000;
       if((this.#subjects&&!this.#subjects.has(identity.subject))||!Number.isSafeInteger(expiresAt)
          ||expiresAt<=this.#now())deny();
+      // Access's native IdP application token carries the verified email and
+      // account user UUID. Reject service and certificate identity markers.
+      if(body.type==="app"&&identity.subject.length===36&&accessUserSubject.test(identity.subject)&&
+         typeof body.email==="string"&&
+         (body.email_verified===undefined||body.email_verified===true)&&
+         body.common_name===undefined&&body.service_token_id===undefined&&
+         (body.service_token_status===undefined||body.service_token_status===false)){
+        applicationEmail=body.email;
+      }
     }catch(error){
       if(error?.authCode)throw error;
       let code='verification_failed';
@@ -128,7 +147,7 @@ export class TrustedBrowserRegistrationFlow {
       }catch {code='token_parse_or_jwks';}
       deny(code);
     }
-    return {identity,expiresAt};
+    return {identity,expiresAt,applicationEmail};
   }
   #live(handle){
     const c=handle&&this.#connections.get(handle);
