@@ -25,8 +25,8 @@ export function bindTeslaMonCaptureButton({ button, capture, document, window, o
     return Promise.resolve();
   }
 
-  function start(press) {
-    invoke('start').catch(error => {
+  function start(press, event) {
+    invoke('start', [event]).catch(error => {
       report(error);
       if (held === press) {
         clearHeld();
@@ -68,7 +68,7 @@ export function bindTeslaMonCaptureButton({ button, capture, document, window, o
     }
     held = { kind: 'pointer', id };
     event.preventDefault?.();
-    start(held);
+    start(held, event);
   }
 
   function onPointerUp(event) {
@@ -100,7 +100,7 @@ export function bindTeslaMonCaptureButton({ button, capture, document, window, o
     if ((event.key !== ' ' && event.key !== 'Enter') || event.repeat || held) return;
     held = { kind: 'key', key: event.key };
     event.preventDefault?.();
-    start(held);
+    start(held, event);
   }
 
   function onKeyUp(event) {

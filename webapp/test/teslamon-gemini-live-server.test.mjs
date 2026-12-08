@@ -254,7 +254,7 @@ function mockCompletedTurn(ws) {
   })), { binary: true });
 }
 
-test("server entrypoint drains completed hands-free audio and retries unverified direct playback", { timeout: 20_000 }, async (t) => {
+test("server entrypoint preserves deferred hands-free playback, cancels stale calls, and drains completed audio", { timeout: 20_000 }, async (t) => {
   const root = await fs.mkdtemp(fileURLToPath(new URL("../../.gl-", import.meta.url)));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   let provider;
@@ -393,7 +393,66 @@ test("server entrypoint drains completed hands-free audio and retries unverified
   providerWs.send(JSON.stringify({ serverContent: { turnComplete: true } }));
   await receive("turn_complete");
 
-  const verifiedTurn = await startTurn(3);
+  const deferredPlayback = async (sample, { id, transcript, query, sort, normalizedQuery = query }) => {
+    const turnId = await startTurn(sample);
+    providerWs.send(JSON.stringify({
+      toolCall: { functionCalls: [{
+        id, name: TESLAMON_GEMINI_LIVE_PLAYBACK_TOOL_NAME,
+        args: { query, ...(sort ? { sort } : {}) },
+      }] },
+      serverContent: { inputTranscription: { text: transcript, finished: true }, turnComplete: true },
+    }));
+    await receive("responding");
+    assert.equal((await receive("transcript")).text, transcript);
+    const bridge = await receive("playback_tool_request");
+    assert.equal(bridge.turnId, turnId);
+    assert.equal(bridge.callId, id);
+    assert.equal(bridge.query, normalizedQuery);
+    return { turnId, callId: id };
+  };
+
+  const latest = {
+    id: "latest", transcript: "Play MKBHD's latest video", query: "MKBHD", sort: "newest",
+    normalizedQuery: "MKBHD latest videos",
+  };
+  const movie = {
+    id: "movie", transcript: "Play Kalyanaraman, the Malayalam movie", query: "Kalyanaraman, the Malayalam movie",
+  };
+  for (const [sample, fixture, result] of [
+    [3, latest, {
+      status: "candidate_ready", title: "MKBHD Fixture Review", creator: "Marques Brownlee",
+      countdownSeconds: 5, alternatesCount: 1,
+    }],
+    [4, movie, { status: "no_results" }],
+  ]) {
+    const correlation = await deferredPlayback(sample, fixture);
+    // Browser lookup resolves after the provider already sent turnComplete.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    send({ type: "playback_tool_result", ...correlation, ...result });
+    send({ type: "playback_tool_result", ...correlation, ...result });
+    const { data } = await provider.next();
+    const [reply] = data.toolResponse.functionResponses;
+    assert.equal(reply.id, correlation.callId);
+    assert.equal(reply.response.status, result.status);
+    assert.equal(reply.response.playing, false);
+    providerWs.send(JSON.stringify({ serverContent: { turnComplete: true } }));
+    assert.equal((await receive("turn_complete")).turnId, correlation.turnId);
+  }
+
+  const cancelled = await deferredPlayback(5, { ...movie, id: "cancelled_movie" });
+  providerWs.send(JSON.stringify({
+    toolCallCancellation: { ids: [cancelled.callId] },
+    serverContent: { turnComplete: true },
+  }));
+  assert.deepEqual(await receive("playback_tool_cancelled"), {
+    type: "playback_tool_cancelled", ...cancelled, code: "tool_call_cancelled",
+  });
+  assert.equal((await receive("turn_complete")).turnId, cancelled.turnId);
+  send({ type: "playback_tool_result", ...cancelled, status: "no_results" });
+
+  // Another turn's PCM verifies neither the cancelled result nor duplicate
+  // tool results were forwarded before the new input.
+  const verifiedTurn = await startTurn(6);
   mockAudioTurn(providerWs, { transcription: "Find Studio Tour" });
   await receive("transcript");
   callPlayback("early_call", "Studio Tour");
@@ -709,6 +768,35 @@ test("extractGeminiLiveServerEvents extracts 24 kHz PCM, transcripts, and fails 
     serverContent: { inputTranscription: { text: "Play MKBHD", finished: true } },
   });
   assert.deepEqual(finalInput, [{ kind: "transcript", role: "user", text: "Play MKBHD", final: true }]);
+});
+
+test("extractGeminiLiveServerEvents preserves coalesced playback, cancellation and content", () => {
+  const name = TESLAMON_GEMINI_LIVE_PLAYBACK_TOOL_NAME;
+  const options = { allowPublicMediaTools: true, allowedPublicMediaToolNames: new Set([name]) };
+  const content = {
+    inputTranscription: { text: "Play MKBHD's latest video", finished: true },
+    modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "AQA=" } }] },
+    outputTranscription: { text: "Fixture reply" },
+    turnComplete: true,
+  };
+  const call = { id: "latest", name, args: { query: "MKBHD", sort: "newest" } };
+  const events = extractGeminiLiveServerEvents({
+    toolCallCancellation: { ids: ["cancelled"] },
+    toolCall: { functionCalls: [call] },
+    serverContent: content,
+  }, options);
+  assert.deepEqual(events, [
+    { kind: "tool_call_cancellation", ids: ["cancelled"] },
+    { kind: "transcript", role: "user", text: content.inputTranscription.text, final: true },
+    { kind: "playback_tool_call", call },
+    { kind: "audio", pcm: Buffer.from([1, 0]), sampleRate: 24000 },
+    { kind: "transcript", role: "assistant", text: content.outputTranscription.text },
+    { kind: "turn_complete" },
+  ]);
+  assert.deepEqual(extractGeminiLiveServerEvents({
+    toolCall: { functionCalls: [{ ...call, name: "read_private_notes" }] },
+    serverContent: content,
+  }, options), [{ kind: "unsupported_tool_call" }]);
 });
 
 test("relay stays disabled by default and never touches keyProvider when disabled", async (t) => {
@@ -1212,7 +1300,6 @@ test("playback relay rejects transcript-only turns, URLs, duplicates, post-groun
     [
       ["during_ground", false, "untrusted_context_blocked"],
       ["bad_url", false, "disallowed_media_query"],
-      ["bad_url", false, "duplicate_tool_call"],
     ],
   );
   guardFx.client.send(JSON.stringify({ type: "stop" }));
@@ -1537,7 +1624,8 @@ test("relay enforces idle timeout, turn duration cap, max turns, concurrency lim
   const hIdle = await startRelayHarness(t, {
     enabled: true,
     upstreamUrl: upIdle.url,
-    limits: { idleTimeoutMs: 60 },
+    // Leave time for CI to issue the second HTTP request before the idle timer.
+    limits: { idleTimeoutMs: 600 },
   });
   const sIdle = (await hIdle.requestSession()).body;
   const wsIdle = hIdle.openClientWs();

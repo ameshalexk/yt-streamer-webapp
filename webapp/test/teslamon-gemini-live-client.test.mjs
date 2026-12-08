@@ -13,6 +13,7 @@ import {
   normalizeGeminiLiveCapabilities,
   pcm16LeToFloat32,
 } from "../public/teslamon-gemini-live.js";
+import { playbackSpeechPcm24k } from "../public/teslamon-playback-speech.js";
 import { bindTeslaMonCaptureButton } from "../public/teslamon-capture-binding.js";
 import { createTeslaMonHandsFree } from "../public/teslamon-handsfree.js";
 
@@ -199,6 +200,30 @@ test("createPcm24kPlayer schedules gapless 24 kHz mono buffers and stops cleanly
   assert.equal(playbackStates.at(-1), false);
 });
 
+test("suspended output cannot hold the turn in a falsely playing state", () => {
+  const ctx = createFakeAudioContext();
+  let resumeAllowed = false;
+  let resumeAttempts = 0;
+  ctx.resume = async () => {
+    resumeAttempts++;
+    if (resumeAllowed) ctx.state = "running";
+  };
+  const player = createPcm24kPlayer({ AudioContextImpl: function FakeCtx() { return ctx; } });
+  const pcm = float32ToPcm16Le(new Float32Array(2400));
+  assert.equal(player.enqueue(pcm), false);
+  assert.equal(resumeAttempts, 0);
+  player.unlock();
+  assert.equal(player.enqueue(pcm), false);
+  assert.equal(player.playing, false);
+  assert.equal(ctx.startedSources.length, 0);
+  resumeAllowed = true;
+  player.unlock();
+  assert.equal(player.enqueue(pcm), true);
+  assert.equal(player.playing, true);
+  assert.equal(ctx.startedSources.length, 1);
+  player.dispose();
+});
+
 test("client blocks without parked acknowledgment, releases mic cleanly, plays 24 kHz replies, and handles stop/uncheck", async () => {
   FakeWebSocket.instances.length = 0;
   const contexts = [];
@@ -251,6 +276,7 @@ test("client blocks without parked acknowledgment, releases mic cleanly, plays 2
 
   // 2) Confirm parked and start hold-to-talk
   client.setParkedAcknowledged(true);
+  assert.equal(client.unlockPlayback({ isTrusted: true }), true);
   const startPromise = client.start();
 
   // Wait for FakeWebSocket to be created
@@ -522,6 +548,7 @@ test("deferred fetch connection stops pending mic track synchronously on release
     });
 
     client.setParkedAcknowledged(true);
+    assert.equal(client.unlockPlayback({ isTrusted: true }), true);
     const startP = client.start();
     await flushMicrotasks();
 
@@ -590,6 +617,7 @@ test("deferred WebSocket ready handshake stops pending mic track synchronously a
     });
 
     client.setParkedAcknowledged(true);
+    assert.equal(client.unlockPlayback({ isTrusted: true }), true);
     const startP = client.start();
     await flushMicrotasks();
 
@@ -665,6 +693,7 @@ test("deferred AudioWorklet load stops pending mic track and closes AudioContext
     });
 
     client.setParkedAcknowledged(true);
+    assert.equal(client.unlockPlayback({ isTrusted: true }), true);
     const startP = client.start();
     await flushMicrotasks();
 
@@ -952,6 +981,7 @@ test("rapid repress during deferred worklet load ignores late resolve and late r
     });
 
     client.setParkedAcknowledged(true);
+    assert.equal(client.unlockPlayback({ isTrusted: true }), true);
     const p1 = client.start();
     await flushMicrotasks();
     const ws = FakeWebSocket.instances[0];
@@ -1095,6 +1125,7 @@ test("isWakeInhibited covers holding, connecting, listening, responding, playing
   // Idle / unparked never inhibits wake
   assert.equal(client.isWakeInhibited(), false);
   client.setParkedAcknowledged(true);
+  assert.equal(client.unlockPlayback({ isTrusted: true }), true);
   assert.equal(client.isWakeInhibited(), false);
   // Stopping from idle does not start a spurious cooldown
   client.stop();
@@ -1240,6 +1271,7 @@ test("hands-free wake isolation and canStart gate prevent overlapping Gemini and
     canStart: () => !legacyManualActive && !["starting", "preparing", "recording", "processing"].includes(handsFree.state),
   });
   client.setParkedAcknowledged(true);
+  assert.equal(client.unlockPlayback({ isTrusted: true }), true);
 
   await handsFree.enable();
   assert.equal(wakeMicRequests, 1);
@@ -1424,6 +1456,7 @@ test("hands-free onLocalWake requires parked + handsfree opt-in with zero prewak
   assert.equal(micTracks.length, 0);
 
   client.setParkedAcknowledged(true);
+  assert.equal(client.unlockPlayback({ isTrusted: true }), true);
   assert.equal(client.canClaimLocalWake({ keyword: "hey_jarvis" }), false);
   assert.equal(await client.onLocalWake({ keyword: "hey_jarvis" }), false);
   assert.equal(fetchCalls.length, 0);
@@ -2006,13 +2039,15 @@ for (const [model, thinkingLevel] of [
       FakeWebSocket.instances.length = 0;
       const requests = [], toolCalls = [], transcripts = [], grounding = [], audio = [], invalidations = [];
       let currentTime = 10_000;
-      let nextToolReply = {
+      const queuedToolReply = {
         status: "candidate_ready",
         title: "Newest MKBHD Review",
         creator: "Marques Brownlee",
         countdownSeconds: 5,
         alternatesCount: 2,
       };
+      let resolveLookup;
+      let nextToolReply = () => new Promise(resolve => { resolveLookup = resolve; });
       const pendingTimers = new Map();
       let nextTimerId = 1;
       const timers = {
@@ -2114,15 +2149,23 @@ for (const [model, thinkingLevel] of [
       assert.equal(toolCalls.length, 0);
 
       // Valid request executes once and posts sanitized playback_tool_result
+      ws.emitJson({ type: "transcript", role: "user", turnId: "t_1_tool", text: "Play MKBHD's latest video" });
       ws.emitJson({
         type: "playback_tool_request", callId: "c_ok_1", turnId: "t_1_tool", tool: "play_youtube_video",
         query: "MKBHD latest videos", source: "latest_mkbhd", searchOnly: false, expiresAt: currentTime + 10_000,
       });
+      assert.equal(client.playbackFeedback, "Searching for a video…");
+      assert.ok(playbackSpeechPcm24k("acknowledge").byteLength > 48_000, "acknowledgment is spoken audio, not a short chime");
+      assert.deepEqual(audio.map(buffer => buffer.byteLength), [playbackSpeechPcm24k("acknowledge").byteLength]);
       await flushMicrotasks();
       assert.equal(toolCalls.length, 1);
       assert.equal(client.playbackRetry, "");
       assert.equal(toolCalls[0].query, "MKBHD latest videos");
       assert.equal(toolCalls[0].source, "latest_mkbhd");
+      assert.deepEqual(toolResults(ws), []);
+      resolveLookup(queuedToolReply);
+      await flushMicrotasks();
+      assert.match(client.playbackFeedback, /queued/i);
       assert.deepEqual(toolResults(ws), [{
         type: "playback_tool_result",
         callId: "c_ok_1",
@@ -2147,7 +2190,7 @@ for (const [model, thinkingLevel] of [
       ws.emitBinary(new Uint8Array(8));
       ws.emitJson({ type: "turn_complete", turnId: "t_1_tool" });
       assert.equal(transcripts.at(-1).text, "Found Newest MKBHD Review, starting in 5 seconds.");
-      assert.equal(audio.length, 1);
+      assert.deepEqual(audio.map(buffer => buffer.byteLength), [playbackSpeechPcm24k("acknowledge").byteLength, playbackSpeechPcm24k("ready").byteLength, 8]);
 
       // 2) NO transcript-only playback fallback even with explicit play transcript & legacy frames
       client.stop();
@@ -2169,7 +2212,7 @@ for (const [model, thinkingLevel] of [
       ws.emitBinary(new Uint8Array(8));
       ws.emitJson({ type: "turn_complete", turnId: "t_1_grounded" });
       assert.equal(transcripts.at(-1).text, "Here is the review.");
-      assert.equal(audio.length, 2);
+      assert.deepEqual(audio.map(buffer => buffer.byteLength), [playbackSpeechPcm24k("acknowledge").byteLength, playbackSpeechPcm24k("ready").byteLength, 8, 8]);
       assert.equal(grounding.length, 1);
 
       // 4) Unobserved "playing" is downgraded to playback_not_confirmed (never claim playing on mere queueing)
@@ -2201,15 +2244,21 @@ for (const [model, thinkingLevel] of [
       ws = await connect("t_1_cancel");
       endInput(ws);
       ws.emitJson({
-        type: "playback_tool_request", callId: "c_slow", turnId: "t_1_cancel", tool: "play_youtube_video",
-        query: "Malayalam comedy", searchOnly: false, expiresAt: currentTime + 10_000,
+        type: "transcript", role: "user", turnId: "t_1_cancel", text: "Play Kalyanaraman, the Malayalam movie",
       });
+      ws.emitJson({
+        type: "playback_tool_request", callId: "c_slow", turnId: "t_1_cancel", tool: "play_youtube_video",
+        query: "Kalyanaraman, the Malayalam movie", searchOnly: false, expiresAt: currentTime + 10_000,
+      });
+      assert.equal(client.playbackFeedback, "Searching for a video…");
       await flushMicrotasks();
+      const audioBeforeCancel = audio.length;
       ws.emitJson({ type: "playback_tool_cancelled", callId: "c_slow", turnId: "t_1_cancel", code: "tool_call_cancelled" });
       assert.equal(abortedSignal, true);
       resolveSlow({ status: "candidate_ready", title: "Too Late" });
       await flushMicrotasks();
       assert.deepEqual(toolResults(ws), []);
+      assert.equal(audio.length, audioBeforeCancel, "cancelled lookup has no late outcome cue");
 
       // 6) Invalidation guards: interrupted, hidden, cancelled, expired, no grant
       nextToolReply = { status: "no_results", code: "preview_no_results" };
