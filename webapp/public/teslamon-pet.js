@@ -1,6 +1,6 @@
 import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261205-alternate-matches';
 import {interpretTeslaMon,parseTeslaMonVideoPreview} from './teslamon-intent.js?v=20261204-command-preview';
-import {createGeminiOwnerPlaybackRouter} from './teslamon-gemini-playback.js?v=20261208-gemini-playback-routing';
+import {createGeminiOwnerPlaybackRouter} from './teslamon-gemini-playback.js?v=20261208-gemini-youtube-tool';
 import {matchExplicitFullscreenIntent} from './teslamon-gemini-fullscreen.js';
 import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=6';
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
@@ -25,7 +25,7 @@ import {
   isAllowedGeminiFullscreenLocation,
   renderGeminiGroundingList,
   normalizeGeminiLiveCapabilities,
-} from './teslamon-gemini-live.js?v=20261208-gemini-playback-routing';
+} from './teslamon-gemini-live.js?v=20261208-gemini-youtube-tool';
 import {createTeslaMonLocalStt} from './teslamon-local-stt.js?v=20261204-command-preview';
 import {bindTeslaMonCaptureButton} from './teslamon-capture-binding.js';
 import {createTeslaMonHandsFree} from './teslamon-handsfree.js?v=20261207-voice-mode1';
@@ -584,9 +584,10 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     timers:window,
     onPrivateQueryChange:renderGeminiPlaybackConfirm,
     routePreview:beginGeminiPlaybackPreview,
-    onCommandPrompt:()=>{geminiCommandPrompt='What would you like me to play?';},
     routeFullscreen:turn=>{
-      if(commandPreview.active?.geminiSessionCurrent)commandPreview.cancel();
+      if(commandPreview.active?.geminiSessionCurrent&&commandPreview.active.geminiTurnId!==turn.turnId){
+        commandPreview.cancel();
+      }
       if(!geminiCapabilities.fullscreenEnabled||geminiLiveClient?.activeFullscreen!==true)return;
       if((turn.privateTools===true||isPrivateGeminiSession())&&!matchExplicitFullscreenIntent(turn.text).matched){
         geminiFullscreenRouter?.dismissFallback();
@@ -595,13 +596,8 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       void geminiFullscreenRouter?.handleOwnerTurnComplete(turn);
     },
   });
-  function handleGeminiOwnerTurn(turn,options){
-    if(!routeGeminiOwnerTurn(turn,options))return false;
-    geminiReplyTranscript='';
-    renderGeminiTranscript();
-    clearGeminiGrounding();
-    syncGeminiLiveUI();
-    return true;
+  function handleGeminiOwnerTurn(turn){
+    return routeGeminiOwnerTurn(turn);
   }
   if(typeof createTeslaMonGeminiLiveClient==='function'){
     if(typeof createTeslaMonGeminiFullscreenRouter==='function'){
@@ -663,10 +659,12 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         geminiReplyTranscript=geminiReplyTranscript.slice(-600);
         renderGeminiTranscript();
       },
-      onOwnerInputFinal:turn=>handleGeminiOwnerTurn(turn,{playbackOnly:true}),
+      onPlaybackToolRequest:request=>routeGeminiOwnerTurn.handlePlaybackToolRequest(request),
       onOwnerTurnComplete:handleGeminiOwnerTurn,
-      // Keep that turn current while waiting for the trusted private-query tap.
-      shouldDeferHandsFreeFollowup:()=>Boolean(routeGeminiOwnerTurn.getPendingPrivateQuery()),
+      // Keep the current turn/preview active while waiting for a trusted tap or preview choice.
+      shouldDeferHandsFreeFollowup:()=>Boolean(
+        routeGeminiOwnerTurn.getPendingPrivateQuery()||commandPreview.active?.geminiSessionCurrent
+      ),
       onTurnInvalidated:({reason})=>{
         routeGeminiOwnerTurn.clearPendingPrivateQuery();
         if(reason!=='turn_started'){
@@ -2244,8 +2242,17 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     commandPreview.stopLookup(attempt);
     commandPreview.update(attempt,{message:'',onRetry:null,onShowAlternates:null,choices:null});
   }
-  function beginGeminiPlaybackPreview({intent,searchOnly},isSessionCurrent,transcript,{privateConfirmed=false}={}){
-    if((!privateConfirmed&&isPrivateGeminiSession())||!isSessionCurrent()||busy||modelBusy||isLegacyVoiceCommandActive())return;
+  async function beginGeminiPlaybackPreview(
+    {intent,searchOnly},
+    isSessionCurrent,
+    transcript,
+    {privateConfirmed=false,signal:bridgeSignal=null,turnId=null}={}
+  ){
+    if(!localPlayer.ready)return {status:'failed',code:'player_unavailable'};
+    if(busy||modelBusy||isLegacyVoiceCommandActive())return {status:'failed',code:'player_busy'};
+    if((!privateConfirmed&&isPrivateGeminiSession())||!isSessionCurrent()||bridgeSignal?.aborted){
+      return {status:'cancelled',code:'cancelled'};
+    }
     const entry=aura.active?activeAuraEntry:
       !opened?openAura({phase:'thinking',fromWake:true}):null;
     if(entry===null){
@@ -2260,13 +2267,29 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     }
     autoSend.cancel();
     const attempt=commandPreview.begin({entry,panelRevision,playbackRevision:playbackRevision(),
-      watchPlayback:true,geminiSessionCurrent:isSessionCurrent,searchOnly,privateConfirmed:privateConfirmed===true});
+      watchPlayback:true,geminiSessionCurrent:isSessionCurrent,geminiTurnId:turnId,searchOnly,
+      privateConfirmed:privateConfirmed===true});
     commandPreview.update(attempt,{transcript});
-    commandPreview.startLookup(attempt,()=>showCommandRetry(attempt,'The lookup timed out. Try again.'));
-    void resolveVideoPreview(attempt,intent);
+    let timedOut=false;
+    const onBridgeAbort=()=>{if(commandPreview.owns(attempt))commandPreview.cancel();};
+    if(bridgeSignal){
+      if(bridgeSignal.aborted)onBridgeAbort();
+      else bridgeSignal.addEventListener('abort',onBridgeAbort,{once:true});
+    }
+    commandPreview.startLookup(attempt,()=>{
+      timedOut=true;
+      showCommandRetry(attempt,'The lookup timed out. Try again.');
+    });
+    try{
+      const outcome=await resolveVideoPreview(attempt,intent,{detailed:true});
+      if(timedOut)return {status:'failed',code:'lookup_timeout'};
+      return outcome;
+    }finally{
+      bridgeSignal?.removeEventListener?.('abort',onBridgeAbort);
+    }
   }
-  async function resolveVideoPreview(attempt,intent){
-    if(!commandCurrent(attempt))return false;
+  async function resolveVideoPreview(attempt,intent,{detailed=false}={}){
+    if(!commandCurrent(attempt))return detailed?{status:'cancelled',code:'cancelled'}:false;
     const {entry,signal}=attempt;
     if(entry!==null){
       aura.setPhase('thinking',{entry});
@@ -2278,7 +2301,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     const result=await localPlayer.resolvePreview(intent,{
       signal,isCurrent,playbackRevision:attempt.playbackRevision,
     });
-    if(!isCurrent())return false;
+    if(!isCurrent())return detailed?{status:'cancelled',code:'cancelled'}:false;
     if(result.status!=='resolved'){
       const message={
         preview_no_results:'I found no videos for that request. Try another title or creator.',
@@ -2287,7 +2310,13 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         preview_search_failed:'Video search failed. Try again.',
       }[result.code]||'I could not find a playable match. Try another title or creator.';
       showCommandRetry(attempt,message);
-      return false;
+      if(!detailed)return false;
+      const noResults=['preview_no_results','preview_no_eligible_results','preview_no_relevant_results'].includes(result.code);
+      return {
+        status:noResults?'no_results':'failed',
+        code:result.code||'preview_search_failed',
+        ...(noResults?{query:intent.args.query}:{}),
+      };
     }
     const candidates=Array.isArray(result.candidates)&&result.candidates.length?result.candidates:[result.preview].filter(Boolean);
     const commitSelected=selected=>{
@@ -2298,11 +2327,23 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       void startPreviewPlayback(attempt,selected);
     };
     if(!attempt.searchOnly&&result.autoPlay&&result.preview){
-      commandPreview.offer(attempt,result.preview,commitSelected,retry,{alternates:candidates.slice(1)});
-    }else{
-      commandPreview.offerChoices(attempt,candidates,commitSelected,retry);
+      const alternates=candidates.slice(1);
+      commandPreview.offer(attempt,result.preview,commitSelected,retry,{alternates});
+      if(!detailed)return true;
+      return {
+        status:'candidate_ready',
+        title:result.preview.title,
+        creator:result.preview.creator,
+        countdownSeconds:5,
+        alternatesCount:alternates.length,
+      };
     }
-    return true;
+    commandPreview.offerChoices(attempt,candidates,commitSelected,retry);
+    if(!detailed)return true;
+    return {
+      status:'choices_ready',
+      candidates:candidates.slice(0,3).map(item=>({title:item.title,creator:item.creator})),
+    };
   }
   async function startPreviewPlayback(attempt,preview,{tap=false}={}){
     const {entry,signal}=attempt;

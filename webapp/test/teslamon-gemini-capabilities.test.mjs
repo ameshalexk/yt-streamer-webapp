@@ -1098,7 +1098,8 @@ test("signed Access owner authorization survives HTTP, one-time WS ticket, and t
   client.receive({ type: "auth", ticket: ticket.body.ticket, parkedAcknowledged: true });
   const [setupFrame] = await setup;
   assert.deepEqual(setupFrame.setup.tools.flatMap(group => group.functionDeclarations.map(decl => decl.name)),
-    [TESLAMON_GEMINI_TOOL_NAMES.GET_HOME_STATUS]);
+    [TESLAMON_GEMINI_TOOL_NAMES.GET_HOME_STATUS, "play_youtube_video"]);
+  assert.equal(setupFrame.setup.tools.some(group => "googleSearch" in group), false);
   const ready = once(client, "sent");
   upstream.receive({ setupComplete: {} });
   const [readyFrame] = await ready;

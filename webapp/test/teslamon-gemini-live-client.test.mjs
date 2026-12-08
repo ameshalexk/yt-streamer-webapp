@@ -1973,10 +1973,27 @@ for (const [model, thinkingLevel] of [
   [GEMINI_LIVE_MODEL_4, "high"],
 ]) {
   for (const mode of ["ptt", "handsfree"]) {
-    test(`${model} ${thinkingLevel ?? "default"} ${mode}: playback uses the exact finalized relay turn and leaves grounded replies streaming`, async t => {
+    test(`${model} ${thinkingLevel ?? "default"} ${mode}: playback uses scoped tool bridge with positive tool speech and zero transcript-only fallback`, async t => {
       FakeWebSocket.instances.length = 0;
-      const requests = [], routed = [], transcripts = [], grounding = [], audio = [];
+      const requests = [], toolCalls = [], transcripts = [], grounding = [], audio = [], invalidations = [];
       let currentTime = 10_000;
+      let nextToolReply = {
+        status: "candidate_ready",
+        title: "Newest MKBHD Review",
+        creator: "Marques Brownlee",
+        countdownSeconds: 5,
+        alternatesCount: 2,
+      };
+      const pendingTimers = new Map();
+      let nextTimerId = 1;
+      const timers = {
+        setTimeout(fn, ms) {
+          const id = nextTimerId++;
+          pendingTimers.set(id, { fn, ms });
+          return id;
+        },
+        clearTimeout(id) { pendingTimers.delete(id); },
+      };
       const response = { mode, googleSearch: true, privateTools: false };
       const doc = Object.assign(new EventTarget(), { hidden: false });
       const client = createTeslaMonGeminiLiveClient({
@@ -1988,6 +2005,7 @@ for (const [model, thinkingLevel] of [
         getUserMedia: async () => ({ getTracks: () => [createFakeTrack()] }),
         AudioContextImpl: function FakeCtx() { return createFakeAudioContext(); },
         documentObj: doc,
+        timers,
         now: () => currentTime,
         handsFreeFollowupDelayMs: 60_000,
         playerFactory: () => ({
@@ -1996,15 +2014,11 @@ for (const [model, thinkingLevel] of [
         }),
         onTranscript: text => transcripts.push(text),
         onGrounding: value => grounding.push(value),
-        onOwnerInputFinal: turn => {
-          if (!turn.text.startsWith("Play ")) return false;
-          routed.push(["final", turn.turnId, turn.text]);
-          return true;
-        },
-        onOwnerTurnComplete: turn => {
-          if (!turn.playbackEligible || !turn.text.startsWith("Play ")) return false;
-          routed.push(["fallback", turn.turnId, turn.text]);
-          return true;
+        onTurnInvalidated: info => invalidations.push(info.reason),
+        onPlaybackToolRequest: async req => {
+          toolCalls.push(req);
+          if (typeof nextToolReply === "function") return await nextToolReply(req);
+          return nextToolReply;
         },
       });
       t.after(() => client.dispose());
@@ -2035,57 +2049,136 @@ for (const [model, thinkingLevel] of [
         if (mode === "ptt") client.release();
         else socket.emitJson({ type: "responding" });
       }
-      const command = "Play the latest MKBHD video";
-      let ws = await connect("t_1_early");
+      const toolResults = socket => socket.sent.filter(f => typeof f === "string")
+        .map(f => JSON.parse(f)).filter(f => f.type === "playback_tool_result");
+
+      // 1) Positive tool call + positive spoken reply (NOT suppressed!)
+      let ws = await connect("t_1_tool");
       assert.equal(requests.at(-1).model, model);
       assert.equal(requests.at(-1).thinkingLevel, thinkingLevel);
       if (mode === "ptt") {
-        ws.emitJson({ type: "owner_input_final", turnId: "t_1_early", text: command });
-        ws.emitJson({ type: "turn_complete", turnId: "t_1_early", ownerText: command });
-        assert.deepEqual(routed, [], "PTT must be released");
-        assert.equal(client.state, "listening");
+        // Tool request while PTT still listening is ignored
+        ws.emitJson({
+          type: "playback_tool_request", callId: "c_early", turnId: "t_1_tool", tool: "play_youtube_video",
+          query: "MKBHD latest videos", source: "latest_mkbhd", searchOnly: false, expiresAt: currentTime + 10_000,
+        });
+        await flushMicrotasks();
+        assert.equal(toolCalls.length, 0);
       }
       endInput(ws);
-      ws.emitJson({ type: "transcript", role: "assistant", turnId: "t_1_early", text: command });
-      ws.emitJson({ type: "transcript", role: "user", turnId: "t_1_early", text: command });
-      ws.emitJson({ type: "owner_input_final", turnId: "t_0_wrong", text: command });
-      ws.emitJson({ type: "turn_complete", turnId: "t_0_wrong", ownerText: command });
-      assert.deepEqual(routed, []);
-      ws.emitJson({ type: "owner_input_final", turnId: "t_1_early", text: command });
-      assert.deepEqual(routed, [["final", "t_1_early", command]]);
-      const beforeSuppressed = transcripts.length;
-      ws.emitJson({ type: "transcript", role: "assistant", turnId: "t_1_early", text: "I played it." });
+      ws.emitJson({ type: "transcript", role: "user", turnId: "t_1_tool", text: "Play the latest MKBHD video" });
+      // Wrong turnId & bad tool name are rejected
+      ws.emitJson({
+        type: "playback_tool_request", callId: "c_wrong_turn", turnId: "t_0_wrong", tool: "play_youtube_video",
+        query: "MKBHD latest videos", source: "latest_mkbhd", searchOnly: false, expiresAt: currentTime + 10_000,
+      });
+      ws.emitJson({
+        type: "playback_tool_request", callId: "c_wrong_tool", turnId: "t_1_tool", tool: "open_url",
+        query: "MKBHD", searchOnly: false, expiresAt: currentTime + 10_000,
+      });
+      await flushMicrotasks();
+      assert.equal(toolCalls.length, 0);
+
+      // Valid request executes once and posts sanitized playback_tool_result
+      ws.emitJson({
+        type: "playback_tool_request", callId: "c_ok_1", turnId: "t_1_tool", tool: "play_youtube_video",
+        query: "MKBHD latest videos", source: "latest_mkbhd", searchOnly: false, expiresAt: currentTime + 10_000,
+      });
+      await flushMicrotasks();
+      assert.equal(toolCalls.length, 1);
+      assert.equal(toolCalls[0].query, "MKBHD latest videos");
+      assert.equal(toolCalls[0].source, "latest_mkbhd");
+      assert.deepEqual(toolResults(ws), [{
+        type: "playback_tool_result",
+        callId: "c_ok_1",
+        turnId: "t_1_tool",
+        status: "candidate_ready",
+        title: "Newest MKBHD Review",
+        creator: "Marques Brownlee",
+        countdownSeconds: 5,
+        alternatesCount: 2,
+      }]);
+
+      // Duplicate callId is rejected
+      ws.emitJson({
+        type: "playback_tool_request", callId: "c_ok_1", turnId: "t_1_tool", tool: "play_youtube_video",
+        query: "MKBHD latest videos", source: "latest_mkbhd", searchOnly: false, expiresAt: currentTime + 10_000,
+      });
+      await flushMicrotasks();
+      assert.equal(toolCalls.length, 1);
+
+      // Positive tool speech (assistant transcript + audio) MUST NOT be suppressed
+      ws.emitJson({ type: "transcript", role: "assistant", turnId: "t_1_tool", text: "Found Newest MKBHD Review, starting in 5 seconds." });
       ws.emitBinary(new Uint8Array(8));
-      ws.emitJson({ type: "owner_input_final", turnId: "t_1_early", text: command });
-      ws.emitJson({ type: "turn_complete", turnId: "t_1_early", ownerText: command });
-      assert.equal(transcripts.length, beforeSuppressed);
-      assert.equal(audio.length, 0);
-      assert.equal(routed.length, 1);
+      ws.emitJson({ type: "turn_complete", turnId: "t_1_tool" });
+      assert.equal(transcripts.at(-1).text, "Found Newest MKBHD Review, starting in 5 seconds.");
+      assert.equal(audio.length, 1);
 
-      const staleSocketMessage = ws.onmessage;
+      // 2) NO transcript-only playback fallback even with explicit play transcript & legacy frames
       client.stop();
-      ws = await connect("t_1_fallback");
+      ws = await connect("t_1_no_fallback");
       endInput(ws);
-      staleSocketMessage({ data: JSON.stringify({ type: "owner_input_final", turnId: "t_1_fallback", text: command }) });
-      assert.equal(routed.length, 1, "a previous socket cannot route into the current turn");
-      ws.emitJson({ type: "turn_complete", turnId: "t_1_fallback", ownerText: command });
-      ws.emitJson({ type: "turn_complete", turnId: "t_1_fallback", ownerText: command });
-      assert.deepEqual(routed.at(-1), ["fallback", "t_1_fallback", command]);
-      assert.equal(routed.length, 2);
+      ws.emitJson({ type: "transcript", role: "user", turnId: "t_1_no_fallback", text: "Play the latest MKBHD video" });
+      ws.emitJson({ type: "owner_input_final", turnId: "t_1_no_fallback", text: "Play the latest MKBHD video" });
+      ws.emitJson({ type: "turn_complete", turnId: "t_1_no_fallback", ownerText: "Play the latest MKBHD video" });
+      await flushMicrotasks();
+      assert.equal(toolCalls.length, 1, "transcript-only frames never invoke playback");
 
+      // 3) Grounded normal conversation still works with playbackEnabled: true
       client.stop();
       ws = await connect("t_1_grounded");
       endInput(ws);
-      ws.emitJson({ type: "owner_input_final", turnId: "t_1_grounded", text: "What did MKBHD review yesterday?" });
+      ws.emitJson({ type: "transcript", role: "user", turnId: "t_1_grounded", text: "What did MKBHD review yesterday?" });
       ws.emitJson({ type: "transcript", role: "assistant", turnId: "t_1_grounded", text: "Here is the review." });
       ws.emitJson({ type: "grounding", sources: [{ title: "Review", url: "https://example.test/review" }], queries: [] });
       ws.emitBinary(new Uint8Array(8));
+      ws.emitJson({ type: "turn_complete", turnId: "t_1_grounded" });
       assert.equal(transcripts.at(-1).text, "Here is the review.");
-      assert.equal(audio.length, 1, "ordinary output streams before completion");
+      assert.equal(audio.length, 2);
       assert.equal(grounding.length, 1);
-      ws.emitJson({ type: "turn_complete", turnId: "t_1_grounded", ownerText: command });
-      assert.equal(routed.length, 2, "fallback cannot replace a finalized non-media input");
 
+      // 4) Unobserved "playing" is downgraded to playback_not_confirmed (never claim playing on mere queueing)
+      client.stop();
+      nextToolReply = { status: "playing", title: "Fake Queue" };
+      ws = await connect("t_1_unobserved");
+      endInput(ws);
+      ws.emitJson({
+        type: "playback_tool_request", callId: "c_unobs", turnId: "t_1_unobserved", tool: "play_youtube_video",
+        query: "Malayalam comedy", searchOnly: false, expiresAt: currentTime + 10_000,
+      });
+      await flushMicrotasks();
+      assert.deepEqual(toolResults(ws), [{
+        type: "playback_tool_result",
+        callId: "c_unobs",
+        turnId: "t_1_unobserved",
+        status: "failed",
+        code: "playback_not_confirmed",
+      }]);
+
+      // 5) Server cancellation aborts in-flight bridge call and suppresses late result
+      client.stop();
+      let resolveSlow;
+      let abortedSignal = false;
+      nextToolReply = (req) => new Promise(resolve => {
+        req.signal?.addEventListener("abort", () => { abortedSignal = true; });
+        resolveSlow = resolve;
+      });
+      ws = await connect("t_1_cancel");
+      endInput(ws);
+      ws.emitJson({
+        type: "playback_tool_request", callId: "c_slow", turnId: "t_1_cancel", tool: "play_youtube_video",
+        query: "Malayalam comedy", searchOnly: false, expiresAt: currentTime + 10_000,
+      });
+      await flushMicrotasks();
+      ws.emitJson({ type: "playback_tool_cancelled", callId: "c_slow", turnId: "t_1_cancel", code: "tool_call_cancelled" });
+      assert.equal(abortedSignal, true);
+      resolveSlow({ status: "candidate_ready", title: "Too Late" });
+      await flushMicrotasks();
+      assert.deepEqual(toolResults(ws), []);
+
+      // 6) Invalidation guards: interrupted, hidden, cancelled, expired, no grant
+      nextToolReply = { status: "no_results", code: "preview_no_results" };
+      const callsBefore = toolCalls.length;
       for (const [name, validGrant, invalidate] of [
         ["interrupted", true, socket => socket.emitJson({ type: "interrupted", turnId: socket.turnId })],
         ["hidden", true, () => {
@@ -2095,7 +2188,6 @@ for (const [model, thinkingLevel] of [
         }],
         ["cancelled", true, () => client.cancel()],
         ["expired", true, () => { currentTime += 30_000; }],
-        ["unfinalized", true, () => {}],
         ["no_grant", false, () => {}],
       ]) {
         client.stop();
@@ -2103,11 +2195,13 @@ for (const [model, thinkingLevel] of [
         ws = await connect(turnId, validGrant);
         ws.turnId = turnId;
         endInput(ws);
-        ws.emitJson({ type: "transcript", role: "user", turnId, text: command });
         invalidate(ws);
-        if (name !== "unfinalized") ws.emitJson({ type: "owner_input_final", turnId, text: command });
-        ws.emitJson({ type: "turn_complete", turnId, ...(name === "unfinalized" ? {} : { ownerText: command }) });
-        assert.equal(routed.length, 2, name);
+        ws.emitJson({
+          type: "playback_tool_request", callId: "c_" + name, turnId, tool: "play_youtube_video",
+          query: "Malayalam comedy", searchOnly: false, expiresAt: currentTime + 10_000,
+        });
+        await flushMicrotasks();
+        assert.equal(toolCalls.length, callsBefore, name);
       }
     });
   }

@@ -60,26 +60,33 @@ The Gemini key remains in the existing owner-only Mac credential file.
   sensitive material. Approved note excerpts are sent to Gemini for explicit
   lookups; they are not sent to public search.
 
-## Gemini Live playback routing
+## Gemini Live playback tool
 
-The signed playback grant lets Gemini 3.8 and Gemini 4, including thinking
-sessions, hand explicit media requests to TeslaMon's existing same-tab
-preview and player. Public Google Search remains available for ordinary
-grounded questions.
+The signed playback grant declares a single narrowly scoped public media
+function (`play_youtube_video`) in Gemini 3.8 Live and Gemini 4 Live
+(with `NON_BLOCKING` behavior when Gemini 4 thinking is active). Public Google
+Search remains available alongside `play_youtube_video` in non-private
+sessions, while private tools (Home Assistant, Tesla, Obsidian) remain strictly
+mutually exclusive with Google Search.
 
-TeslaMon uses the relay's `owner_input_final` event for the current browser
-turn. The relay emits it when Gemini marks the input transcription finished.
-A matching `turn_complete` carrying bounded owner text provides the fallback
-when the input-finished signal is absent. The browser routes each owner
-turn once. Interim input, assistant replies, and grounded content remain
-outside the playback path. On the fallback path, Gemini may have spoken before
-TeslaMon can classify the request. [Gemini Live API transcription reference](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/live-api#transcription)
+Playback uses this one tool-call path only; there is no transcript-triggered
+playback fallback. When Gemini calls `play_youtube_video`, the relay validates
+the single bounded title/creator query and exact per-turn call ID, verifies an
+explicit current-turn owner playback/search request in the owner transcript
+(authorization check only, never a second query or trigger), and rejects raw
+URLs, shell/device commands, stale, interrupted, duplicate, or untrusted
+post-grounding/external-tool calls.
 
-Say “Hey Gemini, play the newest MKBHD video” to use the existing newest-first
-catalog and playback countdown. A wake phrase by itself prompts for a command.
-In a private session, the app shows the exact query and waits for a trusted
-tap before starting the video lookup. The existing preview shows the lookup,
-selection, start, and error states.
+The relay bridges the validated call to the same signed-in browser tab, which
+reuses the existing YouTube search/yt-dlp catalog (including `latest_mkbhd`
+newest-first ordering), strongest-match 5-second countdown with Continue/Cancel
+and 2–3 alternate choices, and ambiguous/search-only choice guard. In a
+private-tools session, the browser displays the exact query and requires a
+trusted tap before any external video lookup. Only a sanitized minimal result
+(`candidate_ready`, `choices_ready`, `confirmation_required`, `needs_user_gesture`,
+`no_results`, `cancelled`, `failed`, or `playing` strictly when `observed: true`)
+is returned to Gemini so it speaks the actual state rather than refusing or
+claiming playback on mere queueing.
 
 No new feature permission is implied by installing the release. Enable a tool
 only after validating its concrete local configuration and authorized scope.

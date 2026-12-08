@@ -255,7 +255,7 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
       ...options,
       routePreview(...args) {
         previewRoutes.push(args[0]);
-        options.routePreview(...args);
+        return options.routePreview(...args);
       },
     }),
     createTeslaMonGeminiFullscreenRouter: () => ({
@@ -419,6 +419,21 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
         sessionId:geminiSession.sessionId,accessExpiresAt:geminiSession.accessExpiresAt,text,...fields});
       await flush();
     },
+    async invokeGeminiPlaybackTool(request = {}) {
+      const promise = geminiCallbacks.onPlaybackToolRequest({
+        callId: 'call-1',
+        turnId: 'turn-1',
+        sessionId: geminiSession.sessionId,
+        accessExpiresAt: geminiSession.accessExpiresAt,
+        query: 'MKBHD latest videos',
+        source: 'latest_mkbhd',
+        searchOnly: false,
+        privateTools: geminiSession.activePrivateTools,
+        ...request,
+      });
+      await flush();
+      return promise;
+    },
     stopGemini: () => geminiSession.stop(),
     async poll(seconds) {
       for(let i=0;i<seconds;i++){clock.advance(1000);await flush();}
@@ -442,17 +457,45 @@ function results(...items) {
   return {status:'completed', result:{results:items}};
 }
 
-test('Gemini owner play uses the current-tab preview, matches MKBHD uploads and cancels on disconnect', async()=>{
+test('Gemini owner play tool uses the current-tab preview, matches MKBHD uploads, never triggers on transcript alone, and cancels on disconnect', async()=>{
   const f=await petFixture({panel:true,geminiPlayback:true});
-  await f.finishGeminiTurn('Play the latest MKBHD video',{role:'assistant'});
-  await f.finishGeminiTurn('Play the latest MKBHD video',{sessionId:'stale-session'});
+  // Transcript-only owner turns NEVER trigger playback!
+  await f.finishGeminiTurn('Play the latest MKBHD video');
+  assert.equal(f.lookups.length,0,'transcript-only turn must never trigger video search');
+  assert.equal(f.view,null);
+
+  // Stale session tool call is rejected
+  const staleRes = await f.invokeGeminiPlaybackTool({sessionId:'stale-session',callId:'call-stale'});
+  assert.equal(staleRes.status,'cancelled');
   assert.equal(f.lookups.length,0);
-  await f.finishGeminiTurn('Play the latest MKBHD video');
-  await f.finishGeminiTurn('Play the latest MKBHD video');
+
+  // Valid tool call runs search and returns candidate_ready (not playing!) with alternates
+  const pending = f.invokeGeminiPlaybackTool({callId:'call-mkbhd',turnId:'turn-mkbhd'});
+  await flush();
   assert.equal(f.lookups.length,1);
   assert.equal(f.lookups[0].args.source,'latest_mkbhd');
-  f.lookups[0].resolve(results(newest));await flush();
+  // Duplicate callId / same turn is rejected while in flight
+  const dupRes = await f.invokeGeminiPlaybackTool({callId:'call-mkbhd-2',turnId:'turn-mkbhd'});
+  assert.equal(dupRes.status,'failed');
+  assert.equal(f.lookups.length,1);
+
+  const earlier = {media_id:'MKBhd000002', title:'Earlier MKBHD review', creator:'Marques Brownlee'};
+  f.lookups[0].resolve(results(newest, earlier));await flush();
+  const bridgeResult = await pending;
+  assert.deepEqual(structuredClone(bridgeResult),{
+    status:'candidate_ready',
+    title:newest.title,
+    creator:newest.creator,
+    countdownSeconds:5,
+    alternatesCount:1,
+  });
   assert.equal(f.view.seconds,5);
+  assert.equal(typeof f.view.onShowAlternates,'function','alternate matches are offered');
+
+  // Same-turn turn_complete does NOT cancel the active preview countdown!
+  await f.finishGeminiTurn('Play the latest MKBHD video',{turnId:'turn-mkbhd'});
+  assert.equal(f.view.seconds,5);
+
   const stalePlay=f.view.onPlay;
   f.stopGemini();stalePlay();
   f.clock.advance(5000);await flush();
@@ -486,8 +529,10 @@ test('repeated Private transcripts reach no video route or adapter; explicit ful
 
 test('a public preview cannot commit after the session becomes Private', async()=>{
   const f=await petFixture({panel:true,geminiPlayback:true});
-  await f.finishGeminiTurn('Play the latest MKBHD video');
+  const pending=f.invokeGeminiPlaybackTool({callId:'call-pub',turnId:'turn-pub'});
+  await flush();
   f.lookups[0].resolve(results(newest));await flush();
+  assert.equal((await pending).status,'candidate_ready');
   const stalePlay=f.view.onPlay;
   f.setGeminiSession({sessionChoice:'private'});
   stalePlay();
@@ -496,14 +541,20 @@ test('a public preview cannot commit after the session becomes Private', async()
   assert.deepEqual(f.plays,[]);
 });
 
-test('private video query waits for trusted expiring confirmation and then shows existing playback preview', async()=>{
+test('private video tool call waits for trusted expiring confirmation and then shows existing playback preview', async()=>{
   const f=await petFixture({panel:true,geminiPlayback:true});
   const trustedClick=()=>Object.defineProperty(new Event('click'),'isTrusted',{value:true});
   f.setGeminiSession({sessionChoice:'private',activePrivateTools:true});
-  await f.finishGeminiTurn('Play Malayalam comedy videos',{turnId:'priv-1',privateTools:true});
+  const res1=await f.invokeGeminiPlaybackTool({
+    callId:'priv-c1',turnId:'priv-1',privateTools:true,query:'Malayalam comedy',source:null,searchOnly:false,
+  });
+  assert.deepEqual(res1,{status:'confirmation_required',query:'Malayalam comedy'});
   assert.deepEqual(f.previewRoutes,[]);
   assert.deepEqual(f.adapterCalls,[]);
   assert.match(f.$('#tmGeminiPlaybackConfirmText').textContent,/"Malayalam comedy"/);
+  assert.equal(f.$('#tmGeminiPlaybackApprove').disabled,false);
+  // Same-turn completion preserves the pending confirmation prompt.
+  await f.finishGeminiTurn('Play Malayalam comedy videos',{turnId:'priv-1',privateTools:true});
   assert.equal(f.$('#tmGeminiPlaybackApprove').disabled,false);
   // Untrusted click does not perform external search.
   f.$('#tmGeminiPlaybackApprove').dispatchEvent(new Event('click'));
@@ -522,14 +573,18 @@ test('private video query waits for trusted expiring confirmation and then shows
   f.view.onPlay();await flush();
   assert.deepEqual(f.plays,[video.media_id]);
   // Stale (expired) and hidden prompts are rejected.
-  await f.finishGeminiTurn('Search for Hindi movie songs',{turnId:'priv-2',privateTools:true});
+  await f.invokeGeminiPlaybackTool({
+    callId:'priv-c2',turnId:'priv-2',privateTools:true,query:'Hindi movie songs',source:null,searchOnly:true,
+  });
   assert.match(f.$('#tmGeminiPlaybackConfirmText').textContent,/"Hindi movie songs"/);
   f.clock.advance(12_000);await flush();
   assert.equal(f.$('#tmGeminiPlaybackApprove').disabled,true);
   f.$('#tmGeminiPlaybackApprove').dispatchEvent(trustedClick());
   await flush();
   assert.equal(f.lookups.length,1);
-  await f.finishGeminiTurn('Search for Tamil songs',{turnId:'priv-3',privateTools:true});
+  await f.invokeGeminiPlaybackTool({
+    callId:'priv-c3',turnId:'priv-3',privateTools:true,query:'Tamil songs',source:null,searchOnly:true,
+  });
   f.hide();await flush();
   assert.equal(f.$('#tmGeminiPlaybackApprove').disabled,true);
   f.$('#tmGeminiPlaybackApprove').dispatchEvent(trustedClick());
@@ -537,12 +592,23 @@ test('private video query waits for trusted expiring confirmation and then shows
   assert.equal(f.lookups.length,1);
 });
 
-test('Gemini owner search displays grounded results and waits for an explicit selection', async()=>{
+test('Gemini playback tool handles search choices, ambiguous no-autoplay, no results, and Tap Play recovery', async()=>{
   const f=await petFixture({geminiPlayback:true,blockAutoplay:true});
-  await f.finishGeminiTurn('Search for Malayalam comedy videos');
+  const pending=f.invokeGeminiPlaybackTool({
+    callId:'call-search',turnId:'turn-search',query:'Malayalam comedy',source:null,searchOnly:true,
+  });
+  await flush();
   assert.equal(f.lookups[0].args.query,'Malayalam comedy');
   const video={title:'Malayalam Comedy',creator:'Studio',media_id:'comedy00001'};
-  f.lookups[0].resolve(results(video));await flush();
+  const alt={title:'Malayalam Comedy Clips',creator:'Studio 2',media_id:'comedy00003'};
+  f.lookups[0].resolve(results(video, alt));await flush();
+  assert.deepEqual(structuredClone(await pending),{
+    status:'choices_ready',
+    candidates:[
+      {title:'Malayalam Comedy',creator:'Studio'},
+      {title:'Malayalam Comedy Clips',creator:'Studio 2'},
+    ],
+  });
   assert.equal(f.view.choices[0].candidate.media_id,video.media_id);
   await f.poll(6);
   assert.deepEqual(f.plays,[]);
@@ -553,6 +619,18 @@ test('Gemini owner search displays grounded results and waits for an explicit se
   f.view.onPlay();await flush();
   assert.deepEqual(f.controls,['resume_preview']);
   assert.equal(f.lookups.length,1);
+
+  // No results returns no_results without claiming playing
+  const emptyPending=f.invokeGeminiPlaybackTool({
+    callId:'call-empty',turnId:'turn-empty',query:'Nonexistent obscure clip',source:null,searchOnly:false,
+  });
+  await flush();
+  f.lookups[1].resolve(results());await flush();
+  assert.deepEqual(structuredClone(await emptyPending),{
+    status:'no_results',
+    code:'preview_no_results',
+    query:'Nonexistent obscure clip',
+  });
 });
 
 for(const panel of [false,true]){
