@@ -2455,6 +2455,11 @@ const teslamonUrlRouter=createDevicePlanner({provider:'route'});
 const teslamonGeminiLive=createTeslaMonGeminiLiveRelay({
   enabled:config.teslamonGeminiLive.enabled,
   googleSearchEnabled:config.teslamonGeminiLive.googleSearchEnabled,
+  defaultModel:config.teslamonGeminiLive.defaultModel,
+  defaultThinkingLevel:config.teslamonGeminiLive.defaultThinkingLevel,
+  playbackEnabled:config.teslamonGeminiLive.playbackEnabled,
+  fullscreenEnabled:config.teslamonGeminiLive.fullscreenEnabled,
+  ownerPrincipal:config.teslamonGeminiLive.ownerPrincipal,
   readOnlyTools:config.teslamonGeminiLive.readOnlyTools,
 });
 const teslamonGeminiCommandStt=createTeslaMonGeminiCommandSttRelay({
@@ -2486,15 +2491,23 @@ async function verifyTeslaMonVoiceRequest(req,res,next){
 app.post('/api/teslamon/capabilities',verifyTeslaMonVoiceRequest,(req,res)=>{
   if(req.body&&Object.keys(req.body).length)
     return res.status(400).json({status:'failed',code:'unexpected_body'});
+  const geminiCaps=teslamonGeminiLive.getCapabilitiesForPrincipal(req.teslamonVoiceIdentity);
   return res.json({status:'ok',localTranscription:teslamonPowerAlxSTT.available,
     modelConfigured:false,engine:teslamonPowerAlxSTT.engine,
     codexAvailable:teslamonCodex.available,
-    geminiLiveAvailable:teslamonGeminiLive.enabled,
-    geminiLiveGoogleSearchAvailable:teslamonGeminiLive.enabled&&teslamonGeminiLive.googleSearchEnabled,
+    geminiLiveAvailable:geminiCaps.available,
+    geminiLiveGoogleSearchAvailable:geminiCaps.googleSearchAvailable,
+    geminiLiveModels:geminiCaps.models,
+    geminiLiveDefaultModel:geminiCaps.defaultModel,
+    geminiLiveDefaultThinkingLevel:geminiCaps.defaultThinkingLevel,
+    geminiLiveThinkingModels:geminiCaps.thinkingModels,
+    geminiLiveThinkingLevels:geminiCaps.thinkingLevels,
+    geminiLiveToolsAvailable:geminiCaps.toolsAvailable,
+    geminiLiveCapabilities:geminiCaps.capabilities,
     geminiCommandSttAvailable:teslamonGeminiCommandStt.enabled});
 });
-// Separate opt-in parked-only Gemini 3.8 Live push-to-talk session bootstrap.
-// Conversation-only; never grants tools, commands, or API secrets to browsers.
+// Separate opt-in parked-only Gemini Live session bootstrap (3.8 Live / 4 Live).
+// Never grants raw API secrets, arbitrary MCP tools, or Mac control to browsers.
 app.post('/api/teslamon/gemini-live/session',verifyTeslaMonVoiceRequest,(req,res)=>{
   const outcome=teslamonGeminiLive.createSessionTicket({
     body:req.body,

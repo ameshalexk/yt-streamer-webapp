@@ -2,7 +2,11 @@
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveReadOnlyToolsConfigFromEnv } from "./lib/teslamon-gemini-live.js";
+import {
+  resolveGeminiLiveClientCapabilitiesConfigFromEnv,
+  resolveGeminiLiveModelConfigFromEnv,
+  resolveReadOnlyToolsConfigFromEnv,
+} from "./lib/teslamon-gemini-live.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -89,13 +93,16 @@ export const config = {
   // Safety: cap concurrent ffmpeg streams so a Mac doesn't melt
   maxConcurrentStreams: int("MAX_STREAMS", 3),
 
-  // Opt-in parked-only Gemini 3.8 Live voice relay in TeslaMon.
-  // Disabled by default; API secret is loaded lazily at runtime only.
-  // Optional read-only HA/Tesla status tools are also strictly default-off
-  // and require explicit opt-in plus normalized owner issuer + subject.
+  // Opt-in parked-only Gemini Live voice relay (Gemini 3.8 Live and Gemini 4 Live
+  // with optional thinking) in TeslaMon. Disabled by default; API secret is loaded
+  // lazily at runtime only. Optional HA/Tesla/Obsidian tools and same-tab
+  // playback/fullscreen gates are strictly default-off and require explicit opt-in
+  // plus normalized owner issuer + subject.
   teslamonGeminiLive: {
     enabled: process.env.TESLAMON_GEMINI_LIVE_ENABLED === "1",
     googleSearchEnabled: process.env.TESLAMON_GEMINI_LIVE_GOOGLE_SEARCH !== "0",
+    ...resolveGeminiLiveModelConfigFromEnv(process.env),
+    ...resolveGeminiLiveClientCapabilitiesConfigFromEnv(process.env),
     readOnlyTools: resolveReadOnlyToolsConfigFromEnv(process.env),
   },
 

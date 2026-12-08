@@ -8,6 +8,12 @@ import * as capture from '../public/teslamon-capture.js';
 import * as awake from '../public/teslamon-wake-phrases.js';
 import * as book from '../public/teslamon-audiobook-command.js';
 import * as geminiCommandStt from '../public/teslamon-gemini-command-stt.js';
+import {
+  GEMINI_LIVE_MODEL_3_8, GEMINI_LIVE_MODEL_4,
+  isAllowedGeminiFullscreenLocation, normalizeGeminiLiveCapabilities,
+} from '../public/teslamon-gemini-live.js';
+import {createGeminiOwnerPlaybackRouter} from '../public/teslamon-gemini-playback.js';
+import {matchExplicitFullscreenIntent} from '../public/teslamon-gemini-fullscreen.js';
 import {createTeslaMonCommandPreview} from '../public/teslamon-command-preview.js';
 import {createTeslaMonCommandPreviewView} from '../public/teslamon-aura.js';
 
@@ -167,8 +173,11 @@ class Element extends EventTarget {
   dataset = {};
   style = {};
   value = '';
+  label = {};
   classList = {contains: () => false};
   querySelectorAll() { return []; }
+  replaceChildren() {}
+  closest() { return this.label; }
   append(child) { child.parentElement = this; }
   contains() { return false; }
   setAttribute() {}
@@ -176,20 +185,22 @@ class Element extends EventTarget {
   getBoundingClientRect() { return {left: 0, top: 0, right: 80, bottom: 80, width: 280}; }
 }
 
-async function petFixture({requireBookLookup = false, panel = false, enablePlanner = false, blockAutoplay = false} = {}) {
+async function petFixture({requireBookLookup = false, panel = false, enablePlanner = false, blockAutoplay = false, geminiPlayback = false} = {}) {
   const clock = fakeClock();
   const elements = new Map();
   const $ = selector => {
-    if (!elements.has(selector)) elements.set(selector, new Element());
+    if (!elements.has(selector)) {
+      const element = new Element();
+      elements.set(selector, element);
+    }
     return elements.get(selector);
   };
   const body = new Element();
-  const pet = new Element();
-  pet.querySelector = $;
   const document = Object.assign(new EventTarget(), {body, hidden: false,
-    createElement: () => pet, querySelector: () => null});
+    createElement: () => Object.assign(new Element(), {querySelector: $}), querySelector: () => null});
   const events = new EventTarget();
   const requests = [], matches = [], lookups = [], plays = [], playCalls = [], tracks = [], transcripts = [], plans = [], books = [], controls = [];
+  const adapterCalls = [], previewRoutes = [], fullscreenTurns = [];
   const ui = {aura: null, panel: null};
   const expansions = [];
   let phase = 'standby', entry = 0, active = false, revision = 0, recorderStarts = 0, monitor;
@@ -220,20 +231,54 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
       this.dispatchEvent(new Event('stop'));
     }
   }
-  let auraCallbacks, panelCapture;
+  let auraCallbacks, panelCapture, geminiCallbacks;
+  const geminiSession = {
+    sessionId: 'mock-session', accessExpiresAt: Date.now() + 120_000,
+    parkedAcknowledged: true, connected: true, state: 'ready', mode: 'ptt',
+    activePlayback: geminiPlayback,
+    activeFullscreen: geminiPlayback,
+    setCapabilities() {},
+    stop() {
+      this.connected = false;
+      geminiCallbacks.onState(this);
+    },
+    setParkedAcknowledged(value) {
+      this.parkedAcknowledged = value;
+      if(!value)this.stop();
+    },
+  };
   const context = vm.createContext({
     ...intent, ...awake, ...book,
+    GEMINI_LIVE_MODEL_3_8, GEMINI_LIVE_MODEL_4, normalizeGeminiLiveCapabilities,
+    matchExplicitFullscreenIntent, isAllowedGeminiFullscreenLocation,
+    createGeminiOwnerPlaybackRouter: options => createGeminiOwnerPlaybackRouter({
+      ...options,
+      routePreview(...args) {
+        previewRoutes.push(args[0]);
+        options.routePreview(...args);
+      },
+    }),
+    createTeslaMonGeminiFullscreenRouter: () => ({
+      handleOwnerTurnComplete: turn => fullscreenTurns.push(turn),
+      setOptIn(){}, dismissFallback(){}, revoke(){},
+    }),
+    createTeslaMonGeminiLiveClient: geminiPlayback ? callbacks => {
+      geminiCallbacks = callbacks;
+      return geminiSession;
+    } : undefined,
     GEMINI_COMMAND_STT_LABEL: geminiCommandStt.GEMINI_COMMAND_STT_LABEL,
     GEMINI_COMMAND_STT_MODEL_ID: geminiCommandStt.GEMINI_COMMAND_STT_MODEL_ID,
     createTeslaMonGeminiCommandSttCapture: geminiCommandStt.createTeslaMonGeminiCommandSttCapture,
     formatGeminiCommandSttError: geminiCommandStt.formatGeminiCommandSttError,
     parseTeslaMonDeviceUrl: () => null, parseTeslaMonVideoUrl: () => null,
-    location: {hostname: 'teslamon-stage.ameshalex.com', protocol: 'https:', pathname: '/', search: ''},
-    localStorage: {getItem: key => panel && key==='ytStreamerTeslaMonAuraEnabledV1'?'0':null, setItem(){}},
+    location: {hostname: geminiPlayback?'stream.ameshalex.com':'teslamon-stage.ameshalex.com', protocol: 'https:', pathname: '/', search: ''},
+    localStorage: {getItem: key => panel && key==='ytStreamerTeslaMonAuraEnabledV1'?'0':
+      geminiPlayback&&key==='ytStreamerTeslaMonVoiceMode'?'gemini':null, setItem(){}},
     document, URLSearchParams, AbortController, Blob,
     crypto: {randomUUID: () => '00000000-0000-4000-8000-000000000000'},
     MutationObserver: class { observe() {} disconnect() {} },
     MediaRecorder: Recorder, AudioContext: class {}, Worker: class {}, WebAssembly,
+    WebSocket: class {},
     navigator: {mediaDevices: {getUserMedia}}, innerWidth: 390, innerHeight: 844,
     performance: {now: clock.now}, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
     setInterval: () => 0, clearInterval() {}, getComputedStyle: () => ({getPropertyValue: () => '0'}),
@@ -288,6 +333,7 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
       get_playback_revision: () => revision,
       get_player_state: () => playerState,
       execute(action, args, options) {
+        adapterCalls.push(action);
         if(action==='get_player_state')return {status:'completed', state:playerState};
         if(action==='search_media'){
           const reply = deferred();
@@ -335,7 +381,10 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
     },
     fetch: async (endpoint,request) => {
       if(endpoint==='/api/teslamon/capabilities')
-        return {status: 200, json: async () => ({codexAvailable: true})};
+        return {status: 200, json: async () => ({codexAvailable: true,
+          geminiLiveAvailable: geminiPlayback,
+          geminiLiveToolsAvailable: geminiPlayback,
+          geminiLiveCapabilities: {playbackEnabled: geminiPlayback, fullscreenEnabled: geminiPlayback}})};
       if(enablePlanner&&endpoint==='/api/teslamon/plan'){
         const plan=deferred();
         plans.push({...plan,request});
@@ -347,9 +396,12 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
   context.window = context;
   context.addEventListener = events.addEventListener.bind(events);
   vm.runInContext(petSource, context, {filename:'teslamon-pet.js'});
+  if(geminiPlayback)$('#tmGeminiParked').checked=true;
   if(panel)$('#tmFace').dispatchEvent(new Event('click'));
   await flush();
   const f = {clock, ui, requests, tracks, matches, lookups, plays, playCalls, transcripts, plans, books, controls, expansions, $, grant,
+    adapterCalls, previewRoutes, fullscreenTurns,
+    setGeminiSession(fields) { Object.assign(geminiSession, fields); },
     get view(){ return panel ? ui.panel : ui.aura; },
     get recorderStarts(){ return recorderStarts; },
     get monitor(){ return monitor; },
@@ -362,6 +414,12 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
     pagehide() { events.dispatchEvent(new Event('pagehide')); },
     manualPlayback: () => setRevision(null),
     updatePlayback: fields => { playerState={...playerState,...fields}; },
+    async finishGeminiTurn(text, fields = {}) {
+      geminiCallbacks.onOwnerTurnComplete({role:'user',finalized:true,turnId:'turn-1',
+        sessionId:geminiSession.sessionId,accessExpiresAt:geminiSession.accessExpiresAt,text,...fields});
+      await flush();
+    },
+    stopGemini: () => geminiSession.stop(),
     async poll(seconds) {
       for(let i=0;i<seconds;i++){clock.advance(1000);await flush();}
     },
@@ -383,6 +441,119 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
 function results(...items) {
   return {status:'completed', result:{results:items}};
 }
+
+test('Gemini owner play uses the current-tab preview, matches MKBHD uploads and cancels on disconnect', async()=>{
+  const f=await petFixture({panel:true,geminiPlayback:true});
+  await f.finishGeminiTurn('Play the latest MKBHD video',{role:'assistant'});
+  await f.finishGeminiTurn('Play the latest MKBHD video',{sessionId:'stale-session'});
+  assert.equal(f.lookups.length,0);
+  await f.finishGeminiTurn('Play the latest MKBHD video');
+  await f.finishGeminiTurn('Play the latest MKBHD video');
+  assert.equal(f.lookups.length,1);
+  assert.equal(f.lookups[0].args.source,'latest_mkbhd');
+  f.lookups[0].resolve(results(newest));await flush();
+  assert.equal(f.view.seconds,5);
+  const stalePlay=f.view.onPlay;
+  f.stopGemini();stalePlay();
+  f.clock.advance(5000);await flush();
+  assert.equal(f.view,null);
+  assert.deepEqual(f.plays,[]);
+  assert.deepEqual(f.plans,[]);
+  assert.deepEqual(f.requests,[]);
+});
+
+test('repeated Private transcripts reach no video route or adapter; explicit fullscreen stays local', async()=>{
+  const f=await petFixture({panel:true,geminiPlayback:true,enablePlanner:true});
+  const phrase='Search for Cedar Ridge repair notes';
+  f.setGeminiSession({sessionChoice:'private',activePrivateTools:false});
+  await f.finishGeminiTurn(phrase,{turnId:'selected'});
+  await f.finishGeminiTurn(phrase,{turnId:'selected-repeat'});
+  f.setGeminiSession({sessionChoice:'conversation',activePrivateTools:true});
+  await f.finishGeminiTurn(phrase,{turnId:'active'});
+  await f.finishGeminiTurn(phrase,{turnId:'active-repeat'});
+  f.$('#tmText').value=phrase;
+  f.$('#tmForm').dispatchEvent(new Event('submit',{cancelable:true}));
+  await flush();
+  assert.deepEqual(f.previewRoutes,[]);
+  assert.deepEqual(f.adapterCalls,[]);
+  assert.deepEqual(f.fullscreenTurns,[]);
+  assert.deepEqual(f.plans,[]);
+  await f.finishGeminiTurn('Enter fullscreen',{turnId:'fullscreen'});
+  assert.equal(f.fullscreenTurns.length,1);
+  assert.deepEqual(f.adapterCalls,[]);
+  assert.deepEqual(f.previewRoutes,[]);
+});
+
+test('a public preview cannot commit after the session becomes Private', async()=>{
+  const f=await petFixture({panel:true,geminiPlayback:true});
+  await f.finishGeminiTurn('Play the latest MKBHD video');
+  f.lookups[0].resolve(results(newest));await flush();
+  const stalePlay=f.view.onPlay;
+  f.setGeminiSession({sessionChoice:'private'});
+  stalePlay();
+  await f.poll(6);
+  assert.deepEqual(f.adapterCalls,['get_player_state','search_media']);
+  assert.deepEqual(f.plays,[]);
+});
+
+test('private video query waits for trusted expiring confirmation and then shows existing playback preview', async()=>{
+  const f=await petFixture({panel:true,geminiPlayback:true});
+  const trustedClick=()=>Object.defineProperty(new Event('click'),'isTrusted',{value:true});
+  f.setGeminiSession({sessionChoice:'private',activePrivateTools:true});
+  await f.finishGeminiTurn('Play Malayalam comedy videos',{turnId:'priv-1',privateTools:true});
+  assert.deepEqual(f.previewRoutes,[]);
+  assert.deepEqual(f.adapterCalls,[]);
+  assert.match(f.$('#tmGeminiPlaybackConfirmText').textContent,/"Malayalam comedy"/);
+  assert.equal(f.$('#tmGeminiPlaybackApprove').disabled,false);
+  // Untrusted click does not perform external search.
+  f.$('#tmGeminiPlaybackApprove').dispatchEvent(new Event('click'));
+  await flush();
+  assert.deepEqual(f.adapterCalls,[]);
+  // Trusted click performs lookup and shows the existing playback preview.
+  f.$('#tmGeminiPlaybackApprove').dispatchEvent(trustedClick());
+  await flush();
+  assert.equal(f.$('#tmGeminiPlaybackApprove').disabled,true);
+  assert.equal(f.lookups.length,1);
+  assert.equal(f.lookups[0].args.query,'Malayalam comedy');
+  const video={title:'Malayalam Comedy',creator:'Studio',media_id:'comedy00002'};
+  f.lookups[0].resolve(results(video));await flush();
+  assert.equal(f.view.seconds,5);
+  assert.equal(f.view.candidate.media_id,video.media_id);
+  f.view.onPlay();await flush();
+  assert.deepEqual(f.plays,[video.media_id]);
+  // Stale (expired) and hidden prompts are rejected.
+  await f.finishGeminiTurn('Search for Hindi movie songs',{turnId:'priv-2',privateTools:true});
+  assert.match(f.$('#tmGeminiPlaybackConfirmText').textContent,/"Hindi movie songs"/);
+  f.clock.advance(12_000);await flush();
+  assert.equal(f.$('#tmGeminiPlaybackApprove').disabled,true);
+  f.$('#tmGeminiPlaybackApprove').dispatchEvent(trustedClick());
+  await flush();
+  assert.equal(f.lookups.length,1);
+  await f.finishGeminiTurn('Search for Tamil songs',{turnId:'priv-3',privateTools:true});
+  f.hide();await flush();
+  assert.equal(f.$('#tmGeminiPlaybackApprove').disabled,true);
+  f.$('#tmGeminiPlaybackApprove').dispatchEvent(trustedClick());
+  await flush();
+  assert.equal(f.lookups.length,1);
+});
+
+test('Gemini owner search displays grounded results and waits for an explicit selection', async()=>{
+  const f=await petFixture({geminiPlayback:true,blockAutoplay:true});
+  await f.finishGeminiTurn('Search for Malayalam comedy');
+  assert.equal(f.lookups[0].args.query,'Malayalam comedy');
+  const video={title:'Malayalam Comedy',creator:'Studio',media_id:'comedy00001'};
+  f.lookups[0].resolve(results(video));await flush();
+  assert.equal(f.view.choices[0].candidate.media_id,video.media_id);
+  await f.poll(6);
+  assert.deepEqual(f.plays,[]);
+  f.view.choices[0].onSelect();await flush();
+  assert.deepEqual(f.plays,[video.media_id]);
+  await f.poll(1);
+  assert.equal(f.view.playLabel,'Tap Play');
+  f.view.onPlay();await flush();
+  assert.deepEqual(f.controls,['resume_preview']);
+  assert.equal(f.lookups.length,1);
+});
 
 for(const panel of [false,true]){
   test(`${panel?'panel mic':'Aura hold'} shows the exact STT words before audiobook and channel lookup`, async () => {
