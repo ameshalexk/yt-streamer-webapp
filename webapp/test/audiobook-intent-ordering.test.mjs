@@ -52,8 +52,8 @@ class Element {
     handlers.push(fn);
     this.listeners.set(type, handlers);
   }
-  async emit(type) {
-    await Promise.all((this.listeners.get(type) || []).map(fn => fn({ target: this })));
+  async emit(type, extra = {}) {
+    await Promise.all((this.listeners.get(type) || []).map(fn => fn({ target: this, preventDefault() {}, ...extra })));
   }
   click() {
     assert.equal(this.disabled, false);
@@ -380,4 +380,58 @@ test("chapter stop on the final chapter preserves the finished book bookmark", a
   assert.equal(toggle.disabled, true);
   assert.equal(toggle.attributes.get("aria-pressed"), "false");
   assert.equal(fixture.element("audiobookPlay").textContent, "Replay book");
+});
+
+test("seeking back after the final chapter finishes exits Book finished and re-enables Stop after this chapter", async () => {
+  const fixture = harness({ seedCatalog: twoChapters });
+  await playAudiobook(fixture);
+  await fixture.audio.finishChapter();
+  await fixture.audio.advanceOneSecond();
+  await fixture.audio.finishChapter();
+  const toggle = fixture.element("audiobookStopAfterChapter");
+  const play = fixture.element("audiobookPlay");
+  const status = fixture.element("audiobookStatus");
+  assert.equal(status.textContent, "Book finished");
+  assert.equal(play.textContent, "Replay book");
+  assert.equal(toggle.disabled, true);
+
+  // Seeking forward at the end is a no-op and preserves Book finished.
+  await fixture.element("audiobookSkipForward").click();
+  assert.equal(status.textContent, "Book finished");
+  assert.equal(play.textContent, "Replay book");
+  assert.equal(toggle.disabled, true);
+
+  await fixture.element("audiobookSkipBack").click();
+  fixture.audio.ended = false;
+  await fixture.audio.emit("seeked");
+
+  assert.equal(fixture.audio.currentTime, 585);
+  assert.equal(fixture.progress(nietzsche).bookFinished, false);
+  assert.equal(fixture.bookmark(nietzsche).sectionId, nextChapter.id);
+  assert.equal(fixture.bookmark(nietzsche).position, 585);
+  assert.equal(status.textContent, "Paused");
+  assert.equal(play.textContent, "Resume");
+  assert.equal(toggle.disabled, false);
+
+  await toggle.click();
+  assert.equal(toggle.attributes.get("aria-pressed"), "true");
+  assert.equal(fixture.progress(nietzsche).stopAfterSectionId, nextChapter.id);
+
+  await play.click();
+  assert.deepEqual(fixture.audio.attempts.at(-1), { src: nextChapter.enclosureUrl, position: 585 });
+
+  // Seeking to 0:00 from Book finished shows Play and re-enables Stop after this chapter.
+  await fixture.audio.advanceOneSecond();
+  await fixture.audio.finishChapter();
+  assert.equal(status.textContent, "Book finished");
+  assert.equal(play.textContent, "Replay book");
+  assert.equal(toggle.disabled, true);
+
+  await fixture.element("audiobookSeek").emit("keydown", { key: "Home" });
+  fixture.audio.ended = false;
+  await fixture.audio.emit("seeked");
+  assert.equal(fixture.audio.currentTime, 0);
+  assert.equal(status.textContent, "Paused");
+  assert.equal(play.textContent, "Play");
+  assert.equal(toggle.disabled, false);
 });
