@@ -73,6 +73,9 @@ async function startRelayHarness(t, {
   limits = {},
   readOnlyTools = undefined,
   withProductionMediaRelay = false,
+  playbackEnabled = false,
+  fullscreenEnabled = false,
+  ownerPrincipal = undefined,
 } = {}) {
   const diagnostics = [];
   const relay = createTeslaMonGeminiLiveRelay({
@@ -81,6 +84,9 @@ async function startRelayHarness(t, {
     upstreamUrl,
     keyProvider,
     limits,
+    playbackEnabled,
+    fullscreenEnabled,
+    ...(ownerPrincipal ? { ownerPrincipal } : {}),
     ...(readOnlyTools !== undefined ? { readOnlyTools } : {}),
     onDiagnostic: (evt) => diagnostics.push(evt),
   });
@@ -219,6 +225,77 @@ function collectMessages(ws) {
         });
       });
     },
+  };
+}
+
+function mockAudioTurn(ws, { transcription = "Play MKBHD", finished = false, interrupted = false } = {}) {
+  ws.send(Buffer.from(JSON.stringify({
+    serverContent: {
+      ...(interrupted ? { interrupted: true } : {}),
+      inputTranscription: { text: transcription, ...(finished ? { finished: true } : {}) },
+    },
+  })), { binary: true });
+}
+
+function mockCompletedTurn(ws) {
+  ws.send(Buffer.from(JSON.stringify({
+    serverContent: {
+      modelTurn: {
+        parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: Buffer.from([1, 0]).toString("base64") } }],
+      },
+      turnComplete: true,
+    },
+  })), { binary: true });
+}
+
+async function startPlaybackRelayTurn(t, {
+  model = "models/gemini-3.8-live",
+  thinkingLevel = "off",
+  mode = "ptt",
+  playbackEnabled = true,
+  fullscreenEnabled = false,
+  transcriptLimit,
+  onUpstreamMessage,
+} = {}) {
+  let setup;
+  const upstream = await startMockGeminiUpstream(t, (ws) => {
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.setup) {
+        setup = msg.setup;
+        ws.send(Buffer.from(JSON.stringify({ setupComplete: {} })), { binary: true });
+      } else {
+        onUpstreamMessage?.(ws, msg);
+      }
+    });
+  });
+  const h = await startRelayHarness(t, {
+    enabled: true,
+    upstreamUrl: upstream.url,
+    playbackEnabled,
+    fullscreenEnabled,
+    ownerPrincipal: { subject: "owner-sub", issuer: ISSUER },
+    ...(transcriptLimit ? { limits: { maxTranscriptChars: transcriptLimit } } : {}),
+  });
+  const request = await h.requestSession({ body: {
+    parkedAcknowledged: true,
+    model,
+    thinkingLevel,
+    mode,
+    privateTools: false,
+  } });
+  assert.equal(request.status, 200);
+  const client = h.openClientWs();
+  const inbox = collectMessages(client);
+  await once(client, "open");
+  client.send(JSON.stringify({ type: "auth", ticket: request.body.ticket, parkedAcknowledged: true }));
+  assert.equal((await inbox.next()).data.type, "ready");
+  client.send(JSON.stringify({ type: "turn_start" }));
+  const listening = await inbox.next();
+  assert.equal(listening.data.type, "listening");
+  return {
+    h, upstream, getSetup: () => setup, client, inbox, turnId: listening.data.turnId,
+    capabilities: request.body.capabilities,
   };
 }
 
@@ -377,6 +454,16 @@ test("buildGeminiLiveSetupMessage targets models/gemini-3.8-live with AUDIO outp
   assert.deepEqual(msg.setup.outputAudioTranscription, {});
   assert.equal("tools" in msg.setup, false);
   assert.equal("toolConfig" in msg.setup, false);
+  assert.match(msg.setup.systemInstruction.parts[0].text, /media playback/);
+
+  for (const model of ["models/gemini-3.8-live", "models/gemini-4-live"]) {
+    const playback = buildGeminiLiveSetupMessage({ model, playbackEnabled: true, googleSearch: true });
+    const instruction = playback.setup.systemInstruction.parts[0].text;
+    assert.match(instruction, /app's existing player/);
+    assert.match(instruction, /Do not refuse the playback request/);
+    assert.doesNotMatch(instruction, /Same-tab media playback is unavailable/);
+  }
+  assert.match(msg.setup.systemInstruction.parts[0].text, /Same-tab media playback is unavailable/);
 });
 
 test("parseGeminiLiveFrame parses binary UTF-8 JSON carefully and rejects malformed frames", () => {
@@ -410,7 +497,7 @@ test("extractGeminiLiveServerEvents extracts 24 kHz PCM, transcripts, and fails 
     },
   });
   assert.equal(events.length, 4);
-  assert.deepEqual(events[0], { kind: "transcript", role: "user", text: "Hello Gemini" });
+  assert.deepEqual(events[0], { kind: "transcript", role: "user", text: "Hello Gemini", final: false });
   assert.equal(events[1].kind, "audio");
   assert.equal(events[1].sampleRate, 24000);
   assert.deepEqual(events[1].pcm, pcm);
@@ -421,6 +508,11 @@ test("extractGeminiLiveServerEvents extracts 24 kHz PCM, transcripts, and fails 
     toolCall: { functionCalls: [{ name: "unlock_car", args: {} }] },
   });
   assert.deepEqual(toolEvents, [{ kind: "unsupported_tool_call" }]);
+
+  const finalInput = extractGeminiLiveServerEvents({
+    serverContent: { inputTranscription: { text: "Play MKBHD", finished: true } },
+  });
+  assert.deepEqual(finalInput, [{ kind: "transcript", role: "user", text: "Play MKBHD", final: true }]);
 });
 
 test("relay stays disabled by default and never touches keyProvider when disabled", async (t) => {
@@ -590,6 +682,7 @@ test("full push-to-talk round-trip streams 16 kHz PCM16LE up, plays 24 kHz PCM16
 
   const turnComplete = await inbox.next();
   assert.equal(turnComplete.data.type, "turn_complete");
+  assert.equal(turnComplete.data.turnId, listening.data.turnId);
 
   // Check upstream received activityStart -> audio/pcm;rate=16000 -> activityEnd
   assert.deepEqual(upstreamSeen[1], { realtimeInput: { activityStart: {} } });
@@ -613,6 +706,180 @@ test("full push-to-talk round-trip streams 16 kHz PCM16LE up, plays 24 kHz PCM16
   assert.equal(diagText.includes(FAKE_KEY), false);
   assert.equal(diagText.includes("weather"), false);
   assert.equal(diagText.includes("clear outside"), false);
+});
+
+test("signed playback relay binds finalized input and fallback text to the active turn", async (t) => {
+  const audio = Buffer.from([1, 0, 0, 0]);
+
+  const early = await startPlaybackRelayTurn(t, {
+    model: "models/gemini-3.8-live",
+    onUpstreamMessage(ws, msg) {
+      if (msg.realtimeInput?.audio) mockAudioTurn(ws, { finished: true });
+      if (msg.realtimeInput?.activityEnd) mockCompletedTurn(ws);
+    },
+  });
+  assert.equal(early.capabilities.playbackEnabled, true);
+  assert.equal(early.getSetup().model, "models/gemini-3.8-live");
+  assert.match(early.getSetup().systemInstruction.parts[0].text, /app's existing player/);
+  early.upstream.connections[0].ws.send(Buffer.from(JSON.stringify({
+    serverContent: { inputTranscription: { text: "stale prior turn", finished: true } },
+  })), { binary: true });
+  const stale = await early.inbox.next();
+  assert.deepEqual(stale.data, {
+    type: "transcript", role: "user", text: "stale prior turn", turnId: early.turnId,
+  });
+  early.client.send(audio, { binary: true });
+  const currentTranscript = await early.inbox.next();
+  assert.equal(currentTranscript.data.type, "transcript");
+  assert.equal(currentTranscript.data.turnId, early.turnId);
+  assert.equal(currentTranscript.data.text, "Play MKBHD");
+  early.client.send(JSON.stringify({ type: "turn_end" }));
+  assert.equal((await early.inbox.next()).data.type, "responding");
+  assert.deepEqual((await early.inbox.next()).data, {
+    type: "owner_input_final", turnId: early.turnId, text: "Play MKBHD",
+  });
+  assert.equal((await early.inbox.next()).binary, true);
+  const earlyComplete = await early.inbox.next();
+  assert.equal(earlyComplete.data.type, "turn_complete");
+  assert.equal(earlyComplete.data.turnId, early.turnId);
+  assert.equal("ownerText" in earlyComplete.data, false);
+  assert.equal(early.getSetup().generationConfig.thinkingConfig, undefined);
+  early.client.send(JSON.stringify({ type: "stop" }));
+  await once(early.client, "close");
+
+  const fallback = await startPlaybackRelayTurn(t, {
+    model: "models/gemini-4-live",
+    thinkingLevel: "high",
+    onUpstreamMessage(ws, msg) {
+      if (msg.realtimeInput?.activityEnd) {
+        mockAudioTurn(ws, { finished: false });
+        mockCompletedTurn(ws);
+      }
+    },
+  });
+  assert.equal(fallback.getSetup().model, "models/gemini-4-live");
+  assert.equal(fallback.getSetup().generationConfig.thinkingConfig.thinkingLevel, "HIGH");
+  fallback.client.send(audio, { binary: true });
+  fallback.client.send(JSON.stringify({ type: "turn_end" }));
+  assert.equal((await fallback.inbox.next()).data.type, "responding");
+  assert.equal((await fallback.inbox.next()).data.type, "transcript");
+  assert.equal((await fallback.inbox.next()).binary, true);
+  const fallbackComplete = await fallback.inbox.next();
+  assert.equal(fallbackComplete.data.type, "turn_complete");
+  assert.equal(fallbackComplete.data.turnId, fallback.turnId);
+  assert.equal(fallbackComplete.data.ownerText, "Play MKBHD");
+  fallback.client.send(JSON.stringify({ type: "stop" }));
+  await once(fallback.client, "close");
+
+  const interrupted = await startPlaybackRelayTurn(t, {
+    model: "models/gemini-4-live",
+    thinkingLevel: "high",
+    mode: "handsfree",
+    onUpstreamMessage(ws, msg) {
+      if (msg.realtimeInput?.audio) {
+        mockAudioTurn(ws, { finished: true, interrupted: true });
+        mockCompletedTurn(ws);
+      }
+    },
+  });
+  interrupted.client.send(audio, { binary: true });
+  assert.equal((await interrupted.inbox.next()).data.type, "interrupted");
+  assert.equal((await interrupted.inbox.next()).data.type, "responding");
+  assert.equal((await interrupted.inbox.next()).data.type, "transcript");
+  assert.equal((await interrupted.inbox.next()).binary, true);
+  const interruptedComplete = await interrupted.inbox.next();
+  assert.equal(interruptedComplete.data.type, "turn_complete");
+  assert.equal(interruptedComplete.data.turnId, interrupted.turnId);
+  assert.equal("ownerText" in interruptedComplete.data, false);
+  interrupted.client.send(JSON.stringify({ type: "stop" }));
+  await once(interrupted.client, "close");
+
+  const truncated = await startPlaybackRelayTurn(t, {
+    transcriptLimit: 12,
+    onUpstreamMessage(ws, msg) {
+      if (msg.realtimeInput?.audio) mockAudioTurn(ws, { transcription: "Play a very long MKBHD clip", finished: true });
+      if (msg.realtimeInput?.activityEnd) mockCompletedTurn(ws);
+    },
+  });
+  truncated.client.send(audio, { binary: true });
+  assert.equal((await truncated.inbox.next()).data.type, "transcript");
+  truncated.client.send(JSON.stringify({ type: "turn_end" }));
+  assert.equal((await truncated.inbox.next()).data.type, "responding");
+  assert.equal((await truncated.inbox.next()).binary, true);
+  const truncatedComplete = await truncated.inbox.next();
+  assert.equal(truncatedComplete.data.type, "turn_complete");
+  assert.equal("ownerText" in truncatedComplete.data, false);
+  truncated.client.send(JSON.stringify({ type: "stop" }));
+  await once(truncated.client, "close");
+
+  const fullscreenOnly = await startPlaybackRelayTurn(t, {
+    playbackEnabled: false,
+    fullscreenEnabled: true,
+    onUpstreamMessage(ws, msg) {
+      if (msg.realtimeInput?.activityEnd) {
+        mockAudioTurn(ws, { finished: false });
+        mockCompletedTurn(ws);
+      }
+    },
+  });
+  assert.equal(fullscreenOnly.capabilities.playbackEnabled, false);
+  assert.equal(fullscreenOnly.capabilities.fullscreenEnabled, true);
+  assert.match(fullscreenOnly.getSetup().systemInstruction.parts[0].text, /Same-tab media playback is unavailable/);
+  fullscreenOnly.client.send(audio, { binary: true });
+  fullscreenOnly.client.send(JSON.stringify({ type: "turn_end" }));
+  assert.equal((await fullscreenOnly.inbox.next()).data.type, "responding");
+  assert.equal((await fullscreenOnly.inbox.next()).data.type, "transcript");
+  assert.equal((await fullscreenOnly.inbox.next()).binary, true);
+  const fullscreenComplete = await fullscreenOnly.inbox.next();
+  assert.equal(fullscreenComplete.data.ownerText, "Play MKBHD");
+  fullscreenOnly.client.send(JSON.stringify({ type: "stop" }));
+  await once(fullscreenOnly.client, "close");
+});
+
+test("Gemini 4 thinking handsfree routes canonical input with a standalone finished marker", async (t) => {
+  const fixture = await startPlaybackRelayTurn(t, {
+    model: "models/gemini-4-live",
+    thinkingLevel: "high",
+    mode: "handsfree",
+    onUpstreamMessage(ws, msg) {
+      if (!msg.realtimeInput?.audio) return;
+      ws.send(JSON.stringify({
+        serverContent: { interimInputTranscription: { text: "Play the wrong video", finished: true } },
+      }));
+      mockAudioTurn(ws, { transcription: "Play MKBHD", finished: false });
+      ws.send(JSON.stringify({
+        serverContent: { inputTranscription: { finished: true } },
+      }));
+      mockCompletedTurn(ws);
+    },
+  });
+  fixture.client.send(Buffer.from([1, 0, 0, 0]), { binary: true });
+  assert.deepEqual((await fixture.inbox.next()).data, {
+    type: "transcript", role: "user", text: "Play MKBHD", turnId: fixture.turnId,
+  });
+  assert.equal((await fixture.inbox.next()).data.type, "responding");
+  assert.deepEqual((await fixture.inbox.next()).data, {
+    type: "owner_input_final", turnId: fixture.turnId, text: "Play MKBHD",
+  });
+  assert.equal((await fixture.inbox.next()).binary, true);
+  const complete = await fixture.inbox.next();
+  assert.equal(complete.data.turnId, fixture.turnId);
+  assert.equal("ownerText" in complete.data, false);
+  fixture.client.send(JSON.stringify({ type: "stop" }));
+  await once(fixture.client, "close");
+});
+
+test("handsfree finalized transcription without current-turn audio cannot end the turn", async (t) => {
+  const fixture = await startPlaybackRelayTurn(t, { mode: "handsfree" });
+  fixture.upstream.connections[0].ws.send(Buffer.from(JSON.stringify({
+    serverContent: { inputTranscription: { text: "Play MKBHD", finished: true } },
+  })), { binary: true });
+  const transcript = await fixture.inbox.next();
+  assert.equal(transcript.data.type, "transcript");
+  assert.equal(transcript.data.turnId, fixture.turnId);
+  await assert.rejects(fixture.inbox.next(100), /Timed out waiting for WS message/);
+  fixture.client.send(JSON.stringify({ type: "stop" }));
+  await once(fixture.client, "close");
 });
 
 test("relay rejects abnormal frames, injected setup/tools, odd PCM bytes, and upstream toolCall", async (t) => {
@@ -966,6 +1233,7 @@ test("relay declares read-only tools only for exact owner, invokes injected fake
   assert.equal((await ownerInbox.next()).data.type, "ready");
 
   const ownerDeclarations = upstreamSetups[0].tools?.[0]?.functionDeclarations || [];
+  assert.match(upstreamSetups[0].systemInstruction.parts[0].text, /Same-tab media playback is unavailable/);
   assert.deepEqual(
     ownerDeclarations.map((d) => d.name),
     ["get_home_entity_status", "get_tesla_charging_status"],

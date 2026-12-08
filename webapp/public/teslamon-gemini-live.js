@@ -821,7 +821,9 @@ export function createTeslaMonGeminiLiveClient({
   playerFactory = createPcm24kPlayer,
   onState = () => {},
   onTranscript = () => {},
-  onOwnerTurnComplete = () => {},
+  onOwnerInputFinal = () => false,
+  onOwnerTurnComplete = () => false,
+  shouldDeferHandsFreeFollowup = () => false,
   onTurnInvalidated = () => {},
   onGrounding = () => {},
   onActionConfirmation = () => {},
@@ -861,8 +863,9 @@ export function createTeslaMonGeminiLiveClient({
   let activeSessionId = null;
   let activeSessionExpiresAt = 0;
   let lastServerTurnId = null;
+  const seenServerTurnIds = new Set();
   let turnCounter = 0;
-  let activeOwnerTurn = null; // { turnId, sessionId, sessionToken, socket, chunks, completed }
+  let activeOwnerTurn = null;
   let pendingAction = null;
   let actionTimer = null;
   const seenActionTokens = new Set();
@@ -901,8 +904,10 @@ export function createTeslaMonGeminiLiveClient({
       sessionId: activeSessionId,
       sessionToken,
       socket: ws,
-      chunks: [],
-      completed: false,
+      legacyText: '',
+      finalText: null,
+      interrupted: false,
+      suppressReply: false,
     };
     activeOwnerTurn = turn;
     return turn;
@@ -940,7 +945,7 @@ export function createTeslaMonGeminiLiveClient({
       capabilities.privateToolsAvailable && capabilities.lightWriteAvailable &&
       activePrivateTools && activeLightWrite && !activeGoogleSearch &&
       state === 'responding' && awaitingTurnComplete && wsReady && ws?.readyState === 1 &&
-      activeOwnerTurn?.serverTurnId && activeOwnerTurn.socket === ws &&
+      activeOwnerTurn?.serverTurnId && !activeOwnerTurn.interrupted && activeOwnerTurn.socket === ws &&
       activeOwnerTurn.sessionToken === sessionToken && activeOwnerTurn.sessionId === activeSessionId &&
       now() < activeSessionExpiresAt && isStartAllowed();
   }
@@ -1289,6 +1294,7 @@ export function createTeslaMonGeminiLiveClient({
     activeSessionId = null;
     activeSessionExpiresAt = 0;
     lastServerTurnId = null;
+    seenServerTurnIds.clear();
     sessionMode = null;
     connectingMode = null;
     activeGoogleSearch = false;
@@ -1418,7 +1424,7 @@ export function createTeslaMonGeminiLiveClient({
     return true;
   }
 
-  function scheduleHandsFreeFollowup() {
+  function scheduleHandsFreeFollowup(minimumDelayMs = 0) {
     followupTimer = clearTimer(followupTimer);
     if (
       disposed ||
@@ -1438,7 +1444,7 @@ export function createTeslaMonGeminiLiveClient({
     }
     const owner = capture;
     const run = handsFreeRun;
-    const delay = Math.max(0, Number(handsFreeFollowupDelayMs) || 0);
+    const delay = Math.max(minimumDelayMs, Number(handsFreeFollowupDelayMs) || 0);
     followupTimer = timers.setTimeout(() => {
       followupTimer = null;
       if (
@@ -1463,8 +1469,41 @@ export function createTeslaMonGeminiLiveClient({
         stop('Hands-free session stopped.');
         return;
       }
+      if (shouldDeferHandsFreeFollowup()) {
+        scheduleHandsFreeFollowup(250);
+        return;
+      }
       beginHandsFreeTurn(owner, { isFollowup: true });
     }, delay);
+  }
+
+  function ownerTurnIsCurrent(turn) {
+    return Boolean(
+      turn && !turn.interrupted && !disposed && turn.socket === ws &&
+      turn.sessionToken === sessionToken && turn.sessionId === activeSessionId &&
+      wsReady && ws?.readyState === 1 && parkedAcknowledged &&
+      documentObj?.hidden !== true && Number(now()) < activeSessionExpiresAt && isStartAllowed()
+    );
+  }
+
+  function emitOwnerTurn(callback, turn, text, playbackEligible) {
+    if (typeof text !== 'string' || !text.trim() || text.length > MAX_TRANSCRIPT_CHARS) return false;
+    try {
+      return callback({
+        role: 'user',
+        finalized: true,
+        text,
+        turnId: turn.serverTurnId || turn.turnId,
+        sessionId: turn.sessionId,
+        accessExpiresAt: activeSessionExpiresAt,
+        mode: sessionMode,
+        googleSearch: activeGoogleSearch,
+        privateTools: activePrivateTools,
+        playbackEligible,
+      }) === true;
+    } catch {
+      return false;
+    }
   }
 
   function handleServerMessage(msg) {
@@ -1497,13 +1536,15 @@ export function createTeslaMonGeminiLiveClient({
       return;
     }
     if (msg.type === 'listening') {
-      if (activeOwnerTurn?.serverTurnId && msg.turnId !== activeOwnerTurn.serverTurnId) {
-        clearActiveOwnerTurn();
-      }
-      if (activeOwnerTurn && typeof msg.turnId === 'string' && msg.turnId &&
-          msg.turnId !== lastServerTurnId && !activeOwnerTurn.serverTurnId) {
-        activeOwnerTurn.serverTurnId = msg.turnId;
-        lastServerTurnId = msg.turnId;
+      if (typeof msg.turnId === 'string' && msg.turnId && msg.turnId !== activeOwnerTurn?.serverTurnId) {
+        if (seenServerTurnIds.has(msg.turnId) || seenServerTurnIds.size >= 128) return;
+        if (activeOwnerTurn?.serverTurnId) {
+          clearActiveOwnerTurn('turn_changed');
+        } else if (activeOwnerTurn) {
+          activeOwnerTurn.serverTurnId = msg.turnId;
+          lastServerTurnId = msg.turnId;
+          seenServerTurnIds.add(msg.turnId);
+        }
       }
       if (Number.isInteger(msg.turnsRemaining)) {
         turnsRemaining = msg.turnsRemaining;
@@ -1543,33 +1584,39 @@ export function createTeslaMonGeminiLiveClient({
       setState('responding', formatGeminiLiveMessage(msg.code, 'Turn limit reached; waiting for reply…'));
       return;
     }
+    if (msg.type === 'owner_input_final') {
+      const turn = activeOwnerTurn;
+      if (!activePlayback || !turn?.serverTurnId || msg.turnId !== turn.serverTurnId ||
+          !ownerTurnIsCurrent(turn) || turn.finalText !== null ||
+          !awaitingTurnComplete ||
+          typeof msg.text !== 'string' || msg.text.length > MAX_TRANSCRIPT_CHARS) return;
+      turn.finalText = msg.text;
+      if (emitOwnerTurn(onOwnerInputFinal, turn, turn.finalText, true)) {
+        turn.suppressReply = true;
+        player.stopPlayback();
+      }
+      return;
+    }
     if (msg.type === 'transcript') {
       const role = msg.role === 'user' ? 'user' : msg.role === 'assistant' ? 'assistant' : null;
       const text = typeof msg.text === 'string' ? msg.text.slice(0, MAX_TRANSCRIPT_CHARS) : '';
+      const turn = activeOwnerTurn;
+      if (msg.turnId && msg.turnId !== turn?.serverTurnId) return;
       if (role && text) {
         if (role === 'assistant') {
+          if (turn?.suppressReply) return;
           extendWakeInhibit();
-        } else if (
-          role === 'user' &&
-          activeOwnerTurn &&
-          !activeOwnerTurn.completed &&
-          activeOwnerTurn.socket === ws &&
-          activeOwnerTurn.sessionToken === sessionToken &&
-          activeOwnerTurn.sessionId === activeSessionId &&
-          (!msg.turnId || msg.turnId === activeOwnerTurn.serverTurnId) &&
-          wsReady &&
-          ws &&
-          ws.readyState === 1 &&
-          parkedAcknowledged &&
-          documentObj?.hidden !== true
-        ) {
-          activeOwnerTurn.chunks.push(text);
+        } else if (ownerTurnIsCurrent(turn) && turn.finalText === null && !msg.turnId) {
+          // Legacy display streams can still feed the fullscreen callback, never playback.
+          const combined = turn.legacyText ? turn.legacyText + ' ' + text : text;
+          turn.legacyText = combined.slice(0, MAX_TRANSCRIPT_CHARS);
         }
         try { onTranscript({ role, text }); } catch {}
       }
       return;
     }
     if (msg.type === 'grounding') {
+      if (activeOwnerTurn?.suppressReply) return;
       const grounding = sanitizeGeminiGrounding(msg);
       if (grounding) {
         try { onGrounding(grounding); } catch {}
@@ -1577,13 +1624,21 @@ export function createTeslaMonGeminiLiveClient({
       return;
     }
     if (msg.type === 'interrupted') {
-      clearActiveOwnerTurn();
+      const turn = activeOwnerTurn;
+      if (msg.turnId && msg.turnId !== turn?.serverTurnId) return;
+      if (turn) turn.interrupted = true;
+      clearActionConfirmation();
+      notifyTurnInvalidated('interrupted');
       player.stopPlayback();
       return;
     }
     if (msg.type === 'turn_complete') {
-      if (activeOwnerTurn?.serverTurnId && msg.turnId !== activeOwnerTurn.serverTurnId) return;
-      if (msg.turnId && !activeOwnerTurn?.serverTurnId) return;
+      if (sessionMode === 'ptt' && holding) return;
+      const turn = activeOwnerTurn;
+      const expectedTurnId = turn ? turn.serverTurnId : awaitingTurnComplete && lastServerTurnId;
+      if ((expectedTurnId || msg.turnId) && msg.turnId !== expectedTurnId) return;
+      const acceptedInput = awaitingTurnComplete;
+      const isCurrent = ownerTurnIsCurrent(turn) && (sessionMode !== 'ptt' || acceptedInput);
       awaitingTurnComplete = false;
       if (Number.isInteger(msg.turnsRemaining)) {
         turnsRemaining = msg.turnsRemaining;
@@ -1592,43 +1647,15 @@ export function createTeslaMonGeminiLiveClient({
       if (sessionMode === 'handsfree') {
         muteHandsFreeUplink();
       }
-      const completedTurn = activeOwnerTurn;
       clearActiveOwnerTurn();
-      const sameActiveTurn = Boolean(
-        !disposed &&
-        completedTurn &&
-        !completedTurn.completed &&
-        completedTurn.socket === ws &&
-        completedTurn.sessionToken === sessionToken &&
-        completedTurn.sessionId === activeSessionId &&
-        wsReady &&
-        ws &&
-        ws.readyState === 1 &&
-        parkedAcknowledged &&
-        documentObj?.hidden !== true &&
-        isStartAllowed()
-      );
-      if (sameActiveTurn) {
-        completedTurn.completed = true;
-        const text = completedTurn.chunks
-          .map((chunk) => (typeof chunk === 'string' ? chunk.trim() : ''))
-          .filter(Boolean)
-          .join(' ')
-          .slice(0, MAX_TRANSCRIPT_CHARS);
-        if (text && Number(now()) < activeSessionExpiresAt) {
-          try {
-            onOwnerTurnComplete({
-              role: 'user',
-              finalized: true,
-              text,
-              turnId: completedTurn.turnId,
-              sessionId: completedTurn.sessionId,
-              accessExpiresAt: activeSessionExpiresAt,
-              mode: sessionMode,
-              googleSearch: activeGoogleSearch,
-              privateTools: activePrivateTools,
-            });
-          } catch {}
+      if (isCurrent && !turn.suppressReply) {
+        const exactRelayTurn = Boolean(turn.serverTurnId);
+        const relayText = exactRelayTurn && typeof msg.ownerText === 'string' ? msg.ownerText : null;
+        const text = turn.finalText ?? relayText ?? turn.legacyText;
+        const playbackEligible = activePlayback && acceptedInput && turn.finalText === null && relayText !== null;
+        if (emitOwnerTurn(onOwnerTurnComplete, turn, text, playbackEligible) && playbackEligible) {
+          turn.suppressReply = true;
+          player.stopPlayback();
         }
       }
       if (!disposed && !player.playing && wsReady) {
@@ -1879,6 +1906,8 @@ export function createTeslaMonGeminiLiveClient({
               return;
             }
             if (!wsReady) return;
+            const audioTurn = activeOwnerTurn;
+            if (audioTurn?.suppressReply || audioTurn?.interrupted) return;
             if (data instanceof ArrayBuffer) {
               if (sessionMode === 'handsfree' && state === 'listening') {
                 muteHandsFreeUplink();
@@ -1891,7 +1920,8 @@ export function createTeslaMonGeminiLiveClient({
             if (typeof Blob !== 'undefined' && data instanceof Blob) {
               try {
                 const arrayBuffer = await data.arrayBuffer();
-                if (token === sessionToken && ws === socket && !disposed) {
+                if (token === sessionToken && ws === socket && !disposed && !audioTurn?.suppressReply && !audioTurn?.interrupted &&
+                    (!audioTurn || !activeOwnerTurn || audioTurn === activeOwnerTurn)) {
                   if (sessionMode === 'handsfree' && state === 'listening') {
                     muteHandsFreeUplink();
                     awaitingTurnComplete = true;
@@ -2282,7 +2312,7 @@ export function createTeslaMonGeminiLiveClient({
   }
 
   function cancel() {
-    clearActiveOwnerTurn();
+    clearActiveOwnerTurn('cancelled');
     if (!holding) {
       if (!handsFreeRun) stopMicCapture({ flush: false });
       return;

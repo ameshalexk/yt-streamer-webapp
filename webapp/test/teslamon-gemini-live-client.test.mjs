@@ -1966,3 +1966,149 @@ test("confirmation becomes unusable on expiry, server cancellation, turn change,
     });
   }
 });
+
+for (const [model, thinkingLevel] of [
+  [GEMINI_LIVE_MODEL_3_8, undefined],
+  [GEMINI_LIVE_MODEL_4, "off"],
+  [GEMINI_LIVE_MODEL_4, "high"],
+]) {
+  for (const mode of ["ptt", "handsfree"]) {
+    test(`${model} ${thinkingLevel ?? "default"} ${mode}: playback uses the exact finalized relay turn and leaves grounded replies streaming`, async t => {
+      FakeWebSocket.instances.length = 0;
+      const requests = [], routed = [], transcripts = [], grounding = [], audio = [];
+      let currentTime = 10_000;
+      const response = { mode, googleSearch: true, privateTools: false };
+      const doc = Object.assign(new EventTarget(), { hidden: false });
+      const client = createTeslaMonGeminiLiveClient({
+        fetchImpl: async (_url, init) => {
+          requests.push(JSON.parse(init.body));
+          return { ok: true, json: async () => ({ ...await createSessionResponse().json(), ...response }) };
+        },
+        WebSocketImpl: FakeWebSocket,
+        getUserMedia: async () => ({ getTracks: () => [createFakeTrack()] }),
+        AudioContextImpl: function FakeCtx() { return createFakeAudioContext(); },
+        documentObj: doc,
+        now: () => currentTime,
+        handsFreeFollowupDelayMs: 60_000,
+        playerFactory: () => ({
+          playing: false, async unlock() { return true; }, enqueue: pcm => audio.push(pcm),
+          stopPlayback() {}, dispose() {},
+        }),
+        onTranscript: text => transcripts.push(text),
+        onGrounding: value => grounding.push(value),
+        onOwnerInputFinal: turn => {
+          if (!turn.text.startsWith("Play ")) return false;
+          routed.push(["final", turn.turnId, turn.text]);
+          return true;
+        },
+        onOwnerTurnComplete: turn => {
+          if (!turn.playbackEligible || !turn.text.startsWith("Play ")) return false;
+          routed.push(["fallback", turn.turnId, turn.text]);
+          return true;
+        },
+      });
+      t.after(() => client.dispose());
+      client.setCapabilities({
+        privateToolsProtocol: true, googleSearchAvailable: true, playbackEnabled: true,
+        models: [GEMINI_LIVE_MODEL_3_8, GEMINI_LIVE_MODEL_4],
+        thinkingLevels: ["off", "high"],
+      });
+      client.setModel(model);
+      if (thinkingLevel) client.setThinkingLevel(thinkingLevel);
+      client.setParkedAcknowledged(true);
+      client.setMode(mode);
+
+      async function connect(turnId, grant = true) {
+        const pending = mode === "ptt" ? client.start() : client.onLocalWake({ keyword: "hey_gemini" });
+        await flushMicrotasks();
+        const socket = FakeWebSocket.instances.at(-1);
+        socket.open();
+        socket.emitJson({ type: "ready", ...response, accessExpiresAt: currentTime + 30_000,
+          capabilities: { playbackEnabled: grant } });
+        if (mode === "ptt") assert.equal(await pending, true);
+        else await flushMicrotasks();
+        assert.equal(client.state, "listening");
+        socket.emitJson({ type: "listening", turnId });
+        return socket;
+      }
+      function endInput(socket) {
+        if (mode === "ptt") client.release();
+        else socket.emitJson({ type: "responding" });
+      }
+      const command = "Play the latest MKBHD video";
+      let ws = await connect("t_1_early");
+      assert.equal(requests.at(-1).model, model);
+      assert.equal(requests.at(-1).thinkingLevel, thinkingLevel);
+      if (mode === "ptt") {
+        ws.emitJson({ type: "owner_input_final", turnId: "t_1_early", text: command });
+        ws.emitJson({ type: "turn_complete", turnId: "t_1_early", ownerText: command });
+        assert.deepEqual(routed, [], "PTT must be released");
+        assert.equal(client.state, "listening");
+      }
+      endInput(ws);
+      ws.emitJson({ type: "transcript", role: "assistant", turnId: "t_1_early", text: command });
+      ws.emitJson({ type: "transcript", role: "user", turnId: "t_1_early", text: command });
+      ws.emitJson({ type: "owner_input_final", turnId: "t_0_wrong", text: command });
+      ws.emitJson({ type: "turn_complete", turnId: "t_0_wrong", ownerText: command });
+      assert.deepEqual(routed, []);
+      ws.emitJson({ type: "owner_input_final", turnId: "t_1_early", text: command });
+      assert.deepEqual(routed, [["final", "t_1_early", command]]);
+      const beforeSuppressed = transcripts.length;
+      ws.emitJson({ type: "transcript", role: "assistant", turnId: "t_1_early", text: "I played it." });
+      ws.emitBinary(new Uint8Array(8));
+      ws.emitJson({ type: "owner_input_final", turnId: "t_1_early", text: command });
+      ws.emitJson({ type: "turn_complete", turnId: "t_1_early", ownerText: command });
+      assert.equal(transcripts.length, beforeSuppressed);
+      assert.equal(audio.length, 0);
+      assert.equal(routed.length, 1);
+
+      const staleSocketMessage = ws.onmessage;
+      client.stop();
+      ws = await connect("t_1_fallback");
+      endInput(ws);
+      staleSocketMessage({ data: JSON.stringify({ type: "owner_input_final", turnId: "t_1_fallback", text: command }) });
+      assert.equal(routed.length, 1, "a previous socket cannot route into the current turn");
+      ws.emitJson({ type: "turn_complete", turnId: "t_1_fallback", ownerText: command });
+      ws.emitJson({ type: "turn_complete", turnId: "t_1_fallback", ownerText: command });
+      assert.deepEqual(routed.at(-1), ["fallback", "t_1_fallback", command]);
+      assert.equal(routed.length, 2);
+
+      client.stop();
+      ws = await connect("t_1_grounded");
+      endInput(ws);
+      ws.emitJson({ type: "owner_input_final", turnId: "t_1_grounded", text: "What did MKBHD review yesterday?" });
+      ws.emitJson({ type: "transcript", role: "assistant", turnId: "t_1_grounded", text: "Here is the review." });
+      ws.emitJson({ type: "grounding", sources: [{ title: "Review", url: "https://example.test/review" }], queries: [] });
+      ws.emitBinary(new Uint8Array(8));
+      assert.equal(transcripts.at(-1).text, "Here is the review.");
+      assert.equal(audio.length, 1, "ordinary output streams before completion");
+      assert.equal(grounding.length, 1);
+      ws.emitJson({ type: "turn_complete", turnId: "t_1_grounded", ownerText: command });
+      assert.equal(routed.length, 2, "fallback cannot replace a finalized non-media input");
+
+      for (const [name, validGrant, invalidate] of [
+        ["interrupted", true, socket => socket.emitJson({ type: "interrupted", turnId: socket.turnId })],
+        ["hidden", true, () => {
+          doc.hidden = true;
+          doc.dispatchEvent(new Event("visibilitychange"));
+          doc.hidden = false;
+        }],
+        ["cancelled", true, () => client.cancel()],
+        ["expired", true, () => { currentTime += 30_000; }],
+        ["unfinalized", true, () => {}],
+        ["no_grant", false, () => {}],
+      ]) {
+        client.stop();
+        const turnId = "t_1_" + name;
+        ws = await connect(turnId, validGrant);
+        ws.turnId = turnId;
+        endInput(ws);
+        ws.emitJson({ type: "transcript", role: "user", turnId, text: command });
+        invalidate(ws);
+        if (name !== "unfinalized") ws.emitJson({ type: "owner_input_final", turnId, text: command });
+        ws.emitJson({ type: "turn_complete", turnId, ...(name === "unfinalized" ? {} : { ownerText: command }) });
+        assert.equal(routed.length, 2, name);
+      }
+    });
+  }
+}

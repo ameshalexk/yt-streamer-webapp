@@ -10,9 +10,9 @@ test('explicit play and search preserve public video phrases in multiple languag
   for (const [phrase, query, searchOnly] of [
     ['Play Malayalam comedy videos', 'Malayalam comedy', false],
     ['Search for Hindi movie songs', 'Hindi movie songs', true],
-    ['Could you find മലയാളം കോമഡി?', 'മലയാളം കോമഡി', true],
+    ['Could you find മലയാളം കോമഡി videos?', 'മലയാളം കോമഡി', true],
     ['Play नया हिंदी गाना', 'नया हिंदी गाना', false],
-    ['Search for Studio Ghibli interviews', 'Studio Ghibli interviews', true],
+    ['Search for Studio Ghibli interview videos', 'Studio Ghibli interview', true],
   ]) {
     assert.deepEqual(parseGeminiOwnerVideoIntent(phrase), {
       intent: {tool: 'preview_search', args: {query}}, searchOnly,
@@ -22,6 +22,20 @@ test('explicit play and search preserve public video phrases in multiple languag
     intent: {tool: 'preview_search', args: {query: 'MKBHD latest videos', source: 'latest_mkbhd'}},
     searchOnly: false,
   });
+  for (const phrase of [
+    'Hey Gemini, play the latest MKBHD video',
+    'Hey, Mycroft! Play Marques Brownlee’s newest upload',
+    'Hey Gemini play the latest M.K.B.H.D. video',
+    "Hey Gemini's, play M.K.B.H.D. latest video",
+  ]) {
+    assert.deepEqual(parseGeminiOwnerVideoIntent(phrase), {
+      intent: {tool: 'preview_search', args: {query: 'MKBHD latest videos', source: 'latest_mkbhd'}},
+      searchOnly: false,
+    });
+  }
+  assert.deepEqual(parseGeminiOwnerVideoIntent('Hey, Gemini!'), {wakeOnly: true});
+  assert.deepEqual(parseGeminiOwnerVideoIntent('Hey Mycroft.'), {wakeOnly: true});
+  assert.deepEqual(parseGeminiOwnerVideoIntent("Hey Mycroft's!"), {wakeOnly: true});
 });
 
 test('playback grammar refuses unrelated, compound, remote, private, and URL requests', () => {
@@ -32,8 +46,60 @@ test('playback grammar refuses unrelated, compound, remote, private, and URL req
     'play my Tesla camera footage', 'search for Home Assistant entity state',
     'play Hindi music then turn on the lights', 'play Malayalam music and open the garage',
     'play Music on another tab', 'play videos on the TV', 'play https://youtu.be/a',
+    'Hey Gemini, what is MKBHD doing?', 'Hey Gemini, hey Mycroft, play videos',
+    'Show me today’s weather', 'Search for nearby restaurants', 'Find a dentist near me',
     'play the video at example.com', 'play javascript:alert(1)', 'play Music; echo test',
+    'play M.K.B.H.D.com video',
   ]) assert.equal(parseGeminiOwnerVideoIntent(phrase), null, phrase);
+});
+
+test('recognized media commands and bare wake prompts return true once, with grant and current session', () => {
+  let enabled = false;
+  let session = 's1';
+  const previews = [];
+  const prompts = [];
+  const route = createGeminiOwnerPlaybackRouter({
+    isCurrentSession: turn => turn.sessionId === session,
+    isPlaybackEnabled: () => enabled,
+    routePreview: (...args) => previews.push(args),
+    routeFullscreen: () => {},
+    onCommandPrompt: turn => prompts.push(turn.turnId),
+  });
+  const makeTurn = (turnId, text) => ({role: 'user', finalized: true, sessionId: 's1', turnId, text});
+  assert.equal(route(makeTurn('disabled', 'Hey Gemini')), false);
+  enabled = true;
+  assert.equal(route(makeTurn('wake', 'Hey Gemini')), true);
+  assert.equal(route(makeTurn('wake', 'Hey Gemini')), false);
+  assert.deepEqual(prompts, ['wake']);
+  assert.equal(previews.length, 0, 'bare wake does not become a search');
+  assert.equal(route(makeTurn('play', 'Hey Mycroft, Play the newest M.K.B.H.D. upload')), true);
+  assert.equal(previews.length, 1);
+  session = 's2';
+  assert.equal(route(makeTurn('stale', 'Play MKBHD')), false);
+  assert.equal(previews.length, 1);
+});
+
+test('playback-only routing leaves normal turns untouched and defers fullscreen handling to turn completion', () => {
+  const previews = [];
+  const fullscreenTurns = [];
+  const route = createGeminiOwnerPlaybackRouter({
+    isCurrentSession: () => true,
+    isPlaybackEnabled: () => true,
+    routePreview: (...args) => previews.push(args),
+    routeFullscreen: turn => fullscreenTurns.push(turn),
+  });
+  const turn = {role:'user', finalized:true, sessionId:'s1', turnId:'early-1',
+    playbackEligible:true, text:'Play Malayalam comedy'};
+  assert.equal(route({...turn, turnId:'normal-1', text:'Show me today’s weather'}, {playbackOnly:true}), false);
+  assert.equal(route({...turn, turnId:'ungranted', playbackEligible:false}, {playbackOnly:true}), false);
+  assert.equal(route(turn, {playbackOnly:true}), true);
+  assert.equal(previews.length, 1);
+  assert.deepEqual(fullscreenTurns, [turn], 'recognized finalized input routes through existing owner-turn handling');
+  assert.equal(route(turn), false, 'matching turn completion does not route playback twice');
+  assert.deepEqual(fullscreenTurns, [turn], 'a deduplicated completion does not rerun owner-turn handling');
+  assert.equal(route({...turn, turnId:'ungranted', playbackEligible:true}), true,
+    'an early turn without a grant does not consume the matching completion fallback');
+  assert.equal(previews.length, 2);
 });
 
 test('only a current finalized owner turn reaches the same-tab handlers and consumes its ID', () => {
@@ -218,7 +284,7 @@ test('Gemini preview uses the existing yt-dlp source ordering and generic releva
   const latest = parseGeminiOwnerVideoIntent('Play the latest MKBHD video');
   const ordered = await player.resolvePreview(latest.intent);
   assert.deepEqual(ordered.candidates.map(item => item.media_id), [newer.media_id, older.media_id]);
-  const search = parseGeminiOwnerVideoIntent('Search for नया हिंदी गाना');
+  const search = parseGeminiOwnerVideoIntent('Search for नया हिंदी गाना videos');
   const matched = await player.resolvePreview(search.intent);
   assert.equal(search.searchOnly, true);
   assert.equal(matched.preview.media_id, hindi.media_id);
