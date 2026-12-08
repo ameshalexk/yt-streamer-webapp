@@ -6,6 +6,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { EventEmitter, once } from "node:events";
 import { generateKeyPairSync, sign } from "node:crypto";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import {
   TESLAMON_GEMINI_LIVE_MODEL,
@@ -252,6 +254,166 @@ function mockCompletedTurn(ws) {
   })), { binary: true });
 }
 
+test("server entrypoint drains completed hands-free audio and retries unverified direct playback", { timeout: 20_000 }, async (t) => {
+  const root = await fs.mkdtemp(fileURLToPath(new URL("../../.gl-", import.meta.url)));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  let provider;
+  const upstream = await startMockGeminiUpstream(t, (ws) => {
+    provider = collectMessages(ws);
+    ws.once("message", () => ws.send(JSON.stringify({ setupComplete: {} })));
+  });
+  const listener = http.createServer();
+  await new Promise((resolve, reject) => {
+    listener.once("error", reject);
+    listener.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = listener.address();
+  await new Promise((resolve) => listener.close(resolve));
+
+  const entry = new URL("../src/server.js", import.meta.url);
+  const live = new URL("../src/lib/teslamon-gemini-live.js", import.meta.url);
+  // Replace only the provider URL/key lookup and JWKS fetch in the child.
+  // The actual entrypoint owns route registration, signed Access and the relay.
+  const relayStub = `
+    import { createTeslaMonGeminiLiveRelay as createRelay } from ${JSON.stringify(live.href)};
+    export * from ${JSON.stringify(live.href)};
+    export const createTeslaMonGeminiLiveRelay = options => createRelay({
+      ...options, upstreamUrl: ${JSON.stringify(upstream.url)}, keyProvider: () => ${JSON.stringify(FAKE_KEY)}
+    });
+  `;
+  const preload = `
+    import { registerHooks } from 'node:module';
+    registerHooks({ resolve(specifier, context, nextResolve) {
+      if (context.parentURL === ${JSON.stringify(entry.href)} && specifier === './lib/teslamon-gemini-live.js') {
+        return { url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(relayStub))}, shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    }});
+    globalThis.fetch = async url => {
+      if (String(url) === ${JSON.stringify(ISSUER + "/cdn-cgi/access/certs")}) {
+        return Response.json({ keys: [${JSON.stringify(jwk)}] });
+      }
+      throw new Error('Unexpected upstream HTTP request in test');
+    };
+  `;
+  const child = spawn(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(preload), fileURLToPath(entry)], {
+    cwd: new URL("..", import.meta.url),
+    env: {
+      HOME: root, TMPDIR: root, PATH: root, HOST: "127.0.0.1", PORT: String(port),
+      DATA_DIR: path.join(root, "data"), LIBRARY_DIR: path.join(root, "library"),
+      APNE_ICLOUD_DIR: path.join(root, "apne"), TESLA_PASSIVE_CONFIG: path.join(root, "tesla"),
+      YT_AI_AGENT_CONTROL_DIR: root,
+      YT_AI_AGENT_ACCESS_TEAM_DOMAIN: new URL(ISSUER).hostname,
+      YT_AI_AGENT_ACCESS_AUDIENCE: AUDIENCE,
+      TESLAMON_GEMINI_LIVE_ENABLED: "1", TESLAMON_GEMINI_LIVE_PLAYBACK_ENABLED: "1",
+      TESLAMON_GEMINI_LIVE_OWNER_SUBJECT: "owner-sub", TESLAMON_GEMINI_LIVE_OWNER_ISSUER: ISSUER,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const exited = once(child, "exit");
+  t.after(async () => {
+    child.kill("SIGKILL");
+    await exited;
+  });
+  let output = "";
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error(`Entry point did not start: ${output}`)), 5000);
+    child.stderr.on("data", (chunk) => { output += chunk; });
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+      if (output.includes("private Mac Control bridge enabled") && output.includes(`127.0.0.1:${port}`)) {
+        clearTimeout(timeout);
+        resolve();
+      }
+    });
+    exited.then(() => {
+      clearTimeout(timeout);
+      reject(new Error(`Entry point exited: ${output}`));
+    });
+  });
+
+  const headers = { origin: ORIGIN, "sec-fetch-site": "same-origin", "content-type": "application/json" };
+  const request = (token) => fetch(`http://127.0.0.1:${port}/api/teslamon/gemini-live/session`, {
+    method: "POST",
+    headers: token ? { ...headers, "cf-access-jwt-assertion": token } : headers,
+    body: JSON.stringify({ mode: "handsfree", parkedAcknowledged: true }),
+    signal: AbortSignal.timeout(2000),
+  });
+  assert.equal((await request()).status, 401);
+  const response = await request(mintJwt());
+  assert.equal(response.status, 200);
+  const { ticket, socketPath, subprotocol } = await response.json();
+  const client = new WebSocket(`ws://127.0.0.1:${port}${socketPath}`, subprotocol, { headers });
+  t.after(() => client.terminate());
+  const inbox = collectMessages(client);
+  const send = (frame) => client.send(JSON.stringify(frame));
+  const sendAudio = (sample) => client.send(Buffer.from([sample, 0]));
+  const receive = async (type) => {
+    const { data } = await inbox.next(3000);
+    assert.equal(data.type, type);
+    return data;
+  };
+  await once(client, "open");
+  send({ type: "auth", ticket, parkedAcknowledged: true });
+  await receive("ready");
+  const { setup } = (await provider.next()).data;
+  assert.equal(setup.generationConfig.speechConfig.languageCode, "en-US");
+  assert.match(setup.systemInstruction.parts[0].text, /spoken reply and confirmation in English only.*proper names and titles/);
+  const providerWs = upstream.connections[0].ws;
+  const callPlayback = (id, query) => providerWs.send(JSON.stringify({
+    toolCall: { functionCalls: [{ id, name: TESLAMON_GEMINI_LIVE_PLAYBACK_TOOL_NAME, args: { query } }] },
+  }));
+  const startTurn = async (sample) => {
+    send({ type: "turn_start" });
+    const { turnId } = await receive("listening");
+    sendAudio(sample);
+    const { data } = await provider.next();
+    assert.deepEqual(Buffer.from(data.realtimeInput.audio.data, "base64"), Buffer.from([sample, 0]));
+    return turnId;
+  };
+
+  const firstTurn = await startTurn(1);
+  mockAudioTurn(providerWs, { transcription: "Play MKBHD", finished: true });
+  mockCompletedTurn(providerWs);
+  await receive("responding");
+  await receive("transcript");
+  assert.equal((await inbox.next()).binary, true);
+  assert.equal((await receive("turn_complete")).turnId, firstTurn);
+  // Simulate PCM already queued by a browser that has yet to process either
+  // relay message. A distinct sample proves this never reaches Gemini.
+  sendAudio(99);
+
+  const rejectedTurn = await startTurn(2);
+  callPlayback("missing_owner", "MKBHD");
+  await receive("responding");
+  assert.deepEqual(await receive("playback_request_rejected"), {
+    type: "playback_request_rejected", turnId: rejectedTurn, code: "owner_request_required",
+  });
+  assert.equal((await provider.next()).data.toolResponse.functionResponses[0].response.code, "owner_request_required");
+  providerWs.send(JSON.stringify({ serverContent: { turnComplete: true } }));
+  await receive("turn_complete");
+
+  const verifiedTurn = await startTurn(3);
+  mockAudioTurn(providerWs, { transcription: "Find Studio Tour" });
+  await receive("transcript");
+  callPlayback("early_call", "Studio Tour");
+  await receive("responding");
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  mockAudioTurn(providerWs, { transcription: "Find Studio Tour video", finished: true });
+  await receive("transcript");
+  const verified = await receive("playback_tool_request");
+  assert.equal(verified.turnId, verifiedTurn);
+  assert.equal(verified.callId, "early_call");
+  assert.equal(verified.searchOnly, true);
+  send({ type: "playback_tool_result", callId: verified.callId, turnId: verifiedTurn, status: "no_results" });
+  assert.equal((await provider.next()).data.toolResponse.functionResponses[0].response.status, "no_results");
+
+  // The drain has no right to accept arbitrary out-of-turn audio.
+  send({ type: "turn_end" }); // Acknowledge the server's automatic end.
+  sendAudio(98);
+  assert.equal((await receive("error")).code, "unexpected_binary_frame");
+});
+
 async function startPlaybackRelayTurn(t, {
   model = "models/gemini-3.8-live",
   thinkingLevel = "off",
@@ -465,6 +627,8 @@ test("buildGeminiLiveSetupMessage targets models/gemini-3.8-live with AUDIO outp
   assert.equal(msg.setup.model, TESLAMON_GEMINI_LIVE_MODEL);
   assert.equal(msg.setup.model, "models/gemini-3.8-live");
   assert.deepEqual(msg.setup.generationConfig.responseModalities, ["AUDIO"]);
+  assert.deepEqual(msg.setup.generationConfig.speechConfig, { languageCode: "en-US" });
+  assert.match(msg.setup.systemInstruction.parts[0].text, /in English only.*proper names and titles/);
   assert.equal(msg.setup.realtimeInputConfig.automaticActivityDetection.disabled, true);
   assert.deepEqual(msg.setup.inputAudioTranscription, {});
   assert.deepEqual(msg.setup.outputAudioTranscription, {});
@@ -484,6 +648,8 @@ test("buildGeminiLiveSetupMessage targets models/gemini-3.8-live with AUDIO outp
       googleSearch: true,
     });
     const instruction = playback.setup.systemInstruction.parts[0].text;
+    assert.deepEqual(playback.setup.generationConfig.speechConfig, { languageCode: "en-US" });
+    assert.match(instruction, /in English only.*proper names and titles/);
     assert.match(instruction, /play_youtube_video/);
     assert.match(instruction, /do not refuse the playback request/i);
     assert.doesNotMatch(instruction, /Same-tab media playback is unavailable/);
@@ -1018,7 +1184,11 @@ test("playback relay rejects transcript-only turns, URLs, duplicates, post-groun
   guardFx.client.send(JSON.stringify({ type: "turn_end" }));
   assert.equal((await guardFx.inbox.next()).data.type, "responding");
 
-  // Emit grounding first -> subsequent play_youtube_video MUST be denied even with play transcript
+  // A queued function call must stay blocked when its transcript arrives in
+  // the same frame as grounding, even though transcription is parsed first.
+  uws.send(Buffer.from(JSON.stringify({
+    toolCall: { functionCalls: [{ id: "during_ground", name: TESLAMON_GEMINI_LIVE_PLAYBACK_TOOL_NAME, args: { query: "MKBHD" } }] },
+  })), { binary: true });
   uws.send(Buffer.from(JSON.stringify({
     serverContent: {
       inputTranscription: { text: "Play MKBHD", finished: true },
@@ -1030,9 +1200,6 @@ test("playback relay rejects transcript-only turns, URLs, duplicates, post-groun
   await guardFx.inbox.next(); // transcript
   await guardFx.inbox.next(); // grounding
   uws.send(Buffer.from(JSON.stringify({
-    toolCall: { functionCalls: [{ id: "after_ground", name: TESLAMON_GEMINI_LIVE_PLAYBACK_TOOL_NAME, args: { query: "MKBHD" } }] },
-  })), { binary: true });
-  uws.send(Buffer.from(JSON.stringify({
     toolCall: { functionCalls: [{ id: "bad_url", name: TESLAMON_GEMINI_LIVE_PLAYBACK_TOOL_NAME, args: { query: "https://youtu.be/abc" } }] },
   })), { binary: true });
   // Duplicate callId
@@ -1043,7 +1210,7 @@ test("playback relay rejects transcript-only turns, URLs, duplicates, post-groun
   assert.deepEqual(
     toolResponses.map((r) => [r.id, r.response.ok, r.response.code]),
     [
-      ["after_ground", false, "untrusted_context_blocked"],
+      ["during_ground", false, "untrusted_context_blocked"],
       ["bad_url", false, "disallowed_media_query"],
       ["bad_url", false, "duplicate_tool_call"],
     ],
@@ -1141,6 +1308,7 @@ test("playback relay rejects transcript-only turns, URLs, duplicates, post-groun
       if (msg.toolResponse) privResponses.push(msg.toolResponse.functionResponses[0]);
     },
   });
+  assert.match(privFx.getSetup().systemInstruction.parts[0].text, /in English only.*proper names and titles/);
   const puws = privFx.upstream.connections[0].ws;
   privFx.client.send(audio, { binary: true });
   privFx.client.send(JSON.stringify({ type: "turn_end" }));

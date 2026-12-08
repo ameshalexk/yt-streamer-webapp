@@ -1347,6 +1347,7 @@ test("hands-free onLocalWake requires parked + handsfree opt-in with zero prewak
   const fetchCalls = [];
   const micTracks = [];
   const contexts = [];
+  const snapshots = [];
   let nextTimerId = 0;
   const scheduledTimers = new Map();
   const timers = {
@@ -1404,6 +1405,7 @@ test("hands-free onLocalWake requires parked + handsfree opt-in with zero prewak
     locationObj: { protocol: "https:", host: "stream.ameshalex.com" },
     timers,
     handsFreeFollowupDelayMs: 250,
+    onState: (snapshot) => snapshots.push(snapshot),
   });
 
   // 1) Before opt-in (unparked, then parked in ptt mode): wake refused with zero network/mic upload
@@ -1496,6 +1498,33 @@ test("hands-free onLocalWake requires parked + handsfree opt-in with zero prewak
   assert.equal(client.state, "idle");
   assert.equal(client.handsFreeActive, false);
   assert.equal(timers.runByDelay(250), 0);
+
+  const failedRun = client.onLocalWake({});
+  await flushMicrotasks();
+  const failedSocket = FakeWebSocket.instances.at(-1);
+  failedSocket.open();
+  failedSocket.emitJson({ type: "ready", mode: "handsfree" });
+  await flushMicrotasks();
+  assert.equal(client.state, "listening");
+  failedSocket.emitJson({ type: "error", code: "unexpected_binary_frame" });
+  assert.equal(await failedRun, false);
+  assert.equal(snapshots.at(-1).state, "error");
+  assert.equal(snapshots.at(-1).handsFreeActive, false);
+  assert.equal(snapshots.at(-1).connected, false);
+  assert.equal(snapshots.at(-1).parkedAcknowledged, true);
+  assert.match(snapshots.at(-1).detail, /lost audio sync.*Tap Talk to retry/);
+  assert.equal(micTracks[1].stopped, true);
+
+  const retry = client.onLocalWake({});
+  await flushMicrotasks();
+  const retrySocket = FakeWebSocket.instances.at(-1);
+  assert.notEqual(retrySocket, failedSocket);
+  retrySocket.open();
+  retrySocket.emitJson({ type: "ready", mode: "handsfree" });
+  await flushMicrotasks();
+  assert.equal(client.state, "listening");
+  client.stop();
+  assert.equal(await retry, true);
 
   client.dispose();
 });
@@ -2066,6 +2095,11 @@ for (const [model, thinkingLevel] of [
         assert.equal(toolCalls.length, 0);
       }
       endInput(ws);
+      ws.emitJson({ type: "playback_request_rejected", turnId: "t_stale", code: "owner_request_required" });
+      assert.equal(client.playbackRetry, "");
+      ws.emitJson({ type: "playback_request_rejected", turnId: "t_1_tool", code: "owner_request_required" });
+      assert.match(client.playbackRetry, /Try “Play” followed by the video title or creator/);
+      assert.equal(client.connected, true);
       ws.emitJson({ type: "transcript", role: "user", turnId: "t_1_tool", text: "Play the latest MKBHD video" });
       // Wrong turnId & bad tool name are rejected
       ws.emitJson({
@@ -2086,6 +2120,7 @@ for (const [model, thinkingLevel] of [
       });
       await flushMicrotasks();
       assert.equal(toolCalls.length, 1);
+      assert.equal(client.playbackRetry, "");
       assert.equal(toolCalls[0].query, "MKBHD latest videos");
       assert.equal(toolCalls[0].source, "latest_mkbhd");
       assert.deepEqual(toolResults(ws), [{

@@ -25,7 +25,7 @@ import {
   isAllowedGeminiFullscreenLocation,
   renderGeminiGroundingList,
   normalizeGeminiLiveCapabilities,
-} from './teslamon-gemini-live.js?v=20261208-gemini-youtube-tool';
+} from './teslamon-gemini-live.js?v=20261208-gemini-live-retry';
 import {createTeslaMonLocalStt} from './teslamon-local-stt.js?v=20261204-command-preview';
 import {bindTeslaMonCaptureButton} from './teslamon-capture-binding.js';
 import {createTeslaMonHandsFree} from './teslamon-handsfree.js?v=20261207-voice-mode1';
@@ -407,6 +407,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     const current=snapshot||{
       state:geminiLiveClient?.state||'idle',
       detail:geminiLiveClient?.detail||'',
+      playbackRetry:geminiLiveClient?.playbackRetry||'',
       connected:Boolean(geminiLiveClient?.connected),
       parkedAcknowledged:Boolean(geminiLiveClient?.parkedAcknowledged),
       holding:Boolean(geminiLiveClient?.holding),
@@ -432,7 +433,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       :phase==='idle'&&current.mode==='handsfree'&&current.parkedAcknowledged
         ?'Hands-Free Armed'
         :(GEMINI_BADGE_LABELS[phase]||'Idle');
-    geminiState.dataset.kind=phase==='error'?'warn':(phase==='listening'||phase==='responding'||phase==='ready')?'ok':'info';
+    geminiState.dataset.kind=phase==='error'||current.playbackRetry?'warn':(phase==='listening'||phase==='responding'||phase==='ready')?'ok':'info';
     if(geminiSessionHelp){
       const choice=current.sessionChoice||(geminiCapabilities.privateToolsAvailable?'private'
         :geminiCapabilities.googleSearchAvailable?'search':'conversation');
@@ -503,7 +504,8 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       return;
     }
     const legacyBusy=isLegacyVoiceCommandActive();
-    geminiState.textContent=cloudWakeStatus||geminiCommandPrompt|| (geminiHandsFreePending
+    geminiState.textContent=(phase==='error'&&current.detail)||current.playbackRetry||
+      cloudWakeStatus||geminiCommandPrompt|| (geminiHandsFreePending
       ?'Requesting microphone permission for Gemini cloud wake…'
       :(current.detail||(current.parkedAcknowledged
         ?(current.mode==='handsfree'
@@ -679,11 +681,6 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       onGrounding:grounding=>{
         renderGeminiGrounding(grounding);
       },
-      onError:({message})=>{
-        geminiState.dataset.kind='warn';
-        geminiState.textContent=message||'Gemini Live request failed.';
-        renderVoiceMode();
-      },
     });
     if(geminiTalk&&typeof bindTeslaMonCaptureButton==='function'){
       geminiLiveBinding=bindTeslaMonCaptureButton({
@@ -840,7 +837,8 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       micLabel:voiceMode==='gemini'?(parked?'Stop Gemini':'Start Gemini (parked)')
         :voiceMode==='local'?(handsFree?.enabled?'Turn wake off':'Turn wake on'):'',
       micDisabled:voiceMode==='gemini'?!cloudReady:!voiceAvailable,
-      status:voiceMode==='gemini'&&isGeminiLiveActive()?geminiState.textContent:note,
+      status:voiceMode==='gemini'&&(isGeminiLiveActive()||geminiLiveClient?.state==='error'||
+        geminiLiveClient?.playbackRetry)?geminiState.textContent:note,
       fullscreenFallback:voiceMode==='gemini'&&Boolean(geminiFullscreenFallback),
     });
   }
