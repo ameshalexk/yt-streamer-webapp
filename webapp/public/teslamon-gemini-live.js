@@ -66,6 +66,13 @@ const LIVE_SOCKET_PATH = '/api/teslamon/gemini-live';
 const ACTION_TOKEN = /^[A-Za-z0-9_-]{16,64}$/;
 const LIGHT_LABEL = /^[\p{L}\p{N} '\-]{2,60}$/u;
 const ACTION_FIELDS = ['type', 'token', 'turnId', 'tool', 'label', 'command', 'countdownMs', 'expiresAt'];
+const PLAYBACK_TOOL_NAME = 'play_youtube_video';
+const PLAYBACK_CALL_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+const PLAYBACK_REQUEST_FIELDS = ['type', 'callId', 'turnId', 'tool', 'query', 'searchOnly', 'expiresAt'];
+const PLAYBACK_CLIENT_STATUSES = new Set([
+  'candidate_ready', 'choices_ready', 'confirmation_required',
+  'playing', 'needs_user_gesture', 'no_results', 'cancelled', 'failed',
+]);
 
 const ERROR_MESSAGES = Object.freeze({
   gemini_live_disabled: 'Gemini Live is not enabled on this server.',
@@ -821,7 +828,7 @@ export function createTeslaMonGeminiLiveClient({
   playerFactory = createPcm24kPlayer,
   onState = () => {},
   onTranscript = () => {},
-  onOwnerInputFinal = () => false,
+  onPlaybackToolRequest = null,
   onOwnerTurnComplete = () => false,
   shouldDeferHandsFreeFollowup = () => false,
   onTurnInvalidated = () => {},
@@ -869,6 +876,9 @@ export function createTeslaMonGeminiLiveClient({
   let pendingAction = null;
   let actionTimer = null;
   const seenActionTokens = new Set();
+  let pendingPlaybackCall = null;
+  let playbackCallTimer = null;
+  const seenPlaybackCallIds = new Set();
   let awaitingTurnComplete = false;
   let turnsRemaining = null;
   let capture = null; // { token, handsFree, uplinkEnabled, stream, ctx, source, node, sink, flush, resetBuffer, trackListeners, stopped }
@@ -880,9 +890,19 @@ export function createTeslaMonGeminiLiveClient({
     try { onTurnInvalidated({ reason }); } catch {}
   }
 
+  function clearPendingPlaybackCall() {
+    playbackCallTimer = clearTimer(playbackCallTimer);
+    if (!pendingPlaybackCall) return;
+    const entry = pendingPlaybackCall;
+    pendingPlaybackCall = null;
+    entry.settled = true;
+    try { entry.controller?.abort?.(); } catch {}
+  }
+
   function clearActiveOwnerTurn(reason = null) {
     activeOwnerTurn = null;
     clearActionConfirmation();
+    clearPendingPlaybackCall();
     if (reason) notifyTurnInvalidated(reason);
   }
 
@@ -905,9 +925,7 @@ export function createTeslaMonGeminiLiveClient({
       sessionToken,
       socket: ws,
       legacyText: '',
-      finalText: null,
       interrupted: false,
-      suppressReply: false,
     };
     activeOwnerTurn = turn;
     return turn;
@@ -1291,6 +1309,7 @@ export function createTeslaMonGeminiLiveClient({
     awaitingTurnComplete = false;
     clearActiveOwnerTurn();
     seenActionTokens.clear();
+    seenPlaybackCallIds.clear();
     activeSessionId = null;
     activeSessionExpiresAt = 0;
     lastServerTurnId = null;
@@ -1486,7 +1505,7 @@ export function createTeslaMonGeminiLiveClient({
     );
   }
 
-  function emitOwnerTurn(callback, turn, text, playbackEligible) {
+  function emitOwnerTurn(callback, turn, text) {
     if (typeof text !== 'string' || !text.trim() || text.length > MAX_TRANSCRIPT_CHARS) return false;
     try {
       return callback({
@@ -1499,11 +1518,166 @@ export function createTeslaMonGeminiLiveClient({
         mode: sessionMode,
         googleSearch: activeGoogleSearch,
         privateTools: activePrivateTools,
-        playbackEligible,
       }) === true;
     } catch {
       return false;
     }
+  }
+
+  function sanitizeClientPlaybackResult(raw) {
+    const cleanText = (value, max) => {
+      if (typeof value !== 'string') return '';
+      const cleaned = value.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!cleaned || /\b(?:https?|file|javascript|data|ws|wss):/i.test(cleaned)) return '';
+      return cleaned.slice(0, max);
+    };
+    if (!raw || typeof raw !== 'object' || typeof raw.status !== 'string' || !PLAYBACK_CLIENT_STATUSES.has(raw.status)) {
+      return { status: 'failed', code: 'playback_failed' };
+    }
+    const status = raw.status;
+    if (status === 'playing') {
+      if (raw.observed !== true) return { status: 'failed', code: 'playback_not_confirmed' };
+      const out = { status: 'playing', observed: true };
+      const title = cleanText(raw.title, 120);
+      const creator = cleanText(raw.creator, 80);
+      if (title) out.title = title;
+      if (creator) out.creator = creator;
+      return out;
+    }
+    if (status === 'candidate_ready') {
+      const title = cleanText(raw.title, 120);
+      if (!title) return { status: 'failed', code: 'playback_failed' };
+      const out = {
+        status: 'candidate_ready',
+        title,
+        countdownSeconds: Number.isInteger(raw.countdownSeconds) && raw.countdownSeconds >= 1 && raw.countdownSeconds <= 10
+          ? raw.countdownSeconds : 5,
+        alternatesCount: Number.isInteger(raw.alternatesCount) && raw.alternatesCount >= 0 && raw.alternatesCount <= 3
+          ? raw.alternatesCount : 0,
+      };
+      const creator = cleanText(raw.creator, 80);
+      if (creator) out.creator = creator;
+      return out;
+    }
+    if (status === 'choices_ready') {
+      const list = Array.isArray(raw.candidates) ? raw.candidates.slice(0, 3) : [];
+      const candidates = [];
+      for (const item of list) {
+        const title = cleanText(item?.title, 100);
+        if (!title) continue;
+        const creator = cleanText(item?.creator, 60);
+        candidates.push(creator ? { title, creator } : { title });
+      }
+      if (!candidates.length) return { status: 'failed', code: 'playback_failed' };
+      return { status: 'choices_ready', candidates };
+    }
+    if (status === 'confirmation_required') {
+      const query = cleanText(raw.query, 120);
+      if (!query) return { status: 'failed', code: 'playback_failed' };
+      return { status: 'confirmation_required', query };
+    }
+    if (status === 'needs_user_gesture') {
+      const out = { status: 'needs_user_gesture', code: 'needs_user_gesture' };
+      const title = cleanText(raw.title, 120);
+      const creator = cleanText(raw.creator, 80);
+      if (title) out.title = title;
+      if (creator) out.creator = creator;
+      return out;
+    }
+    const out = {
+      status,
+      code: typeof raw.code === 'string' && raw.code ? raw.code.slice(0, 48) : (status === 'no_results' ? 'preview_no_results' : status === 'cancelled' ? 'cancelled' : 'playback_failed'),
+    };
+    if (status === 'no_results') {
+      const query = cleanText(raw.query, 120);
+      if (query) out.query = query;
+    }
+    return out;
+  }
+
+  function canRunPlaybackToolCall() {
+    return !disposed && parkedAcknowledged && documentObj?.hidden !== true &&
+      capabilities.playbackEnabled && activePlayback &&
+      state === 'responding' && awaitingTurnComplete && wsReady && ws?.readyState === 1 &&
+      activeOwnerTurn?.serverTurnId && !activeOwnerTurn.interrupted && activeOwnerTurn.socket === ws &&
+      activeOwnerTurn.sessionToken === sessionToken && activeOwnerTurn.sessionId === activeSessionId &&
+      Number(now()) < activeSessionExpiresAt && isStartAllowed();
+  }
+
+  function receivePlaybackToolRequest(msg) {
+    if (!canRunPlaybackToolCall() || pendingPlaybackCall || typeof onPlaybackToolRequest !== 'function') return;
+    if (msg.turnId !== activeOwnerTurn.serverTurnId || msg.tool !== PLAYBACK_TOOL_NAME ||
+        typeof msg.callId !== 'string' || !PLAYBACK_CALL_ID.test(msg.callId) ||
+        seenPlaybackCallIds.has(msg.callId) || seenPlaybackCallIds.size >= 128 ||
+        typeof msg.query !== 'string' || msg.query.length < 2 || msg.query.length > 120 ||
+        typeof msg.searchOnly !== 'boolean' || !Number.isSafeInteger(msg.expiresAt)) return;
+    const hasSource = Object.hasOwn(msg, 'source');
+    const keys = Object.keys(msg);
+    if (keys.length !== PLAYBACK_REQUEST_FIELDS.length + Number(hasSource) ||
+        !PLAYBACK_REQUEST_FIELDS.every(key => Object.hasOwn(msg, key)) ||
+        (hasSource && msg.source !== 'latest_mkbhd')) return;
+
+    const currentNow = Number(now());
+    const expiresAt = Math.min(msg.expiresAt, activeSessionExpiresAt);
+    const remaining = expiresAt - currentNow;
+    if (!Number.isFinite(remaining) || !(remaining > 0)) return;
+
+    seenPlaybackCallIds.add(msg.callId);
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const entry = {
+      callId: msg.callId,
+      turnId: msg.turnId,
+      turn: activeOwnerTurn,
+      socket: ws,
+      sessionToken,
+      controller,
+      settled: false,
+    };
+    pendingPlaybackCall = entry;
+
+    const finishCall = (rawResult) => {
+      if (entry.settled || pendingPlaybackCall !== entry) return;
+      entry.settled = true;
+      pendingPlaybackCall = null;
+      playbackCallTimer = clearTimer(playbackCallTimer);
+      if (!canRunPlaybackToolCall() || entry.turn !== activeOwnerTurn ||
+          entry.socket !== ws || entry.sessionToken !== sessionToken) {
+        return;
+      }
+      const safe = sanitizeClientPlaybackResult(rawResult);
+      try {
+        ws.send(JSON.stringify({
+          type: 'playback_tool_result',
+          callId: entry.callId,
+          turnId: entry.turnId,
+          ...safe,
+        }));
+      } catch {}
+    };
+
+    playbackCallTimer = timers.setTimeout(() => {
+      playbackCallTimer = null;
+      if (entry.settled || pendingPlaybackCall !== entry) return;
+      try { entry.controller?.abort?.(); } catch {}
+      finishCall({ status: 'failed', code: 'lookup_timeout' });
+      notifyTurnInvalidated('playback_tool_timeout');
+    }, remaining);
+
+    void Promise.resolve().then(() => onPlaybackToolRequest({
+      callId: msg.callId,
+      turnId: msg.turnId,
+      sessionId: activeSessionId,
+      accessExpiresAt: activeSessionExpiresAt,
+      query: msg.query,
+      searchOnly: msg.searchOnly,
+      source: hasSource ? msg.source : null,
+      privateTools: activePrivateTools,
+      expiresAt,
+      signal: controller?.signal,
+    })).then(
+      (result) => finishCall(result),
+      () => finishCall({ status: 'failed', code: 'playback_failed' }),
+    );
   }
 
   function handleServerMessage(msg) {
@@ -1566,6 +1740,17 @@ export function createTeslaMonGeminiLiveClient({
       if (pendingAction?.token === msg.token) clearActionConfirmation();
       return;
     }
+    if (msg.type === 'playback_tool_request') {
+      receivePlaybackToolRequest(msg);
+      return;
+    }
+    if (msg.type === 'playback_tool_cancelled') {
+      if (pendingPlaybackCall && pendingPlaybackCall.callId === msg.callId) {
+        clearPendingPlaybackCall();
+        notifyTurnInvalidated('playback_tool_cancelled');
+      }
+      return;
+    }
     if (msg.type === 'responding') {
       if (sessionMode === 'handsfree') {
         muteHandsFreeUplink();
@@ -1584,19 +1769,6 @@ export function createTeslaMonGeminiLiveClient({
       setState('responding', formatGeminiLiveMessage(msg.code, 'Turn limit reached; waiting for reply…'));
       return;
     }
-    if (msg.type === 'owner_input_final') {
-      const turn = activeOwnerTurn;
-      if (!activePlayback || !turn?.serverTurnId || msg.turnId !== turn.serverTurnId ||
-          !ownerTurnIsCurrent(turn) || turn.finalText !== null ||
-          !awaitingTurnComplete ||
-          typeof msg.text !== 'string' || msg.text.length > MAX_TRANSCRIPT_CHARS) return;
-      turn.finalText = msg.text;
-      if (emitOwnerTurn(onOwnerInputFinal, turn, turn.finalText, true)) {
-        turn.suppressReply = true;
-        player.stopPlayback();
-      }
-      return;
-    }
     if (msg.type === 'transcript') {
       const role = msg.role === 'user' ? 'user' : msg.role === 'assistant' ? 'assistant' : null;
       const text = typeof msg.text === 'string' ? msg.text.slice(0, MAX_TRANSCRIPT_CHARS) : '';
@@ -1604,9 +1776,8 @@ export function createTeslaMonGeminiLiveClient({
       if (msg.turnId && msg.turnId !== turn?.serverTurnId) return;
       if (role && text) {
         if (role === 'assistant') {
-          if (turn?.suppressReply) return;
           extendWakeInhibit();
-        } else if (ownerTurnIsCurrent(turn) && turn.finalText === null && !msg.turnId) {
+        } else if (ownerTurnIsCurrent(turn) && !msg.turnId) {
           // Legacy display streams can still feed the fullscreen callback, never playback.
           const combined = turn.legacyText ? turn.legacyText + ' ' + text : text;
           turn.legacyText = combined.slice(0, MAX_TRANSCRIPT_CHARS);
@@ -1616,7 +1787,6 @@ export function createTeslaMonGeminiLiveClient({
       return;
     }
     if (msg.type === 'grounding') {
-      if (activeOwnerTurn?.suppressReply) return;
       const grounding = sanitizeGeminiGrounding(msg);
       if (grounding) {
         try { onGrounding(grounding); } catch {}
@@ -1628,6 +1798,7 @@ export function createTeslaMonGeminiLiveClient({
       if (msg.turnId && msg.turnId !== turn?.serverTurnId) return;
       if (turn) turn.interrupted = true;
       clearActionConfirmation();
+      clearPendingPlaybackCall();
       notifyTurnInvalidated('interrupted');
       player.stopPlayback();
       return;
@@ -1648,15 +1819,11 @@ export function createTeslaMonGeminiLiveClient({
         muteHandsFreeUplink();
       }
       clearActiveOwnerTurn();
-      if (isCurrent && !turn.suppressReply) {
+      if (isCurrent) {
         const exactRelayTurn = Boolean(turn.serverTurnId);
         const relayText = exactRelayTurn && typeof msg.ownerText === 'string' ? msg.ownerText : null;
-        const text = turn.finalText ?? relayText ?? turn.legacyText;
-        const playbackEligible = activePlayback && acceptedInput && turn.finalText === null && relayText !== null;
-        if (emitOwnerTurn(onOwnerTurnComplete, turn, text, playbackEligible) && playbackEligible) {
-          turn.suppressReply = true;
-          player.stopPlayback();
-        }
+        const text = relayText ?? turn.legacyText;
+        emitOwnerTurn(onOwnerTurnComplete, turn, text);
       }
       if (!disposed && !player.playing && wsReady) {
         if (sessionMode === 'handsfree' && handsFreeRun) {
@@ -1670,8 +1837,9 @@ export function createTeslaMonGeminiLiveClient({
     }
     if (msg.type === 'interaction_status') {
       // Gemini 4 can pause between tool updates. IDLE is not turn_complete.
+      const status = typeof msg.status === 'string' ? msg.status.toLowerCase() : '';
       if (model === GEMINI_LIVE_MODEL_4 && activeOwnerTurn &&
-          typeof msg.status === 'string' && msg.status.toLowerCase() === 'in_progress' &&
+          (status === 'in_progress' || status === 'tool_calling') &&
           (sessionMode === 'handsfree' || awaitingTurnComplete)) {
         if (sessionMode === 'handsfree') muteHandsFreeUplink();
         awaitingTurnComplete = true;
@@ -1907,7 +2075,7 @@ export function createTeslaMonGeminiLiveClient({
             }
             if (!wsReady) return;
             const audioTurn = activeOwnerTurn;
-            if (audioTurn?.suppressReply || audioTurn?.interrupted) return;
+            if (audioTurn?.interrupted) return;
             if (data instanceof ArrayBuffer) {
               if (sessionMode === 'handsfree' && state === 'listening') {
                 muteHandsFreeUplink();
@@ -1920,7 +2088,7 @@ export function createTeslaMonGeminiLiveClient({
             if (typeof Blob !== 'undefined' && data instanceof Blob) {
               try {
                 const arrayBuffer = await data.arrayBuffer();
-                if (token === sessionToken && ws === socket && !disposed && !audioTurn?.suppressReply && !audioTurn?.interrupted &&
+                if (token === sessionToken && ws === socket && !disposed && !audioTurn?.interrupted &&
                     (!audioTurn || !activeOwnerTurn || audioTurn === activeOwnerTurn)) {
                   if (sessionMode === 'handsfree' && state === 'listening') {
                     muteHandsFreeUplink();

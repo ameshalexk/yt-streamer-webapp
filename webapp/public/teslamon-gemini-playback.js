@@ -3,11 +3,12 @@ import {parseTeslaMonVideoPreview} from './teslamon-intent.js?v=20261204-command
 const VIDEO_PREFIX = /^(?:(?:can you|could you|would you|please)\s+)*(play|watch|put on|find|show me|search(?: for)?)\s+/i;
 const WAKE_PREFIX = /^hey[,.!?’']*\s+(?:gemini|mycroft)\b(?:[’']s?)?[,.!?’']*\s*/i;
 const BARE_WAKE = /^hey[,.!?’']*\s+(?:gemini|mycroft)\b(?:[’']s?)?[,.!?’']*$/i;
-const LINK_OR_COMMAND = /[\x00-\x1f\x7f\\/`$<>|;&=@]|\b[a-z0-9-]+\.[a-z]{2,}\b|\b(?:https?|file|javascript|data):/iu;
+const LINK_OR_COMMAND = /[\x00-\x1f\x7f\\/`$<>|;&=@]|\b[a-z0-9-]+\.[a-z]{2,}\b|\b(?:https?|file|javascript|data|ws|wss|ftp):|\bwww\./iu;
 const KNOWN_MKBHD_VARIANT = /\bm\.?\s*k\.?\s*b\.?\s*h\.?\s*d\b/giu;
-const PRIVATE_CONTEXT = /\b(?:obsidian|(?:my|our|private|local|vault) (?:notes?|vault|files?|home|house|garage|tesla|car|vehicle|location|calendar|(?:security )?cameras?|passwords?|credentials?)|home assistant|(?:charging|battery|tesla) status|battery level|entity state|(?:last|previous|above|that|your|the) (?:answer|reply|result|note|transcript))\b/iu;
-const OTHER_ACTION = /\b(?:run|execute|unlock|navigate|drive to|turn (?:on|off)|switch (?:on|off)|open (?:the |my )?(?:garage|door|browser|tab)|shell|terminal|command prompt|remote (?:tab|browser|device)|(?:other|another|different|new) (?:tab|browser|device)|on (?:the |my )?(?:tv|television|phone|mac mini)\b|(?:exit|enter|go) full[ -]?screen)\b/iu;
+const PRIVATE_CONTEXT = /\b(?:obsidian|(?:my|our|private|local|vault) (?:notes?|vault|files?|home|house|garage|tesla|car|vehicle|location|calendar|(?:security )?cameras?|passwords?|credentials?)|home assistant|(?:charging|battery|tesla) status|battery level|entity state|(?:last|previous|above|that|your|the) (?:answer|reply|result|note|transcript)|password|passwords|credential|credentials|api[\s_-]?key|access[\s_-]?token|secret|secrets)\b/iu;
+const OTHER_ACTION = /\b(?:run|execute|unlock|lock|navigate|drive to|turn (?:on|off)|switch (?:on|off)|open (?:the |my )?(?:garage|door|browser|tab)|shell|terminal|command prompt|remote (?:tab|browser|device)|(?:other|another|different|new) (?:tab|browser|device)|on (?:the |my )?(?:tv|television|phone|mac mini|tesla|ps5|playstation)\b|(?:exit|enter|go) full[ -]?screen)\b/iu;
 const SEARCH_MEDIA_CUE = /\b(?:video|videos|movie|movies|film|films|song|songs|music|trailer|trailers|clip|clips|upload|uploads|youtube|podcast|podcasts|stream|streams)\b/iu;
+const CALL_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 export function parseGeminiOwnerVideoIntent(text) {
   if (typeof text !== 'string' || text.length > 220) return null;
@@ -31,6 +32,48 @@ export function parseGeminiOwnerVideoIntent(text) {
   return {intent, searchOnly};
 }
 
+/**
+ * Validate a structured `play_youtube_video` tool request received over the
+ * authenticated same-tab bridge. Rejects raw URLs, shell/commands, private
+ * context, remote devices, generic queries, and invalid sources.
+ */
+export function validateGeminiPlaybackToolRequest(request) {
+  if (!request || typeof request !== 'object') return null;
+  if (typeof request.callId !== 'string' || !CALL_ID_PATTERN.test(request.callId)) return null;
+  if (typeof request.turnId !== 'string' || !request.turnId) return null;
+  if (typeof request.sessionId !== 'string' || !request.sessionId) return null;
+  if (typeof request.query !== 'string' || request.query.length < 2 || request.query.length > 120) return null;
+  if (request.searchOnly !== undefined && typeof request.searchOnly !== 'boolean') return null;
+  const source = request.source == null ? null : request.source;
+  if (source !== null && source !== 'latest_mkbhd') return null;
+
+  const normalized = request.query.normalize('NFKC').trim().replace(/\s+/g, ' ');
+  const safeRaw = request.query.replace(KNOWN_MKBHD_VARIANT, 'MKBHD');
+  const safeLine = normalized.replace(KNOWN_MKBHD_VARIANT, 'MKBHD');
+  if (!normalized || normalized.length < 2 || normalized.length > 120 ||
+      LINK_OR_COMMAND.test(safeRaw) || LINK_OR_COMMAND.test(safeLine) ||
+      PRIVATE_CONTEXT.test(normalized) || OTHER_ACTION.test(normalized)) {
+    return null;
+  }
+
+  if (source === 'latest_mkbhd') {
+    if (normalized !== 'MKBHD latest videos') return null;
+    return {
+      intent: {tool: 'preview_search', args: {query: 'MKBHD latest videos', source: 'latest_mkbhd'}},
+      searchOnly: request.searchOnly === true,
+    };
+  }
+
+  const intent = parseTeslaMonVideoPreview('play ' + normalized);
+  if (intent?.tool !== 'preview_search' || /^(?:the )?full[ -]?screen(?: mode)?$/i.test(intent.args.query)) {
+    return null;
+  }
+  return {
+    intent,
+    searchOnly: request.searchOnly === true,
+  };
+}
+
 export const DEFAULT_PRIVATE_QUERY_TTL_MS = 12_000;
 
 export function createGeminiOwnerPlaybackRouter({
@@ -44,12 +87,27 @@ export function createGeminiOwnerPlaybackRouter({
   onPrivateQueryChange = null,
   routePreview,
   routeFullscreen,
-  onCommandPrompt = () => {},
 }) {
   let sessionId = null;
-  const consumed = new Set();
+  const consumedFullscreenTurns = new Set();
+  const consumedToolCalls = new Set();
+  const consumedToolTurns = new Set();
   let pendingPrivate = null;
   let pendingTimer = null;
+
+  function resetIfSessionChanged(nextSessionId) {
+    if (sessionId !== nextSessionId) {
+      sessionId = nextSessionId;
+      consumedFullscreenTurns.clear();
+      consumedToolCalls.clear();
+      consumedToolTurns.clear();
+    }
+  }
+
+  function trackBounded(set, key) {
+    if (set.size >= 64) set.delete(set.values().next().value);
+    set.add(key);
+  }
 
   function clearPendingTimer() {
     if (pendingTimer !== null) {
@@ -73,71 +131,111 @@ export function createGeminiOwnerPlaybackRouter({
     return true;
   }
 
-  function route(turn, {playbackOnly = false} = {}) {
+  // Owner turn completion routes ONLY same-tab fullscreen. Video playback NEVER
+  // triggers from transcripts — it executes solely via `handlePlaybackToolRequest`.
+  function route(turn) {
     if (isHidden() || (pendingPrivate && !isPendingValid(pendingPrivate))) {
       clearPendingPrivateQuery();
     }
     if (turn?.role !== 'user' || turn.finalized !== true || typeof turn.turnId !== 'string' || !turn.turnId ||
         typeof turn.sessionId !== 'string' || !turn.sessionId || isHidden() || !isCurrentSession(turn)) return false;
-    if (sessionId !== turn.sessionId) {
-      sessionId = turn.sessionId;
-      consumed.clear();
+    resetIfSessionChanged(turn.sessionId);
+    if (consumedFullscreenTurns.has(turn.turnId)) return false;
+    trackBounded(consumedFullscreenTurns, turn.turnId);
+    // Keep any private confirmation created for THIS same turn alive; dismiss
+    // only an older turn's pending prompt when a newer turn completes.
+    if (pendingPrivate && pendingPrivate.turn.turnId !== turn.turnId) {
+      clearPendingPrivateQuery();
     }
-    if (consumed.has(turn.turnId)) return false;
-    const isPrivate = turn.privateTools === true || isPrivateSession();
-    const canPreview = () => !isHidden() && turn.privateTools !== true && !isPrivateSession() &&
-      isPlaybackEnabled() && isCurrentSession(turn);
-    const canParseVideo = turn.playbackEligible !== false && (isPrivate
-      ? (isPlaybackEnabled() && isCurrentSession(turn))
-      : canPreview());
-    const video = canParseVideo ? parseGeminiOwnerVideoIntent(turn.text) : null;
-    if (playbackOnly && !video) return false;
-    if (consumed.size >= 64) consumed.delete(consumed.values().next().value);
-    consumed.add(turn.turnId);
-    clearPendingPrivateQuery();
     // The fullscreen router also dismisses an outstanding native tap on
     // a subsequent owner turn that has no fullscreen intent.
     routeFullscreen(turn);
-    return routeVideo(video, turn, isPrivate, canPreview);
+    return false;
   }
 
-  function routeVideo(video, turn, isPrivate, canPreview) {
-    if (video?.wakeOnly) {
-      if (!isPlaybackEnabled() || !isCurrentSession(turn)) return false;
-      try { onCommandPrompt(turn); } catch {}
-      return true;
+  async function handlePlaybackToolRequest(request) {
+    if (isHidden() || (pendingPrivate && !isPendingValid(pendingPrivate))) {
+      clearPendingPrivateQuery();
     }
-    if (!video) return false;
-    if (!isPrivate) {
-      if (!canPreview()) return false;
-      routePreview(video, canPreview, turn.text);
-      return true;
+    const video = validateGeminiPlaybackToolRequest(request);
+    if (!video) {
+      return {status: 'failed', code: 'invalid_playback_request'};
     }
-    if (typeof onPrivateQueryChange !== 'function' || !isPlaybackEnabled() || isHidden() || !isCurrentSession(turn)) {
-      return false;
+    if (isHidden() || !isPlaybackEnabled() || !isCurrentSession(request)) {
+      return {status: 'cancelled', code: 'cancelled'};
     }
-    const currentNow = Number(now());
-    const ttl = Number(privateQueryTtlMs);
-    if (!Number.isFinite(currentNow) || !Number.isFinite(ttl) || ttl <= 0) return false;
-    const deadline = Math.floor(currentNow + ttl);
-    const expiresAt = Number.isFinite(turn.accessExpiresAt)
-      ? Math.min(deadline, turn.accessExpiresAt) : deadline;
-    const remaining = expiresAt - currentNow;
-    if (!(remaining > 0)) return false;
-    const prompt = Object.freeze({
-      query: video.intent.args.query,
-      searchOnly: video.searchOnly,
-      expiresAt,
-    });
-    pendingPrivate = { turn, video, prompt, expiresAt };
-    if (typeof timers?.setTimeout === 'function') {
-      pendingTimer = timers.setTimeout(() => {
-        pendingTimer = null;
-        if (pendingPrivate?.prompt === prompt) clearPendingPrivateQuery();
-      }, remaining);
+    resetIfSessionChanged(request.sessionId);
+    if (consumedToolCalls.has(request.callId) || consumedToolTurns.has(request.turnId)) {
+      return {status: 'failed', code: 'invalid_playback_request'};
     }
-    try { onPrivateQueryChange(prompt); } catch {}
-    return true;
+    trackBounded(consumedToolCalls, request.callId);
+    trackBounded(consumedToolTurns, request.turnId);
+    clearPendingPrivateQuery();
+
+    const isPrivate = request.privateTools === true || isPrivateSession();
+    if (isPrivate) {
+      if (typeof onPrivateQueryChange !== 'function' || !isPlaybackEnabled() || isHidden() || !isCurrentSession(request)) {
+        return {status: 'cancelled', code: 'cancelled'};
+      }
+      const currentNow = Number(now());
+      const ttl = Number(privateQueryTtlMs);
+      if (!Number.isFinite(currentNow) || !Number.isFinite(ttl) || ttl <= 0) {
+        return {status: 'failed', code: 'playback_failed'};
+      }
+      const deadline = Math.floor(currentNow + ttl);
+      const expiresAt = Number.isFinite(request.accessExpiresAt)
+        ? Math.min(deadline, request.accessExpiresAt) : deadline;
+      const remaining = expiresAt - currentNow;
+      if (!(remaining > 0)) {
+        return {status: 'cancelled', code: 'cancelled'};
+      }
+      const prompt = Object.freeze({
+        query: video.intent.args.query,
+        searchOnly: video.searchOnly,
+        expiresAt,
+      });
+      pendingPrivate = {
+        turn: {
+          sessionId: request.sessionId,
+          turnId: request.turnId,
+          accessExpiresAt: request.accessExpiresAt,
+          text: video.intent.args.query,
+        },
+        video,
+        prompt,
+        expiresAt,
+      };
+      if (typeof timers?.setTimeout === 'function') {
+        pendingTimer = timers.setTimeout(() => {
+          pendingTimer = null;
+          if (pendingPrivate?.prompt === prompt) clearPendingPrivateQuery();
+        }, remaining);
+      }
+      try { onPrivateQueryChange(prompt); } catch {}
+      return {
+        status: 'confirmation_required',
+        query: video.intent.args.query,
+      };
+    }
+
+    const canPreview = () => !isHidden() && request.privateTools !== true && !isPrivateSession() &&
+      isPlaybackEnabled() && isCurrentSession(request);
+    if (!canPreview()) {
+      return {status: 'cancelled', code: 'cancelled'};
+    }
+    try {
+      const result = await routePreview(video, canPreview, video.intent.args.query, {
+        signal: request.signal,
+        callId: request.callId,
+        turnId: request.turnId,
+      });
+      if (!result || typeof result !== 'object' || typeof result.status !== 'string') {
+        return {status: 'failed', code: 'playback_failed'};
+      }
+      return result;
+    } catch {
+      return {status: 'failed', code: 'playback_failed'};
+    }
   }
 
   function confirmPrivateQuery(prompt, event) {
@@ -154,7 +252,7 @@ export function createGeminiOwnerPlaybackRouter({
     clearPendingPrivateQuery();
     const canConfirmedPreview = () => !isHidden() && isPlaybackEnabled() && isCurrentSession(entry.turn);
     if (!canConfirmedPreview()) return false;
-    routePreview(entry.video, canConfirmedPreview, entry.turn.text, {
+    void routePreview(entry.video, canConfirmedPreview, entry.turn.text, {
       privateConfirmed: true,
       confirmedQuery: entry.prompt.query,
     });
@@ -169,6 +267,7 @@ export function createGeminiOwnerPlaybackRouter({
     return true;
   }
 
+  route.handlePlaybackToolRequest = handlePlaybackToolRequest;
   route.confirmPrivateQuery = confirmPrivateQuery;
   route.cancelPrivateQuery = cancelPrivateQuery;
   route.clearPendingPrivateQuery = clearPendingPrivateQuery;
