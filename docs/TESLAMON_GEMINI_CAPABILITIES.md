@@ -60,6 +60,27 @@ The Gemini key remains in the existing owner-only Mac credential file.
   sensitive material. Approved note excerpts are sent to Gemini for explicit
   lookups; they are not sent to public search.
 
+## Gemini Live playback routing
+
+The signed playback grant lets Gemini 3.8 and Gemini 4, including thinking
+sessions, hand explicit media requests to TeslaMon's existing same-tab
+preview and player. Public Google Search remains available for ordinary
+grounded questions.
+
+TeslaMon uses the relay's `owner_input_final` event for the current browser
+turn. The relay emits it when Gemini marks the input transcription finished.
+A matching `turn_complete` carrying bounded owner text provides the fallback
+when the input-finished signal is absent. The browser routes each owner
+turn once. Interim input, assistant replies, and grounded content remain
+outside the playback path. On the fallback path, Gemini may have spoken before
+TeslaMon can classify the request. [Gemini Live API transcription reference](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/models/live-api#transcription)
+
+Say “Hey Gemini, play the newest MKBHD video” to use the existing newest-first
+catalog and playback countdown. A wake phrase by itself prompts for a command.
+In a private session, the app shows the exact query and waits for a trusted
+tap before starting the video lookup. The existing preview shows the lookup,
+selection, start, and error states.
+
 No new feature permission is implied by installing the release. Enable a tool
 only after validating its concrete local configuration and authorized scope.
 The automated suites use fixture notes, mock service adapters, mock Google

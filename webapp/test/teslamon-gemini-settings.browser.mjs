@@ -197,12 +197,26 @@ try{
         socket.frames.some(frame=>frame.type==='turn_end')),turnNumber);
       await page.waitForFunction(()=>document.querySelector('#tmGeminiLive')?.textContent.includes('responding'));
     }
-    async function completeTurn(userTranscript=''){
-      await page.evaluate(({number,transcript})=>{
+    async function completeTurn(userTranscript='',{early=false,wrongTurnFirst=false,assistantText=''}={}){
+      await page.evaluate(({number,transcript,early,wrongTurnFirst,assistantText})=>{
         const socket=window.fixtureSockets.find(candidate=>candidate.turnId==='t_'+number+'_fixture');
-        if(transcript)socket.emit({type:'transcript',role:'user',text:transcript});
-        socket.emit({type:'turn_complete',turnId:socket.turnId,turnsRemaining:10-number});
-      },{number:turnNumber,transcript:userTranscript});
+        if(early&&transcript){
+          if(wrongTurnFirst)socket.emit({type:'owner_input_final',text:transcript,turnId:'stale_'+socket.turnId});
+          socket.emit({type:'transcript',role:'user',text:transcript,turnId:socket.turnId});
+          socket.emit({type:'owner_input_final',text:transcript,turnId:socket.turnId});
+        }else if(transcript)socket.emit({type:'transcript',role:'user',text:transcript});
+        if(assistantText)socket.emit({type:'transcript',role:'assistant',text:assistantText,turnId:socket.turnId});
+        socket.emit({type:'turn_complete',turnId:socket.turnId,ownerText:transcript||undefined,turnsRemaining:10-number});
+      },{number:turnNumber,transcript:userTranscript,early,wrongTurnFirst,assistantText});
+      await page.waitForFunction(()=>!document.querySelector('#tmGeminiLive')?.textContent.includes('responding'));
+    }
+    async function interruptWithLateOwnerInput(text){
+      await page.evaluate(({number,text})=>{
+        const socket=window.fixtureSockets.find(candidate=>candidate.turnId==='t_'+number+'_fixture');
+        socket.emit({type:'interrupted',turnId:socket.turnId});
+        socket.emit({type:'owner_input_final',text,turnId:socket.turnId});
+        socket.emit({type:'turn_complete',turnId:socket.turnId,ownerText:text,turnsRemaining:10-number});
+      },{number:turnNumber,text});
       await page.waitForFunction(()=>!document.querySelector('#tmGeminiLive')?.textContent.includes('responding'));
     }
     const showFixtureAction=token=>page.evaluate(token=>{
@@ -212,7 +226,44 @@ try{
       });
     },token);
 
+    // Exercise the same-tab router on Gemini 3.8. Private mode uses the
+    // finalized-input event first, then the matching turn-complete fallback
+    // must dedupe it. Other modes exercise fallback routing directly.
+    await page.locator('#tmGeminiStart').click();
+    await openTurn();
+    const videoCommand='Hey Gemini, play Malayalam comedy videos';
+    if(scenario.expectedSession==='private'){
+      await completeTurn('Hey Gemini',{early:true});
+      await page.waitForFunction(()=>document.querySelector('#tmGeminiState')?.textContent.includes('What would you like me to play'));
+      assert.equal(await playbackConfirm.isVisible(),false,'bare wake is a command prompt, not a video search');
+      assert.deepEqual(searchRequests,[]);
+      await openTurn();
+      await completeTurn(videoCommand,{early:true,wrongTurnFirst:true});
+      await playbackConfirm.waitFor({state:'visible'});
+      assert.match(await playbackConfirm.locator('p').textContent(),/"Malayalam comedy"/);
+      assert.deepEqual(searchRequests,[],'early finalized private text never searches before confirmation');
+      assert.match(await page.locator('#tmGeminiUserText').textContent(),/You: Hey Gemini, play Malayalam comedy videos/,
+        'the turn-tagged finalized transcript remains visible');
+      await playbackConfirm.getByRole('button',{name:'Search video'}).evaluate(button=>button.click());
+      assert.deepEqual(searchRequests,[],'untrusted click cannot trigger external video search');
+      await playbackConfirm.getByRole('button',{name:'Search video'}).tap();
+      await playbackConfirm.waitFor({state:'hidden'});
+      await page.waitForFunction(()=>document.querySelector('#tmPanelCommandPreview')?.textContent.includes('Malayalam Comedy Official'));
+      assert.deepEqual(searchRequests,['Malayalam comedy'],'matching completion does not duplicate early routing');
+    }else if(scenario.expectedSession==='search'){
+      await completeTurn(videoCommand);
+      await page.waitForFunction(()=>document.querySelector('#tmPanelCommandPreview')?.textContent.includes('Malayalam Comedy Official'));
+      assert.deepEqual(searchRequests,['Malayalam comedy'],'turn-complete fallback routes public playback once');
+    }else{
+      await completeTurn(videoCommand);
+      await page.waitForTimeout(100);
+      assert.deepEqual(searchRequests,[],'legacy capability response grants no playback');
+      assert.equal(await playbackConfirm.isVisible(),false);
+    }
+
     if(scenario.expectedModels.includes('models/gemini-4-live')){
+      await page.locator('#tmGeminiStop').click();
+      await page.waitForFunction(()=>window.fixtureSockets.at(-1)?.readyState===3);
       await page.locator('#tmGeminiModel').selectOption('models/gemini-4-live');
       const thinking=page.locator('#tmGeminiThinking');
       await page.waitForFunction(()=>!document.querySelector('#tmGeminiThinking').closest('label').hidden);
@@ -232,7 +283,10 @@ try{
         assert.equal(sessionRequests.at(-1).privateTools,false);
         await showFixtureAction('fixture_public_prompt');
         assert.equal(await action.isVisible(),false);
-        await completeTurn();
+        await completeTurn('Search for nearby restaurants',{assistantText:'Here are some nearby options to consider.'});
+        assert.match(await page.locator('#tmGeminiReplyText').textContent(),/Here are some nearby options/,
+          'non-media grounded responses remain visible');
+        assert.deepEqual(searchRequests,['Malayalam comedy'],'a nearby-restaurants request is not routed to video search');
       }else{
         assert.equal(sessionRequests.at(-1).googleSearch,undefined);
         assert.equal(sessionRequests.at(-1).privateTools,true);
@@ -279,18 +333,21 @@ try{
       assert.deepEqual(await actionFrames(),[
         {type:'action_confirm',token:'fixture_confirm_token'},{type:'action_cancel',token:'fixture_cancel_token'},
       ]);
-      // Finalized private video turn shows exact query confirm panel, never auto-searches, rejects untrusted click,
-      // and shows the existing playback preview after a trusted tap.
-      await completeTurn('Play Malayalam comedy videos');
+      // The turn-complete fallback also shows the exact private query and
+      // waits for a trusted tap before searching.
+      await completeTurn('Search for Hindi movie songs');
       await playbackConfirm.waitFor({state:'visible'});
-      assert.match(await playbackConfirm.locator('p').textContent(),/"Malayalam comedy"/);
-      assert.deepEqual(searchRequests,[]);
+      assert.match(await playbackConfirm.locator('p').textContent(),/"Hindi movie songs"/);
+      assert.deepEqual(searchRequests,['Malayalam comedy']);
       await playbackConfirm.getByRole('button',{name:'Search video'}).evaluate(button=>button.click());
-      assert.deepEqual(searchRequests,[],'untrusted click cannot trigger external video search');
+      assert.deepEqual(searchRequests,['Malayalam comedy'],'untrusted click cannot trigger external video search');
       await playbackConfirm.getByRole('button',{name:'Search video'}).tap();
       await playbackConfirm.waitFor({state:'hidden'});
-      await page.waitForFunction(()=>document.querySelector('#tmPanelCommandPreview')?.textContent.includes('Malayalam Comedy Official'));
-      assert.deepEqual(searchRequests,['Malayalam comedy']);
+      assert.deepEqual(searchRequests,['Malayalam comedy','Hindi movie songs']);
+      await openTurn();
+      await interruptWithLateOwnerInput('Play jazz music');
+      assert.equal(await playbackConfirm.isVisible(),false,'interrupted owner text cannot create a query confirmation');
+      assert.deepEqual(searchRequests,['Malayalam comedy','Hindi movie songs']);
       await openTurn();
       await showFixtureAction('fixture_stop_token');
       await page.locator('#tmGeminiStop').click();

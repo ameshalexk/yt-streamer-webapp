@@ -539,7 +539,7 @@ test('private video query waits for trusted expiring confirmation and then shows
 
 test('Gemini owner search displays grounded results and waits for an explicit selection', async()=>{
   const f=await petFixture({geminiPlayback:true,blockAutoplay:true});
-  await f.finishGeminiTurn('Search for Malayalam comedy');
+  await f.finishGeminiTurn('Search for Malayalam comedy videos');
   assert.equal(f.lookups[0].args.query,'Malayalam comedy');
   const video={title:'Malayalam Comedy',creator:'Studio',media_id:'comedy00001'};
   f.lookups[0].resolve(results(video));await flush();
