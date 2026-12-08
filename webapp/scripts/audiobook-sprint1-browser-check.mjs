@@ -668,25 +668,47 @@ try{
     const play=page.locator('#audiobookPlay');
     const record=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('ytStreamerAudiobookProgressV2')));
     const covered=state=>Object.values(state.chapters).flatMap(r=>r.intervals).reduce((n,[a,b])=>n+b-a,0);
+    const pause=async()=>{
+      await play.click();
+      await page.waitForFunction(()=>document.querySelector('#audiobookAudio').paused&&
+        document.querySelector('#audiobookStatus')?.textContent==='Paused');
+    };
     await play.click();await waitAudiobookAdvancing(page,1.5);
     await page.locator('#audiobookBrowseChapters').click();
     assert.equal(await a.evaluate(audio=>audio.paused),false,'browsing stopped playback');
     await page.locator('#audiobookReturnPlayer').click();
-    await play.click();
+    await pause();
     const first=await record();
     assert.ok(covered(first)>1&&covered(first)<5);
     await page.locator('#audiobookSkipForward').click();
     const skipped=await record();assert.ok(Math.abs(covered(skipped)-covered(first))<.2,'seek fabricated coverage');
     await play.click();await waitAudiobookAdvancing(page,skipped.chapters[sections[0].id].position+1.5);
-    await play.click();
+    await pause();
     const second=await record();
     assert.ok(second.chapters[sections[0].id].intervals.length>=2,'seek gap disappeared');
     assert.ok(covered(second)<8,'skipped media counted');
+    const priorRanges=second.chapters[sections[0].id].intervals;
     await page.locator('#audiobookSeek').press('Home');
+    await page.waitForFunction(()=>{
+      const audio=document.querySelector('#audiobookAudio');
+      return !audio.seeking&&audio.currentTime<.05;
+    });
     await page.locator('#audiobookRate').selectOption('2');
-    await play.click();await waitAudiobookAdvancing(page,1);
-    await play.click();
-    assert.ok(covered(await record())<=covered(second)+.5,'repeated listening double-counted');
+    // Replay old media and deliberately cross into the previously skipped gap.
+    // Native playback can overshoot a polling target on a busy runner; only the
+    // portion outside the previously saved ranges is newly listened media.
+    await play.click();await waitAudiobookAdvancing(page,priorRanges[0][1]+.65);
+    await pause();
+    const nativePlayed=await a.evaluate(audio=>Array.from({length:audio.played.length},
+      (_,i)=>[audio.played.start(i),audio.played.end(i)]));
+    const outsidePrior=nativePlayed.reduce((total,[from,to])=>total+(to-from)-
+      priorRanges.reduce((overlap,[left,right])=>overlap+
+        Math.max(0,Math.min(to,right)-Math.max(from,left)),0),0);
+    assert.ok(nativePlayed[0][0]<.05&&nativePlayed[0][1]>priorRanges[0][1]+.5,
+      'fixture did not replay old media and then reach new media');
+    const added=covered(await record())-covered(second);
+    assert.ok(Math.abs(added-outsidePrior)<.05,
+      `replayed media must count only newly played time (saved +${added}s, native new +${outsidePrior}s)`);
     // The selected resource must retain identity during buffering and stale events.
     await play.click();await waitAudiobookAdvancing(page);
     await a.evaluate(audio=>{Object.defineProperty(audio,'readyState',{configurable:true,value:2});audio.dispatchEvent(new Event('waiting'));});
