@@ -249,7 +249,7 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
     createTeslaMonCommandPreviewView: () => view => { ui.panel = view && {...view}; },
     createTeslaMonCommandPreview: options => createTeslaMonCommandPreview({...options, now: clock.now, timers: clock}),
     createTeslaMonAutoSend: () => ({cancel(){}, changed(){}, flush(){}, dispose(){}}),
-    createTeslaMonHandsFree: () => ({state:'off', enabled:false, disable(){}}),
+    createTeslaMonHandsFree: () => ({state:'off', enabled:false, disable(){}, async waitForDetectorRelease(){}}),
     createTeslaMonCapture: options => capture.createTeslaMonCapture({...options, timers: clock}),
     createTeslaMonSilenceMonitor: options => (monitor={...options,
       stopped: false, start: async () => true, stop() { this.stopped = true; }}),
@@ -1024,4 +1024,16 @@ test('panel preview cancellation returns lost focus to the panel mic button inst
   f.manualPlayback();
   assert.equal(micFocuses, 1);
   assert.equal(textFocuses, 0);
+});
+
+test('a local WASM allocation failure is recoverable without submitting a request',async()=>{
+  const f=await petFixture();
+  await f.record();
+  f.transcripts[0].reject(new RangeError('no available backend found. ERR: [wasm] RangeError: Out of memory'));
+  await flush();
+  assert.match(f.view.message,/browser ran out of memory/i);
+  assert.match(f.view.message,/Whisper Tiny or type/i);
+  assert.deepEqual(f.lookups,[]);
+  assert.deepEqual(f.plays,[]);
+  assert.ok(f.tracks.length>0&&f.tracks.every(track=>track.stops===1));
 });

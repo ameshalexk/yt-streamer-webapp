@@ -2718,6 +2718,12 @@ app.get('/teslamon-moonshine-worker.js', (_req,res)=>{
   res.set('Cache-Control','no-store');
   res.type('text/javascript').sendFile(path.join(config.publicDir,'teslamon-moonshine-worker.js'));
 });
+// The independent wake worker must also load in the optional isolated player.
+app.get('/teslamon-wake-worker.js', (_req,res)=>{
+  res.set('Cross-Origin-Embedder-Policy','require-corp');
+  res.set('Cross-Origin-Resource-Policy','same-origin');
+  res.type('text/javascript').sendFile(path.join(config.publicDir,'teslamon-wake-worker.js'));
+});
 // Moonshine's default WASM build needs SharedArrayBuffer. Apply isolation
 // ONLY to the normal player page when Moonshine is selected in TeslaMon.
 // Other YT Streamer pages preserve their existing media/embed behavior.

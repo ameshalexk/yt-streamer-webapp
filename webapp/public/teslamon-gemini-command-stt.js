@@ -83,6 +83,8 @@ export function createTeslaMonGeminiCommandSttCapture({
   maxPreReadyBufferBytes = DEFAULT_MAX_PRE_READY_BUFFER_BYTES,
   onState = () => {},
   onRecording = () => {},
+  onReady = () => {},
+  wakeListening = false,
   onInterim = () => {},
   onTranscript = () => {},
   onError = () => {},
@@ -319,7 +321,7 @@ export function createTeslaMonGeminiCommandSttCapture({
           'content-type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        body: '{}',
+        body: wakeListening?JSON.stringify({mode:'wake',parked:true}):'{}',
         signal: session.fetchController.signal,
       });
       payload = await response.json().catch(() => ({}));
@@ -403,6 +405,8 @@ export function createTeslaMonGeminiCommandSttCapture({
       if (msg.type === 'ready') {
         clearTimer(session, 'connect');
         session.wsReady = true;
+        safeCallback(onReady);
+        if (active!==session||session.finished)return;
         if (msg.limits && typeof msg.limits === 'object') {
           if (Number.isSafeInteger(msg.limits.maxClientFrameBytes) && msg.limits.maxClientFrameBytes >= 2) {
             session.maxClientFrameBytes = msg.limits.maxClientFrameBytes;
@@ -550,7 +554,7 @@ export function createTeslaMonGeminiCommandSttCapture({
 
   async function start({ submitAtDurationLimit = true } = {}) {
     if (disposed || active) return false;
-    if (!Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > DEFAULT_MAX_DURATION_MS) {
+    if (!Number.isFinite(maxDurationMs) || maxDurationMs <= 0 || maxDurationMs > (wakeListening?60_000:DEFAULT_MAX_DURATION_MS)) {
       safeCallback(onError, makeError('audio_unavailable', { recoverable: false }));
       return false;
     }

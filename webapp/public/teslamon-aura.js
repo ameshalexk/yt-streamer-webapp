@@ -1,6 +1,6 @@
 // TeslaMon Aura is presentation only; it never owns a microphone or command.
 const PHASES=new Set(['standby','preparing','listening','transcribing','thinking','acting','complete','error']);
-export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=()=>{},onHoldStart=()=>{},onHoldEnd=()=>{},onHoldCancel=()=>{}}={}){
+export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=()=>{},onHoldStart=()=>{},onHoldEnd=()=>{},onHoldCancel=()=>{},onTapStart=null,onVoiceMode=()=>{},onMicAction=()=>{},onFullscreenTap=()=>{}}={}){
   if(!doc?.body)throw new TypeError('Aura needs a document with a body');
   const root=doc.createElement('section');
   root.id='tmAura';
@@ -28,12 +28,45 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
       <h1 class="ta-title">I am listening</h1>
       <p class="ta-hint">What would you like me to do?</p>
       <p class="ta-caption" id="tmAuraDetail" role="status" aria-live="polite"></p>
+      <div class="ta-voice-controls" hidden>
+        <label>Voice <select class="ta-voice-mode">
+          <option value="off">Off</option><option value="local">Local</option><option value="gemini">Gemini</option>
+        </select></label>
+        <button class="ta-talk" type="button">Talk</button>
+        <button class="ta-voice-mic" type="button" hidden></button>
+        <button class="ta-fullscreen-confirm" type="button" hidden>Tap for fullscreen</button>
+        <p class="ta-voice-status" role="status" aria-live="polite"></p>
+      </div>
       <div class="ta-command-preview" id="tmAuraCommandPreview" hidden></div>
     </div>`;
   doc.body.append(root);
   const detail=root.querySelector('#tmAuraDetail');
   const title=root.querySelector('.ta-title');
   const hint=root.querySelector('.ta-hint');
+  const voiceControls=root.querySelector('.ta-voice-controls');
+  const voiceMode=root.querySelector('.ta-voice-mode');
+  const talk=root.querySelector('.ta-talk');
+  const mic=root.querySelector('.ta-voice-mic');
+  const voiceStatus=root.querySelector('.ta-voice-status');
+  const fullscreenConfirm=root.querySelector('.ta-fullscreen-confirm');
+  voiceMode?.addEventListener('change',()=>onVoiceMode(voiceMode.value));
+  mic?.addEventListener('click',event=>{event.stopPropagation();if(!root.hidden)onMicAction(event);});
+  fullscreenConfirm?.addEventListener('click',event=>{event.stopPropagation();if(!root.hidden)onFullscreenTap(event);});
+  talk?.addEventListener('click',event=>{
+    event.stopPropagation();
+    if(!root.hidden&&captureOnHold&&!talk.disabled)onTapStart?.({entry,event});
+  });
+  function setVoiceControls({mode,available,micLabel,micDisabled,status,fullscreenFallback}={}){
+    if(!voiceControls)return;
+    voiceMode.value=mode;
+    talk.disabled=!available;
+    talk.hidden=mode==='off';
+    mic.hidden=!micLabel;
+    mic.disabled=Boolean(micDisabled);
+    if(mic.textContent!==micLabel)mic.textContent=micLabel;
+    if(voiceStatus.textContent!==status)voiceStatus.textContent=status||'';
+    fullscreenConfirm.hidden=!fullscreenFallback;
+  }
   const renderCommandPreview=createTeslaMonCommandPreviewView({container:root.querySelector('#tmAuraCommandPreview')});
   let requestCard=null;
   const headings={
@@ -48,7 +81,7 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
   };
   const HOLD_MS=250,DOUBLE_TAP_MS=350,MOVE_LIMIT=12,TOUCH_CLICK_WAIT_MS=180;
   let mode='standby',entry=0,pointer=null,lastTapAt=0,captureOnHold=false,keyboardHold=null;
-  let touchDismissTimer=null;
+  let touchDismissTimer=null,singleTapTimer=null,tapEnabled=false;
   function owned(token){return token===undefined||token===entry;}
   function focusDialog(){
     try{root.focus({preventScroll:true});}catch{root.focus();}
@@ -62,9 +95,9 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
       dismiss(event);
       return;
     }
-    const button=event.target.closest?.('button');
+    const button=event.target.closest?.('button,select');
     if(event.key==='Tab'){
-      const stops=[root,...root.querySelectorAll('.tmcp-choices button:not([hidden]), .tmcp-actions button:not([hidden])')]
+      const stops=[root,...root.querySelectorAll('.tmcp-choices button:not([hidden]), .tmcp-actions button:not([hidden]), .ta-voice-controls button:not([hidden]):not(:disabled), .ta-voice-controls select')]
         .filter(node=>!node.closest('[hidden]'));
       const index=stops.indexOf(doc.activeElement);
       const next=(index+(event.shiftKey?-1:1)+stops.length)%stops.length;
@@ -133,6 +166,9 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
     if(!owned(token))return false;
     const focusedInside=root.contains(doc.activeElement)&&doc.activeElement!==root;
     renderCommandPreview(view);
+    // When a playback choice is active, keep its focus cycle independent of
+    // the mode switch. Voice controls come back when the preview is closed.
+    if(voiceControls)voiceControls.hidden=Boolean(view)||!captureOnHold||typeof onTapStart!=='function';
     if(focusedInside&&(!doc.activeElement||!root.contains(doc.activeElement)||doc.activeElement.closest('[hidden]')))
       focusDialog();
     root.toggleAttribute('data-command-preview',Boolean(view));
@@ -145,7 +181,7 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
       if(!root.hidden)focusDialog();
     }
   }
-  function open({phase='standby',status='',captureOnHold:canCapture=false}={}){
+  function open({phase='standby',status='',captureOnHold:canCapture=false,captureOnTap=false}={}){
     cancelPointer('reopen');
     cancelKeyboard('reopen');
     clearTouchDismiss();
@@ -155,6 +191,8 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
     setCommandPreview(null,{entry});
     lastTapAt=0;
     captureOnHold=Boolean(canCapture);
+    tapEnabled=Boolean(canCapture&&captureOnTap);
+    if(voiceControls)voiceControls.hidden=!captureOnHold||typeof onTapStart!=='function';
     root.setAttribute('aria-label',captureOnHold
       ?'TeslaMon Aura. Press and hold, or hold Space, to record. Release to send. Double tap or press Escape to dismiss.'
       :'TeslaMon Aura. Double tap to dismiss. Press Escape to close.');
@@ -198,6 +236,7 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
     if(active.holding)onHoldCancel({entry:active.entry,reason});
   }
   function clearTouchDismiss(){
+    clearTimeout(singleTapTimer);singleTapTimer=null;
     clearTimeout(touchDismissTimer);
     touchDismissTimer=null;
   }
@@ -209,12 +248,13 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
   }
   function isolate(event){event.preventDefault();event.stopPropagation();}
   root.addEventListener('pointerdown',event=>{
-    if(event.target.closest('button,.tmcp-transcript'))return;
+    if(event.target.closest('button,select,label,.tmcp-transcript'))return;
     isolate(event);
     if(!event.isPrimary||event.button!==0||root.hidden||keyboardHold||touchDismissTimer!==null)return;
     cancelPointer('replaced');
     const startedAt=Date.now();
     const secondTap=lastTapAt>0&&startedAt-lastTapAt<=DOUBLE_TAP_MS;
+    if(secondTap){clearTimeout(singleTapTimer);singleTapTimer=null;}
     const state=pointer={id:event.pointerId,x:event.clientX,y:event.clientY,holding:false,entry,startedAt,secondTap};
     try{root.setPointerCapture(event.pointerId);}catch{}
     // Reserve a press that starts inside the double-tap window for dismissal.
@@ -260,11 +300,21 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
       // Some Tesla browsers omit that click, so also provide a short fallback.
       if(event.pointerType==='touch')touchDismissTimer=setTimeout(()=>dismiss(),TOUCH_CLICK_WAIT_MS);
       else dismiss(event);
-    }else lastTapAt=now;
+    }else {
+      lastTapAt=now;
+      // Give a second tap time to dismiss without starting a microphone.
+      // The dedicated Talk button never waits for this double-tap window.
+      if(tapEnabled&&!talk?.disabled){
+        singleTapTimer=setTimeout(()=>{
+          singleTapTimer=null;
+          if(!root.hidden&&entry===state.entry&&!pointer&&!talk?.disabled)onTapStart?.({entry:state.entry,event});
+        },DOUBLE_TAP_MS);
+      }
+    }
   },{capture:true});
   // Native and synthesized clicks must never pass through the visual to the player.
   root.addEventListener('click',event=>{
-    if(event.target.closest('button'))return;
+    if(event.target.closest('button,select,label'))return;
     isolate(event);
     if(touchDismissTimer!==null&&event.button===0)dismiss(event);
   },{capture:true});
@@ -274,7 +324,7 @@ export function createTeslaMonAura({document:doc=globalThis.document,onDismiss=(
   root.addEventListener('contextmenu',isolate,{capture:true});
   setPhase('standby');
   return Object.freeze({
-    open,close,setPhase,setStatus,setTranscript,setCommandPreview,attachToFullscreen,
+    open,close,setPhase,setStatus,setTranscript,setCommandPreview,attachToFullscreen,setVoiceControls,
     get active(){return !root.hidden;},
     get phase(){return mode;},
     get entry(){return entry;},

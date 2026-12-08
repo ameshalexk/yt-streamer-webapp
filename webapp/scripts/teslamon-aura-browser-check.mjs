@@ -134,6 +134,7 @@ const fakeHandsFree=String.raw`
 export function createTeslaMonHandsFree({onState,onAudio}={}){
   let enabled=false,state='off',invocation=0,activeController=null,suspended=false;
   const emit=update=>{state=update.state;globalThis.__fixtureWakeState=state;onState?.(update);};
+  globalThis.__fixtureWakeState='off';
   globalThis.__auraWake=keyword=>{
     if(!enabled||state!=='listening')return;
     let selected=['hey_jarvis','alexa','hey_mycroft','hey_rhasspy'];
@@ -186,7 +187,7 @@ export function createTeslaMonHandsFree({onState,onAudio}={}){
     emit({state:'cooldown',invocationId:invocation,message:'Rearming'});
     emit({state:'listening',invocationId:invocation,message:'Listening for a wake phrase'});
   };
-  return {enable(){enabled=true;emit({state:'listening',message:'Waiting for wake phrase'});return Promise.resolve(true);},
+  return {async waitForDetectorRelease(){},enable(){enabled=true;emit({state:'listening',message:'Waiting for wake phrase'});return Promise.resolve(true);},
     startCommand(){
       if(!enabled||state!=='listening')return false;
       globalThis.__fixtureStartupCaptures=(globalThis.__fixtureStartupCaptures||0)+1;
@@ -462,8 +463,8 @@ try{
     assert.equal(await page.locator('#tmAura').isHidden(),true,'hidden initial document defers startup Aura');
     await page.evaluate(()=>window.__fixtureSetHidden(false));
     await page.locator('#tmAura').waitFor({state:'visible',timeout:1500});
-    await page.waitForFunction(()=>window.__fixtureWakeState==='listening');
     await page.waitForFunction(()=>window.__fixtureCapabilitiesResponses>0);
+    assert.equal(await page.evaluate(()=>window.__fixtureWakeState),'off','first foreground stays disarmed');
     assert.equal(await page.locator('#tmAura').getAttribute('data-phase'),'standby',
       'first foreground appearance opens Aura ready for a deliberate hold');
     assert.equal(await page.evaluate(()=>window.__fixtureStartupCaptures||0),0,
@@ -562,7 +563,7 @@ try{
     await page.goto(origin+'/?ui='+ui,{waitUntil:'domcontentloaded'});
     await page.locator('#tmAura').waitFor({state:'visible'});
     await page.waitForFunction(()=>window.__fixtureCapabilitiesResponses>0);
-    await page.waitForFunction(()=>window.__fixtureWakeState==='listening');
+    assert.equal(await page.evaluate(()=>window.__fixtureWakeState),'off','startup view does not auto-arm wake');
     assert.equal(await page.evaluate(()=>window.__fixtureStartupCaptures||0),0,
       'opening Aura does not start command capture');
     assert.equal(await page.evaluate(()=>window.__fixturePlanRequests),0,
@@ -607,7 +608,7 @@ try{
     });
     await page.clock.runFor(1000);
     await page.waitForFunction(()=>document.querySelector('#tmAura')?.hidden===true,null,{timeout:5000});
-    await page.waitForFunction(()=>window.__fixtureWakeState==='listening',null,{timeout:8000});
+    assert.equal(await page.evaluate(()=>window.__fixtureWakeState),'off','manual hold does not arm passive wake');
     assert.equal(await page.evaluate(()=>window.__fixtureRecorderStarts),1,'one hold starts one recorder');
     assert.equal(await page.evaluate(()=>window.__fixtureRecorderStops),1,'release stops the recorder once');
     assert.equal(await page.evaluate(()=>window.__fixtureMicRequests),1,'Aura hold requests microphone once');
@@ -772,7 +773,7 @@ try{
       await page.waitForFunction(()=>typeof window.__auraWake==='function');
       assert.equal(await page.locator('#tmAuraToggle').isChecked(),true);
       await page.locator('#tmAura').waitFor({state:'visible'});
-      await page.waitForFunction(()=>window.__fixtureWakeState==='listening');
+      assert.equal(await page.evaluate(()=>window.__fixtureWakeState),'off','startup never arms the wake worker');
       const startupState=await page.evaluate(()=>({startupCaptures:window.__fixtureStartupCaptures||0,mic:window.__fixtureMicRequests,
         plans:window.__fixturePlanRequests,calls:{...window.__fixtureCalls},playback:window.__fixturePlayback,
         focused:document.activeElement?.id||'',focusIsEditable:!!document.activeElement?.matches('input,textarea,[contenteditable=true]'),
@@ -1129,7 +1130,7 @@ try{
   await latePage.evaluate(()=>window.__auraStartupState({state:'starting',message:'Requesting microphone permission…'}));
   await latePage.waitForFunction(()=>document.querySelector('#tmAuraDetail')?.textContent.includes('Requesting microphone permission'));
   await latePage.evaluate(()=>window.__auraStartupState({state:'listening',message:'Listening for the selected wake phrase'}));
-  await latePage.waitForFunction(()=>document.querySelector('#tmAuraDetail')?.textContent.includes('Hold to talk'));
+  await latePage.waitForFunction(()=>document.querySelector('#tmAuraDetail')?.textContent.includes('Tap Talk or hold the screen'));
   await latePage.evaluate(()=>window.__auraStartupState({state:'error',message:'Fixture startup error'}));
   await latePage.waitForFunction(()=>document.querySelector('#tmAuraDetail')?.textContent.includes('Fixture startup error'));
   assert.equal(await latePage.locator('#tmAura').isVisible(),true,'starting/listening/error bootstrap statuses retain startup Aura');

@@ -48,6 +48,7 @@ export const TESLAMON_GEMINI_COMMAND_STT_LIMITS = Object.freeze({
   authTimeoutMs: 5_000,
   setupTimeoutMs: 10_000,
   maxCommandAudioMs: 20_000,
+  maxWakeAudioMs: 60_000,
   finalizationTimeoutMs: 8_000,
   maxSessionDurationMs: 35_000,
   maxClientFrameBytes: 16_384,
@@ -169,7 +170,7 @@ function combinePreviewText(committed, interim, maxChars) {
  */
 export function extractGeminiCommandSttEvents(
   message,
-  { maxTranscriptChars = TESLAMON_GEMINI_COMMAND_STT_LIMITS.maxTranscriptChars } = {},
+  { maxTranscriptChars = TESLAMON_GEMINI_COMMAND_STT_LIMITS.maxTranscriptChars, wake = false } = {},
 ) {
   if (!isPlainObject(message)) return [];
   const events = [];
@@ -197,7 +198,7 @@ export function extractGeminiCommandSttEvents(
 
     if (isPlainObject(content.inputTranscription) && typeof content.inputTranscription.text === "string") {
       const text = sanitizeRawChunk(content.inputTranscription.text, maxTranscriptChars);
-      if (text) events.push({ kind: "final_chunk", text });
+      if (text) events.push({ kind: wake&&content.inputTranscription.finished===false ? "interim" : "final_chunk", text });
     }
 
     if (content.turnComplete === true) {
@@ -216,6 +217,13 @@ function resolveLimits(overrides = {}) {
     }
   }
   return Object.freeze(merged);
+}
+
+function upstreamFailure(code, reason, fallback) {
+  const hint=Buffer.isBuffer(reason)?reason.toString("utf8"):String(reason??"");
+  if (code===429 || /RESOURCE_EXHAUSTED|quota exceeded|rate limit/i.test(hint))return "rate_limited";
+  if (code===401 || code===403 || /API_KEY_INVALID|API key not valid/i.test(hint))return "api_key_invalid";
+  return fallback;
 }
 
 function sendJson(ws, payload, maxBufferedBytes) {
@@ -250,6 +258,11 @@ export function createTeslaMonGeminiCommandSttRelay({
     inputSampleRate: TESLAMON_GEMINI_COMMAND_STT_INPUT_RATE,
   });
 
+  const wakeLimits = Object.freeze({...publicLimits,
+    maxCommandAudioMs:limits.maxWakeAudioMs,
+    maxCommandAudioBytes:Math.min(limits.maxWakeAudioMs*32,1_920_000),
+    maxSessionDurationMs:Math.min(limits.maxWakeAudioMs+limits.setupTimeoutMs+limits.finalizationTimeoutMs,80_000),
+  });
   const tickets = new Map();
   const ticketHistory = [];
   let activeSession = null;
@@ -292,7 +305,9 @@ export function createTeslaMonGeminiCommandSttRelay({
     if (!isEnabled) {
       return { status: 503, body: { status: "unavailable", code: "gemini_command_stt_disabled" } };
     }
-    if (!isPlainObject(body) || !exactKeys(body, [])) {
+    const wake=Boolean(isPlainObject(body)&&exactKeys(body,["mode","parked"])&&
+      body.mode==="wake"&&body.parked===true);
+    if (!isPlainObject(body) || (!exactKeys(body, []) && !wake)) {
       return { status: 400, body: { status: "failed", code: "invalid_session_request" } };
     }
     if (
@@ -323,6 +338,7 @@ export function createTeslaMonGeminiCommandSttRelay({
       issuer: principal.issuer,
       expiresAt,
       accessExpiresAt: principal.expires_at,
+      wake,
     });
     ticketHistory.push(current);
 
@@ -335,7 +351,7 @@ export function createTeslaMonGeminiCommandSttRelay({
         socketPath: TESLAMON_GEMINI_COMMAND_STT_SOCKET,
         subprotocol: TESLAMON_GEMINI_COMMAND_STT_SUBPROTOCOL,
         model: TESLAMON_GEMINI_COMMAND_STT_MODEL,
-        limits: publicLimits,
+        limits: wake?wakeLimits:publicLimits,
       },
     };
   }
@@ -353,6 +369,7 @@ export function createTeslaMonGeminiCommandSttRelay({
     const session = {
       clientWs,
       upstreamWs: null,
+      wake: false,
       state: "authenticating", // authenticating | connecting | streaming | finalizing | closed
       startedAt: now(),
       accessExpiresAt: 0,
@@ -431,7 +448,7 @@ export function createTeslaMonGeminiCommandSttRelay({
     };
 
     const emitPreviewIfChanged = () => {
-      if (session.closed || session.finalized) return;
+      if (session.closed || session.finalized || session.wake) return;
       const preview = combinePreviewText(session.committedText, session.interimText, limits.maxTranscriptChars);
       if (preview && preview !== session.lastPreviewSent) {
         session.lastPreviewSent = preview;
@@ -446,7 +463,10 @@ export function createTeslaMonGeminiCommandSttRelay({
       clearTimer("drain");
       // Strictly finalized inputTranscription only; speculative interim text never enters the pipeline.
       const finalText = normalizeCommandTranscript(session.committedText, limits.maxTranscriptChars);
-      sendJson(clientWs, { type: "final", text: finalText }, limits.maxBufferedBytes);
+      // Armed wake returns only the recognized phrase, never nearby conversation.
+      const wakeMatch=/^hey\s+(gemini|mycroft)(?=$|[\s,.!?])/i.exec(finalText);
+      const text=session.wake?(wakeMatch ? "hey "+wakeMatch[1].toLowerCase() : ""):finalText;
+      sendJson(clientWs, { type: "final", text }, limits.maxBufferedBytes);
       session.terminate(1000, "command_complete");
     };
 
@@ -548,7 +568,7 @@ export function createTeslaMonGeminiCommandSttRelay({
         }
 
         const events = extractGeminiCommandSttEvents(parsed, {
-          maxTranscriptChars: limits.maxTranscriptChars,
+          maxTranscriptChars: limits.maxTranscriptChars, wake: session.wake,
         });
 
         for (const event of events) {
@@ -564,11 +584,11 @@ export function createTeslaMonGeminiCommandSttRelay({
             sendJson(clientWs, {
               type: "ready",
               model: TESLAMON_GEMINI_COMMAND_STT_MODEL,
-              limits: publicLimits,
+              limits: session.wake?wakeLimits:publicLimits,
             }, limits.maxBufferedBytes);
             session.timers.command = setTimeout(() => {
               endAudioStream("max_command_duration_reached");
-            }, limits.maxCommandAudioMs);
+            }, session.wake?wakeLimits.maxCommandAudioMs:limits.maxCommandAudioMs);
             session.timers.command.unref?.();
             continue;
           }
@@ -596,6 +616,17 @@ export function createTeslaMonGeminiCommandSttRelay({
             continue;
           }
           if (event.kind === "turn_complete") {
+            if(session.wake&&session.state==="streaming"){
+              const text=normalizeCommandTranscript(session.committedText,limits.maxTranscriptChars);
+              if(/^hey\s+(gemini|mycroft)(?=$|[\s,.!?])/i.test(text)){
+                emitFinalAndClose();return;
+              }
+              session.committedText=session.interimText="";
+              session.needsTurnSeparator=false;
+              session.turnCompleteSeen=true;
+              session.audioBytesSinceTurnComplete=0;
+              continue;
+            }
             if (session.state === "streaming") {
               session.turnCompleteSeen = true;
               session.audioBytesSinceTurnComplete = 0;
@@ -612,12 +643,22 @@ export function createTeslaMonGeminiCommandSttRelay({
         }
       });
 
-      upstream.on("error", () => {
-        if (!session.closed) session.terminate(1011, "upstream_error", "upstream_error");
+      upstream.on("unexpected-response", (_request,response) => {
+        if(session.closed)return;
+        const code=upstreamFailure(response?.statusCode,"","upstream_connect_failed");
+        response?.resume?.();
+        session.terminate(1011,code,code);
+      });
+      upstream.on("error", error => {
+        if (session.closed)return;
+        const code=upstreamFailure(null,error?.message,"upstream_error");
+        session.terminate(1011,code,code);
       });
 
-      upstream.on("close", () => {
-        if (!session.closed) session.terminate(1011, "upstream_closed", "upstream_closed");
+      upstream.on("close", (status,reason) => {
+        if (session.closed)return;
+        const code=upstreamFailure(status,reason,"upstream_closed");
+        session.terminate(1011,code,code);
       });
     };
 
@@ -668,11 +709,12 @@ export function createTeslaMonGeminiCommandSttRelay({
         releaseHandshake();
         activeSession = session;
         session.accessExpiresAt = claim.accessExpiresAt;
+        session.wake = claim.wake;
         session.state = "connecting";
         session.timers.session = setTimeout(() => {
           if (session.closed) return;
           session.terminate(1000, "max_session_duration_reached", "max_session_duration_reached");
-        }, limits.maxSessionDurationMs);
+        }, session.wake?wakeLimits.maxSessionDurationMs:limits.maxSessionDurationMs);
         session.timers.session.unref?.();
 
         emitDiagnostic("session_started", { model: TESLAMON_GEMINI_COMMAND_STT_MODEL });
@@ -703,7 +745,7 @@ export function createTeslaMonGeminiCommandSttRelay({
           session.terminate(1008, "invalid_pcm_frame", "invalid_pcm_frame");
           return;
         }
-        if (session.inputBytes + buf.byteLength > limits.maxCommandAudioBytes) {
+        if (session.inputBytes + buf.byteLength > (session.wake?wakeLimits.maxCommandAudioBytes:limits.maxCommandAudioBytes)) {
           endAudioStream("max_command_audio_reached");
           return;
         }

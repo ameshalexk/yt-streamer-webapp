@@ -146,9 +146,9 @@ const setup=async(viewport,ui,reducedMotion=false,simulateWake=false,hasTouch=fa
    if(simulateWake&&url.pathname==='/api/teslamon/capabilities')return route.fulfill({
      status:200,contentType:'application/json',body:JSON.stringify({codexAvailable:true})
    });
-   if(simulateWake&&url.pathname==='/teslamon-wake-engine.js')return route.fulfill({
+   if(simulateWake&&url.pathname==='/teslamon-wake-worker-client.js')return route.fulfill({
      status:200,contentType:'text/javascript',
-     body:'export function createTeslaMonWakeDetector({onWake}){return {async start(){window.__testWake=onWake;return true},pause(){},resume(){},async stop(){}}}'
+     body:'export function createTeslaMonWakeWorkerDetector({onWake}){return {async start(){window.__testWake=onWake;return true},pause(){},resume(){},async stop(){}}}'
    });
    try{const body=await route.fetch({url:local+url.pathname+url.search,timeout:6500});await route.fulfill({response:body});}
    catch{try{await route.abort();}catch{/* navigation settled */}}
@@ -320,16 +320,11 @@ try{
  // The production detector/model is untouched; real recognition is a device check.
  const wake=await setup({width:390,height:844},'classic',false,true);
  try{
-  // First-page Aura now owns one immediate voice capture. End that initial
-  // session explicitly before checking the next genuine wake invocation.
-  await wake.page.waitForFunction(()=>['recording','listening'].includes(
-    document.querySelector('#teslamonPet')?.dataset.wake),null,{timeout:8000});
-  if(await wake.page.locator('#teslamonPet').getAttribute('data-wake')==='recording'){
-   await wake.page.evaluate(()=>document.querySelector('#tmWakeToggle').click()); // Mic Off
-   await wake.page.evaluate(()=>document.querySelector('#tmWakeToggle').click()); // Mic On
-  }
-  await wake.page.waitForFunction(()=>document.querySelector('#teslamonPet')?.dataset.wake==='listening',null,{timeout:8000});
+  // The first page stays disarmed until the explicit wake switch.
   await wake.page.locator('#tmFace').click();
+  assert.equal(await wake.page.locator('#tmWakeToggle').getAttribute('aria-pressed'),'false');
+  await wake.page.locator('#tmWakeToggle').click();
+  await wake.page.waitForFunction(()=>document.querySelector('#teslamonPet')?.dataset.wake==='listening',null,{timeout:8000});
   await wake.page.locator('button[data-tm="get_playback_state"]').click();
   await wake.page.waitForFunction(()=>document.querySelector('#teslamonPet')?.hidden===true,null,{timeout:7000});
   assert.equal(await wake.page.locator('#tmPanel').isVisible(),false);
