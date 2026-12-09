@@ -682,10 +682,10 @@ try{
     await page.keyboard.press('Enter');
     await page.waitForFunction(()=>document.querySelectorAll('#tmPanelCommandPreview .tmcp-choice').length===2);
     assert.deepEqual(await page.evaluate(()=>({
-      cls:document.activeElement?.className,
+      isChoice:document.activeElement?.classList.contains('tmcp-choice'),
       inside:document.querySelector('#tmPanelCommandPreview')?.contains(document.activeElement),
       first:document.activeElement===document.querySelector('#tmPanelCommandPreview .tmcp-choice'),
-    })),{cls:'tmcp-choice',inside:true,first:true},'Other matches moves panel keyboard focus to the first video match');
+    })),{isChoice:true,inside:true,first:true},'Other matches moves panel keyboard focus to the first video match');
     await page.keyboard.press('Tab');
     assert.equal(await page.evaluate(()=>document.activeElement===document.querySelectorAll('#tmPanelCommandPreview .tmcp-choice')[1]),true,
       'Tab moves to the second alternate match');
