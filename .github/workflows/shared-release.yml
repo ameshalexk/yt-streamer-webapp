@@ -22,19 +22,18 @@ jobs:
       fail-fast: false
       matrix:
         # Native Audio Tap uses processRestoreEnabled from the macOS 26 SDK;
-        # macOS 15 cannot compile it. Keep macOS 26 coverage on Intel while
-        # GitHub hosted Apple Silicon capacity is constrained.
+        # macOS 15 cannot compile it.
         include:
           - os: ubuntu-24.04
             suite: all
             timeout: 30
-          - os: macos-26-intel
+          - os: macos-26
             suite: core
             timeout: 20
-          - os: macos-26-intel
+          - os: macos-26
             suite: teslamon
             timeout: 15
-          - os: macos-26-intel
+          - os: macos-26
             suite: media
             timeout: 18
     runs-on: ${{ matrix.os }}
@@ -78,10 +77,9 @@ jobs:
       - run: npm test
         if: matrix.suite == 'all'
         working-directory: webapp
-      - name: Run full Node tests serially on Intel macOS
+      - name: Run full Node tests serially on macOS
         if: matrix.suite == 'core'
-        # Concurrent browser and native subprocess fixtures timed out on
-        # hosted Intel runners. Run the same test files without contention.
+        # Keep the existing serial execution for browser and native fixtures.
         run: node --test --test-concurrency=1 test/*.test.mjs
         working-directory: webapp
       - name: Smart Adaptive quality switch fixture (baseline and candidate)
