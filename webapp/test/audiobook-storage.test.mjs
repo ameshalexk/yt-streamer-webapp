@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  createAudiobookProgressStore, AUDIOBOOK_BOOKMARK_KEY, AUDIOBOOK_PROGRESS_KEY,
+  createAudiobookProgressStore, AUDIOBOOK_BOOKMARK_KEY, AUDIOBOOK_OWNER_KEY, AUDIOBOOK_PROGRESS_KEY,
 } from "../public/audiobook-storage.js";
 
 function memoryStorage(seed = {}) {
@@ -139,4 +139,38 @@ test("old v1/v2 browser keys remain readable", () => {
   const storage = memoryStorage({ [AUDIOBOOK_PROGRESS_KEY]: JSON.stringify(modern), [AUDIOBOOK_BOOKMARK_KEY]: JSON.stringify(legacy) });
   const store = createAudiobookProgressStore({ storage });
   assert.deepEqual(store.peek("book"), { modern, legacy });
+});
+
+test("recovered ownership write clears dirty flag so a newer tab still fences stale saves", () => {
+  const disk = memoryStorage();
+  let failOnce = true;
+  const oldStorage = {
+    getItem: disk.getItem,
+    setItem(key, value) {
+      if (failOnce && key === AUDIOBOOK_OWNER_KEY) {
+        failOnce = false;
+        throw new Error("transient quota error");
+      }
+      disk.setItem(key, value);
+    },
+  };
+  const oldTab = createAudiobookProgressStore({ storage: oldStorage, sessionId: "tab-old" });
+  const newTab = createAudiobookProgressStore({ storage: disk, sessionId: "tab-new" });
+
+  // First ownership write throws once, marking AUDIOBOOK_OWNER_KEY dirty.
+  assert.equal(oldTab.claimPlayback().sessionOnly, true);
+  // Storage recovers and old tab reclaims successfully.
+  oldTab.claimPlayback();
+  // New tab claims ownership and saves at position 120.
+  newTab.claimPlayback();
+  assert.equal(newTab.save(record("book", 120)).saved, true);
+
+  // Old tab attempts to save at 30; must be rejected as stale-session.
+  const staleSave = oldTab.save(record("book", 30));
+  assert.equal(staleSave.saved, false);
+  assert.equal(staleSave.reason, "stale-session");
+
+  const reopened = createAudiobookProgressStore({ storage: disk, sessionId: "tab-check" });
+  assert.equal(reopened.peek("book").modern.chapters["book-01"].position, 120);
+  assert.equal(reopened.peek("book").legacy.position, 120);
 });
