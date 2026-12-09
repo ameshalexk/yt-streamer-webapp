@@ -72,8 +72,8 @@ const fixtureBootstrap=()=>{
         window.__fixtureSearchResponses++;
         // Seed the newest upload ahead of an older MKBHD result and a newer
         // unrelated channel so source selection must honor creator plus feed order.
-        return {status:'completed',result:{results:[
-          {media_id:'newmkbhd001',title:'MKBHD Latest Phone Review',creator:'Marques Brownlee',published_at:'2026-12-03'},
+        return {status:'completed',result:{newestFirst:true,results:[
+          {media_id:'newmkbhd001',title:'MKBHD Latest Phone Review',creator:'Marques Brownlee',creator_handle:'@mkbhd',published_at:'2026-12-03'},
           {media_id:'oldmkbhd001',title:'Older MKBHD Smartphone Review',creator:'MKBHD',published_at:'2025-01-01'},
           {media_id:'otherfeed01',title:'Newest technology news',creator:'Other Tech Channel',published_at:'2026-12-04'}
         ]}};

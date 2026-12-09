@@ -20,17 +20,18 @@ test('explicit play and search preserve public video phrases in multiple languag
     });
   }
   assert.deepEqual(parseGeminiOwnerVideoIntent('Play the newest M.K.B.H.D. upload'), {
-    intent: {tool: 'preview_search', args: {query: 'MKBHD latest videos', source: 'latest_mkbhd'}},
+    intent: {tool: 'preview_search', args: {query: 'MKBHD', sort: 'newest'}},
     searchOnly: false,
   });
+  assert.deepEqual(parseGeminiOwnerVideoIntent('Hey, Mycroft! Play Marques Brownlee’s newest upload').intent.args,
+    {query:'Marques Brownlee',sort:'newest'});
   for (const phrase of [
     'Hey Gemini, play the latest MKBHD video',
-    'Hey, Mycroft! Play Marques Brownlee’s newest upload',
     'Hey Gemini play the latest M.K.B.H.D. video',
     "Hey Gemini's, play M.K.B.H.D. latest video",
   ]) {
     assert.deepEqual(parseGeminiOwnerVideoIntent(phrase), {
-      intent: {tool: 'preview_search', args: {query: 'MKBHD latest videos', source: 'latest_mkbhd'}},
+      intent: {tool: 'preview_search', args: {query: 'MKBHD', sort: 'newest'}},
       searchOnly: false,
     });
   }
@@ -52,8 +53,8 @@ test('playback grammar and structured tool validation refuse URLs, commands, pri
 
   const base = {callId: 'c1', turnId: 't1', sessionId: 's1', searchOnly: false};
   assert.deepEqual(
-    validateGeminiPlaybackToolRequest({...base, query: 'MKBHD latest videos', source: 'latest_mkbhd'}),
-    {intent: {tool: 'preview_search', args: {query: 'MKBHD latest videos', source: 'latest_mkbhd'}}, searchOnly: false},
+    validateGeminiPlaybackToolRequest({...base, query: 'MKBHD', sort: 'newest'}),
+    {intent: {tool: 'preview_search', args: {query: 'MKBHD', sort: 'newest'}}, searchOnly: false},
   );
   assert.deepEqual(
     validateGeminiPlaybackToolRequest({...base, query: 'Malayalam comedy', searchOnly: true}),
@@ -75,7 +76,7 @@ test('playback grammar and structured tool validation refuse URLs, commands, pri
     {...base, query: 'on the TV'},
     {...base, query: 'enter fullscreen'},
     {...base, query: 'this'},
-    {...base, query: 'Other channel', source: 'latest_mkbhd'},
+    {...base, query: 'Other channel', sort: 'popular'},
     {...base, query: 'MKBHD', source: 'arbitrary_source'},
     {...base, callId: 'bad id with spaces', query: 'MKBHD'},
   ]) {
@@ -118,13 +119,13 @@ test('handlePlaybackToolRequest enforces grant, active session, single call/turn
     isHidden: () => hidden,
     routePreview: async (video, isCurrent) => {
       previews.push({video, isCurrent});
-      return {status: 'candidate_ready', title: 'Newest MKBHD', creator: 'Marques Brownlee', countdownSeconds: 5, alternatesCount: 2};
+      return {status: 'candidate_ready', title: 'Newest MKBHD', creator: 'Marques Brownlee', creator_handle: '@mkbhd', countdownSeconds: 5, alternatesCount: 2};
     },
     routeFullscreen: () => {},
   });
   const req = (overrides = {}) => ({
     callId: 'c1', turnId: 't1', sessionId: 's1',
-    query: 'MKBHD latest videos', source: 'latest_mkbhd', searchOnly: false,
+    query: 'MKBHD', sort: 'newest', searchOnly: false,
     ...overrides,
   });
 
@@ -295,7 +296,7 @@ test('private-tools session playback tool requires trusted expiring confirmation
 
 test('Gemini preview uses the existing yt-dlp source ordering and generic relevance filters', async () => {
   const calls = [];
-  const newer = {media_id: 'AAAAAAAAAAA', title: 'Newest studio tour', creator: 'Marques Brownlee'};
+  const newer = {media_id: 'AAAAAAAAAAA', title: 'Newest studio tour', creator: 'Marques Brownlee', creator_handle: '@mkbhd'};
   const older = {media_id: 'BBBBBBBBBBB', title: 'Earlier upload', creator: 'MKBHD'};
   const hindi = {media_id: 'CCCCCCCCCCC', title: 'नया हिंदी गाना Official', creator: 'Studio'};
   const adapter = {
@@ -303,14 +304,14 @@ test('Gemini preview uses the existing yt-dlp source ordering and generic releva
       calls.push([action, args]);
       if (action === 'get_player_state') return {status: 'completed', state: {playback_phase: 'idle'}};
       if (action === 'search_media') return {
-        status: 'completed', result: {results: args.source ? [hindi, newer, older] : [older, hindi]},
+        status: 'completed', result: {newestFirst: Boolean(args.sort), results: args.sort ? [hindi, newer, older] : [older, hindi]},
       };
       assert.fail('search must never commit a video');
     },
   };
   const player = createTeslaMonLocalPlayer({getPlayer: () => adapter});
   const latest = validateGeminiPlaybackToolRequest({
-    callId: 'c1', turnId: 't1', sessionId: 's1', query: 'MKBHD latest videos', source: 'latest_mkbhd', searchOnly: false,
+    callId: 'c1', turnId: 't1', sessionId: 's1', query: 'MKBHD', sort: 'newest', searchOnly: false,
   });
   const ordered = await player.resolvePreview(latest.intent);
   assert.deepEqual(ordered.candidates.map(item => item.media_id), [newer.media_id, older.media_id]);
@@ -321,7 +322,7 @@ test('Gemini preview uses the existing yt-dlp source ordering and generic releva
   assert.equal(search.searchOnly, true);
   assert.equal(matched.preview.media_id, hindi.media_id);
   assert.deepEqual(calls.filter(([action]) => action === 'search_media'), [
-    ['search_media', {query: 'MKBHD latest videos', limit: 8, source: 'latest_mkbhd'}],
+    ['search_media', {query: 'MKBHD', limit: 8, sort: 'newest'}],
     ['search_media', {query: 'नया हिंदी गाना', limit: 8}],
   ]);
 });
@@ -334,9 +335,9 @@ test('synthetic “Play MKBHD’s latest video” tool call plays and expands th
     get_player_state: () => ({media_id: mediaId, playback_phase: phase, fullscreen_kind: fullscreen}),
     execute: async (action, args, options = {}) => {
       actions.push({action, args, options});
-      if (action === 'search_media') return {status: 'completed', result: {results: [
+      if (action === 'search_media') return {status: 'completed', result: {newestFirst:true, results: [
         {media_id: 'Other000001', title: 'A different creator upload', creator: 'Other Channel'},
-        {media_id: selected, title: 'Latest synthetic upload', creator: 'Marques Brownlee', adapterPin: 'fixture-pin'},
+        {media_id: selected, title: 'Latest synthetic upload', creator: 'Marques Brownlee', creator_handle: '@mkbhd', adapterPin: 'fixture-pin'},
       ]}};
       if (action === 'play_media') {
         mediaId = args.media_id; phase = 'playing';
@@ -360,7 +361,7 @@ test('synthetic “Play MKBHD’s latest video” tool call plays and expands th
     routeFullscreen: () => {},
     routePreview: (video, isCurrent) => {
       assert.deepEqual(video, {
-        intent: {tool: 'preview_search', args: {query: 'MKBHD latest videos', source: 'latest_mkbhd'}},
+        intent: {tool: 'preview_search', args: {query: 'MKBHD', sort: 'newest'}},
         searchOnly: false,
       });
       playback = (async () => {
@@ -374,17 +375,17 @@ test('synthetic “Play MKBHD’s latest video” tool call plays and expands th
   });
   const result = await route.handlePlaybackToolRequest({
     callId: 'c1', sessionId: 'fixture-session', turnId: 't1', privateTools: true,
-    query: 'MKBHD latest videos', source: 'latest_mkbhd', searchOnly: false,
+    query: 'MKBHD', sort: 'newest', searchOnly: false,
   });
-  assert.deepEqual(result, {status: 'confirmation_required', query: 'MKBHD latest videos'});
+  assert.deepEqual(result, {status: 'confirmation_required', query: 'MKBHD'});
   const prompt = route.getPendingPrivateQuery();
-  assert.equal(prompt.query, 'MKBHD latest videos');
+  assert.equal(prompt.query, 'MKBHD');
   assert.deepEqual(actions, []);
   assert.equal(route.confirmPrivateQuery(prompt, {type: 'click', isTrusted: false}), false);
   assert.deepEqual(actions, []);
   assert.equal(route.confirmPrivateQuery(prompt, {type: 'click', isTrusted: true}), true);
   assert.deepEqual(await playback, {status: 'accepted', code: 'preview_committed', mediaId: selected});
-  assert.equal(actions[1].args.source, 'latest_mkbhd');
+  assert.equal(actions[1].args.sort, 'newest');
   assert.equal(actions.find(call => call.action === 'play_media').args.media_id, selected);
   assert.equal(actions.find(call => call.action === 'play_media').options.intentOwner, 'preview');
 

@@ -1,10 +1,10 @@
-import {parseTeslaMonVideoPreview} from './teslamon-intent.js?v=20261204-command-preview';
+import {normalizeVideoInitials} from './teslamon-video-search.js';
+import {parseTeslaMonVideoPreview} from './teslamon-intent.js?v=20261209-aura-search';
 
 const VIDEO_PREFIX = /^(?:(?:can you|could you|would you|please)\s+)*(play|watch|put on|find|show me|search(?: for)?)\s+/i;
 const WAKE_PREFIX = /^hey[,.!?’']*\s+(?:gemini|mycroft)\b(?:[’']s?)?[,.!?’']*\s*/i;
 const BARE_WAKE = /^hey[,.!?’']*\s+(?:gemini|mycroft)\b(?:[’']s?)?[,.!?’']*$/i;
 const LINK_OR_COMMAND = /[\x00-\x1f\x7f\\/`$<>|;&=@]|\b[a-z0-9-]+\.[a-z]{2,}\b|\b(?:https?|file|javascript|data|ws|wss|ftp):|\bwww\./iu;
-const KNOWN_MKBHD_VARIANT = /\bm\.?\s*k\.?\s*b\.?\s*h\.?\s*d\b/giu;
 const PRIVATE_CONTEXT = /\b(?:obsidian|(?:my|our|private|local|vault) (?:notes?|vault|files?|home|house|garage|tesla|car|vehicle|location|calendar|(?:security )?cameras?|passwords?|credentials?)|home assistant|(?:charging|battery|tesla) status|battery level|entity state|(?:last|previous|above|that|your|the) (?:answer|reply|result|note|transcript)|password|passwords|credential|credentials|api[\s_-]?key|access[\s_-]?token|secret|secrets)\b/iu;
 const OTHER_ACTION = /\b(?:run|execute|unlock|lock|navigate|drive to|turn (?:on|off)|switch (?:on|off)|open (?:the |my )?(?:garage|door|browser|tab)|shell|terminal|command prompt|remote (?:tab|browser|device)|(?:other|another|different|new) (?:tab|browser|device)|on (?:the |my )?(?:tv|television|phone|mac mini|tesla|ps5|playstation)\b|(?:exit|enter|go) full[ -]?screen)\b/iu;
 const SEARCH_MEDIA_CUE = /\b(?:video|videos|movie|movies|film|films|song|songs|music|trailer|trailers|clip|clips|upload|uploads|youtube|podcast|podcasts|stream|streams)\b/iu;
@@ -17,25 +17,24 @@ export function parseGeminiOwnerVideoIntent(text) {
   const line = normalized.replace(WAKE_PREFIX, '').trim();
   if (wakeOnly) return {wakeOnly: true};
   const command = line.match(VIDEO_PREFIX);
-  const safeText = text.replace(KNOWN_MKBHD_VARIANT, 'MKBHD');
-  const safeLine = line.replace(KNOWN_MKBHD_VARIANT, 'MKBHD');
+  const safeText = normalizeVideoInitials(text);
+  const safeLine = normalizeVideoInitials(line);
   if (!command || LINK_OR_COMMAND.test(safeText) || LINK_OR_COMMAND.test(safeLine) ||
-      PRIVATE_CONTEXT.test(line) || OTHER_ACTION.test(line)) return null;
+      PRIVATE_CONTEXT.test(safeLine) || OTHER_ACTION.test(safeLine)) return null;
   const verb = command[1].toLowerCase();
   // Normalize only the verb. Keep the owner's title, creator, and language.
   const intent = parseTeslaMonVideoPreview('play ' + line.slice(command[0].length));
   if (intent?.tool !== 'preview_search' || /^(?:the )?full[ -]?screen(?: mode)?$/i.test(intent.args.query)) return null;
   const searchOnly = ['find', 'show me', 'search', 'search for'].includes(verb);
   const requested = line.slice(command[0].length);
-  if (searchOnly && !SEARCH_MEDIA_CUE.test(requested) &&
-      !/\bMKBHD\b/i.test(intent.args.query)) return null;
+  if (searchOnly && !SEARCH_MEDIA_CUE.test(requested)) return null;
   return {intent, searchOnly};
 }
 
 /**
  * Validate a structured `play_youtube_video` tool request received over the
  * authenticated same-tab bridge. Rejects raw URLs, shell/commands, private
- * context, remote devices, generic queries, and invalid sources.
+ * context, remote devices, generic queries, and invalid sort values.
  */
 export function validateGeminiPlaybackToolRequest(request) {
   if (!request || typeof request !== 'object') return null;
@@ -44,32 +43,22 @@ export function validateGeminiPlaybackToolRequest(request) {
   if (typeof request.sessionId !== 'string' || !request.sessionId) return null;
   if (typeof request.query !== 'string' || request.query.length < 2 || request.query.length > 120) return null;
   if (request.searchOnly !== undefined && typeof request.searchOnly !== 'boolean') return null;
-  const source = request.source == null ? null : request.source;
-  if (source !== null && source !== 'latest_mkbhd') return null;
+  if (Object.hasOwn(request, 'source') ||
+      (request.sort !== undefined && request.sort !== 'newest')) return null;
 
   const normalized = request.query.normalize('NFKC').trim().replace(/\s+/g, ' ');
-  const safeRaw = request.query.replace(KNOWN_MKBHD_VARIANT, 'MKBHD');
-  const safeLine = normalized.replace(KNOWN_MKBHD_VARIANT, 'MKBHD');
+  const safeRaw = normalizeVideoInitials(request.query);
+  const safeLine = normalizeVideoInitials(normalized);
   if (!normalized || normalized.length < 2 || normalized.length > 120 ||
       LINK_OR_COMMAND.test(safeRaw) || LINK_OR_COMMAND.test(safeLine) ||
-      PRIVATE_CONTEXT.test(normalized) || OTHER_ACTION.test(normalized)) {
+      PRIVATE_CONTEXT.test(safeLine) || OTHER_ACTION.test(safeLine)) {
     return null;
-  }
-
-  if (source === 'latest_mkbhd') {
-    if (normalized !== 'MKBHD latest videos') return null;
-    return {
-      intent: {tool: 'preview_search', args: {query: 'MKBHD latest videos', source: 'latest_mkbhd'}},
-      searchOnly: request.searchOnly === true,
-    };
   }
 
   const intent = parseTeslaMonVideoPreview('play ' + normalized);
-  if (intent?.tool !== 'preview_search' || /^(?:the )?full[ -]?screen(?: mode)?$/i.test(intent.args.query)) {
-    return null;
-  }
+  if (intent?.tool !== 'preview_search' || (intent.args.sort && !request.sort)) return null;
   return {
-    intent,
+    intent: {tool: 'preview_search', args: {...intent.args, ...(request.sort ? {sort: request.sort} : {})}},
     searchOnly: request.searchOnly === true,
   };
 }

@@ -100,7 +100,7 @@ try{
           await route.fulfill({response});
         });
         const fixture=width===320||width===390||width===768?
-          {text:"Play MKBHD's latest video",query:'MKBHD latest videos',source:'latest_mkbhd',
+          {text:"Play MKBHD's latest video",query:'MKBHD',sort:'newest',
             expected:privateTools?'confirmation_required':'candidate_ready'}:
           {text:'Play Kalyanaraman, the Malayalam movie',query:'Kalyanaraman, the Malayalam movie',
             expected:width===844?'cancelled':width===430?'failed':'no_results'};
@@ -173,7 +173,7 @@ try{
           socket.send(JSON.stringify({type:'playback_tool_cancelled',turnId:'fixture-turn',callId:'fixture-call',
             code:'tool_call_cancelled'}));
           await page.waitForFunction(()=>!document.querySelector('#tmAura .ta-voice-status')?.textContent.includes('Searching for a video'));
-          await page.evaluate(()=>window.__finishLookup({status:'completed',result:{results:[]}}));
+          await page.evaluate(()=>window.__finishLookup({status:'completed',result:{newestFirst:true,results:[]}}));
           socket.close();
           assert.deepEqual(results,[]);
           assert.equal(await page.evaluate(()=>window.__playCalls),0);
@@ -181,7 +181,7 @@ try{
           continue;
         }
         if(!privateTools){
-          const outcome=fixture.expected==='failed'?{status:'failed'}:{status:'completed',result:{results:
+          const outcome=fixture.expected==='failed'?{status:'failed'}:{status:'completed',result:{newestFirst:true,results:
             fixture.expected==='candidate_ready'?[{media_id:'newmkbhd001',title:'MKBHD Fixture Review',creator:'MKBHD'}]:[],
           }};
           await page.evaluate(value=>window.__finishLookup(value),outcome);

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-test("search and latest channel yt-dlp subprocesses stop when their signal aborts", async () => {
+test("relevance and newest search yt-dlp subprocesses stop when their signal aborts", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "yt-dlp-cancel-"));
   const executable = path.join(dir, "yt-dlp");
   await fs.writeFile(executable, "#!/usr/bin/env node\nsetInterval(() => {}, 1000);\n");
@@ -15,10 +15,10 @@ test("search and latest channel yt-dlp subprocesses stop when their signal abort
   try {
     const moduleUrl = pathToFileURL(path.resolve("src/lib/ytdlp.js"));
     moduleUrl.searchParams.set("cancel-test", String(Date.now()));
-    const { searchVideos, latestChannelVideos } = await import(moduleUrl.href);
+    const { searchVideos } = await import(moduleUrl.href);
     for (const operation of [
       (signal) => searchVideos("cancel me", { signal }),
-      (signal) => latestChannelVideos("mkbhd", { signal }),
+      (signal) => searchVideos("Sample Studio", { signal, sort: "newest" }),
     ]) {
       const controller = new AbortController();
       const pending = operation(controller.signal);

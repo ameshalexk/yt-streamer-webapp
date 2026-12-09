@@ -1,7 +1,8 @@
+import {containsVideoPhrase, matchesVideoCreator, videoSearchArgs, videoWords} from './teslamon-video-search.js';
+
 // TeslaMon: this-tab-only player coordinator.
 // Intentionally does not use the remote browser registry, selected-device
 // persistence, WebSockets, global controller or another tab's identity.
-// Explicit play requests use the first valid ranked search hit in this tab.
 const ACTIONS=new Set([
   'search_and_play','pause','resume','get_playback_state',
   'request_fullscreen','exit_fullscreen'
@@ -13,22 +14,12 @@ const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const PREVIEW_ACTION='preview_search';
 const PREVIEW_MAX_POLLS=30;
 const PREVIEW_MAX_CANDIDATES=3;
-// Only explicit, locally parsed "play <title>" commands may skip Codex
-// candidate selection. Require a strong literal match to the FIRST ranked
-// result; ambiguous titles, generic searches, and assistant-generated plans
-// continue through the existing selector rather than silently choosing media.
+// The legacy explicit-play shortcut still requires the first result to be
+// the unambiguous match. Its other requests use the existing Codex selector.
 export function directRankedCandidate(query,candidates){
-  if(typeof query!=='string'||!Array.isArray(candidates)||!candidates.length)return null;
-  const tokens=text=>String(text).normalize('NFKC').toLowerCase()
-    .replace(/[^\p{L}\p{M}\p{N}]+/gu,' ').trim().split(/\s+/u).filter(Boolean);
-  const ignored=new Set(['the','a','an','of','and','in','to','on','for','youtube','video','videos','movie','movies','song','songs','official','please','me','some']);
-  const words=tokens(query).filter(token=>!ignored.has(token));
-  if(words.join('').length<4||words.every(word=>/^(?:anything|something|random|another|latest|newest|most|recent)$/.test(word)))return null;
-  const first=candidates[0];
-  if(!plain(first)||!VIDEO.test(first.media_id||''))return null;
-  const title=tokens(first.title||'');
-  if(!words.every(token=>title.includes(token)))return null;
-  return 0;
+  if(typeof query!=='string'||!Array.isArray(candidates))return null;
+  const ranked=rankVideoCandidates(query,candidates.filter(eligiblePreviewItem));
+  return ranked.autoPlay&&ranked.items[0]===candidates[0]?0:null;
 }
 const fail=(code,status='failed')=>({status,code});
 const supported=(intent)=>{
@@ -40,7 +31,6 @@ const supported=(intent)=>{
     intent.args.query.trim().length>=2&&intent.args.query.trim().length<=120&&
     !/^(?:https?:\/\/|www\.)/i.test(intent.args.query.trim());
 };
-const isMkbhdCreator=value=>/^(?:mkbhd|marques brownlee)$/i.test(String(value||'').trim());
 function delay(ms,signal){
   if(signal?.aborted)return Promise.resolve();
   return new Promise(resolve=>{
@@ -53,16 +43,84 @@ function delay(ms,signal){
     signal?.addEventListener('abort',finish,{once:true});
   });
 }
-const previewWords=value=>String(value||'').normalize('NFKC').toLowerCase()
-  .replace(/\bmarques\s+brownlee\b/g,'mkbhd').match(/[\p{L}\p{M}\p{N}]+/gu)||[];
-const previewIgnored=new Set(['the','a','an','of','in','to','on','for','from','by','youtube',
-  'latest','newest','recent','videos','video','upload','uploads','about','please','play']);
+const searchFraming=new Set(['the','a','an','of','and','in','to','on','for','from','by','about',
+  'youtube','latest','newest','most','recent','video','videos','upload','uploads',
+  'movie','movies','film','films','official','please','play','watch','me','some']);
+const excerpt=/^(?:trailer|teaser|clip|reaction|review|recap|shorts?)$/i;
+const requestedFormat=/^(?:trailer|teaser|clip|reaction|review|recap|remake|dubbed|subtitled|cover|live|episode|part|season|shorts?)$/i;
+const contentWords=text=>videoWords(text.replace(/\bfull\s+(?=(?:movie|film|video)\b)/ig,'')).filter(word=>!searchFraming.has(word));
+const titleWords=text=>contentWords(text).filter(word=>word!=='full');
+
+function relevance(query,item,{titleOnly=false}={}){
+  const words=contentWords(query);
+  if(!words.length||words.every(word=>/^(?:anything|something|random|another|this|that|it)$/.test(word)))return 0;
+  const title=titleWords(item.title);
+  if(/\b(?:movies?|films?|full video)\b/i.test(query)&&
+      !words.some(word=>excerpt.test(word))&&title.some(word=>excerpt.test(word)))return 0;
+  const key=words.join('');
+  if(key===title.join(''))return 4;
+  if(containsVideoPhrase(title,words))return 3;
+  if(words.length>1&&words.every(word=>title.includes(word)))return 2;
+  if(titleOnly)return 0;
+  const creators=[item.creator,item.creator_handle].filter(Boolean);
+  if(creators.some(name=>{
+    const creator=contentWords(name);
+    return words.some((_,index)=>{
+      if(index===0)return false;
+      const left=words.slice(0,index),right=words.slice(index);
+      return (left.join('')===creator.join('')&&containsVideoPhrase(title,right))||
+        (right.join('')===creator.join('')&&containsVideoPhrase(title,left));
+    })||(creator.length>0&&creator.every(word=>words.includes(word))&&
+      words.some(word=>title.includes(word)&&!creator.includes(word))&&
+      words.every(word=>title.includes(word)||creator.includes(word)));
+  }))return 3;
+  if(matchesVideoCreator(query,...creators))return 2;
+
+  // Metadata can omit a trailing descriptor. Require a distinctive exact
+  // headline, and allow multiple descriptors only after an explicit boundary.
+  const [queryHeadline,descriptorClause]=query.split(/[,，|｜(]/u,2);
+  const base=descriptorClause?contentWords(queryHeadline):words.slice(0,-1);
+  const qualifiers=descriptorClause?contentWords(descriptorClause):words.slice(-1);
+  const headline=titleWords(item.title.split(/[|｜:–—(\[]/u,1)[0]);
+  const baseKey=base.join('');
+  if(!/\b(?:by|from)\b/i.test(query)&&baseKey.length>=(base.length>=2?6:9)&&baseKey===headline.join('')&&
+      qualifiers.length>0&&qualifiers.every(word=>!requestedFormat.test(word)&&!/[\p{N}]/u.test(word)))return 2;
+  return 0;
+}
+
+function publicationTime(item){
+  const time=Date.parse(item.published_at);
+  return Number.isFinite(time)?time:Number.MIN_SAFE_INTEGER;
+}
+
+function rankVideoCandidates(query,candidates,{sort,newestFirst=false}={}){
+  if(sort==='newest'){
+    const matching=candidates.filter(item=>matchesVideoCreator(query,item.creator,item.creator_handle));
+    if(matching.length||newestFirst){
+      const uploads=matching.filter(item=>!item.is_live);
+      const channelIds=new Set(matching.map(item=>item.creator_id).filter(Boolean));
+      if(!newestFirst||uploads.every(item=>Number.isFinite(Date.parse(item.published_at)))){
+        uploads.sort((a,b)=>publicationTime(b)-publicationTime(a));
+      }
+      return {items:uploads,autoPlay:uploads.length>0&&newestFirst&&channelIds.size<=1};
+    }
+    const topical=candidates.filter(item=>!item.is_live)
+      .map(item=>({item,score:relevance(query,item,{titleOnly:true}),time:publicationTime(item)}))
+      .filter(entry=>entry.score>0)
+      .sort((a,b)=>b.time-a.time||b.score-a.score);
+    return {items:topical.map(entry=>entry.item),autoPlay:false};
+  }
+  const ranked=candidates.map(item=>({item,score:relevance(query,item)}))
+    .filter(entry=>entry.score>0).sort((a,b)=>b.score-a.score);
+  return {items:ranked.map(entry=>entry.item),
+    autoPlay:ranked.length>0&&(ranked.length===1||ranked[0].score>ranked[1].score)};
+}
 function eligiblePreviewItem(item){
   const title=typeof item?.title==='string'?item.title.trim():'';
-  return plain(item)&&VIDEO.test(item.media_id||'')&&title&&title!==item.media_id&&
+  return plain(item)&&typeof item.media_id==='string'&&VIDEO.test(item.media_id)&&title&&title!==item.media_id&&
     !/^\[?(?:private video|deleted video|video unavailable|unavailable video)\]?$/i.test(title)&&
     !item.is_upcoming&&item.available!==false&&item.playable!==false&&
-    !['private','premium_only','subscriber_only','needs_auth','unavailable','deleted','blocked'].includes(item.availability);
+    !['private','premium_only','subscriber_only','needs_auth','unavailable','deleted','blocked'].includes(String(item.availability||'').toLowerCase());
 }
 export function createTeslaMonLocalPlayer({
   getPlayer=()=>globalThis.YTStreamerMediaAgent,
@@ -108,10 +166,10 @@ export function createTeslaMonLocalPlayer({
   }
   async function resolvePreview(intent,{signal,isCurrent=()=>true,playbackRevision}={}){
     if(!plain(intent)||intent.tool!==PREVIEW_ACTION||!plain(intent.args)||
-       Object.keys(intent.args).some(k=>!['query','source'].includes(k))||
+       Object.keys(intent.args).some(k=>!['query','sort'].includes(k))||
        typeof intent.args.query!=='string'||intent.args.query.trim().length<2||
        intent.args.query.trim().length>120||
-       (intent.args.source!==undefined&&intent.args.source!=='latest_mkbhd'))
+       (intent.args.sort!==undefined&&intent.args.sort!=='newest'))
       return fail('invalid_preview_request');
     let player;
     try{player=getPlayer();}catch{return fail('local_player_not_ready','offline');}
@@ -123,7 +181,7 @@ export function createTeslaMonLocalPlayer({
       if(signal?.aborted||!isCurrent())return fail('preview_cancelled','uncertain');
       const baseline=playbackRevision===undefined?revisionFromState(initial.state):playbackRevision;
       const found=await player.execute('search_media',{query:intent.args.query.trim(),limit:8,
-        ...(intent.args.source?{source:intent.args.source}:{})},{signal,expectedPlaybackRevision:baseline,intentOwner:'preview'});
+        ...(intent.args.sort?{sort:intent.args.sort}:{})},{signal,expectedPlaybackRevision:baseline,intentOwner:'preview'});
       if(signal?.aborted||!isCurrent())return fail('preview_cancelled','uncertain');
       if(found?.status==='unavailable')return fail('preview_search_unavailable','offline');
       if(found?.status!=='completed'||!Array.isArray(found?.result?.results))return fail('preview_search_failed');
@@ -136,31 +194,10 @@ export function createTeslaMonLocalPlayer({
         candidates.push(item);
       }
       if(!candidates.length)return fail('preview_no_eligible_results');
-      let ranked=[],autoPlay=false;
-      if(intent.args.source==='latest_mkbhd'){
-        ranked=candidates.filter(item=>isMkbhdCreator(item.creator)).slice(0,PREVIEW_MAX_CANDIDATES);
-        autoPlay=ranked.length>0;
-      }else{
-        const words=[...new Set(previewWords(intent.args.query).filter(word=>!previewIgnored.has(word)))];
-        const wordSet=new Set(words);
-        const scored=[];
-        for(const item of candidates){
-          if(words.includes('mkbhd')&&!isMkbhdCreator(item.creator))continue;
-          const titleTokens=previewWords(item.title);
-          const title=new Set(titleTokens),creator=new Set(previewWords(item.creator));
-          if(!words.length||!words.every(word=>title.has(word)||creator.has(word)))continue;
-          const base=words.reduce((total,word)=>total+(title.has(word)?4:2),0);
-          const titleMeaningful=[...new Set(titleTokens.filter(word=>!previewIgnored.has(word)))];
-          const exactTitle=titleMeaningful.length>0&&
-            titleMeaningful.every(word=>wordSet.has(word))&&
-            words.some(word=>title.has(word))?1:0;
-          scored.push({item,score:base+exactTitle});
-        }
-        scored.sort((a,b)=>b.score-a.score);
-        const top=scored.slice(0,PREVIEW_MAX_CANDIDATES);
-        ranked=top.map(entry=>entry.item);
-        autoPlay=top.length===1||(top.length>1&&top[0].score>top[1].score);
-      }
+      const {items,autoPlay}=rankVideoCandidates(intent.args.query,candidates,{
+        sort:intent.args.sort,newestFirst:found.result.newestFirst===true
+      });
+      const ranked=items.slice(0,PREVIEW_MAX_CANDIDATES);
       if(!ranked.length)return fail('preview_no_relevant_results');
       const query=intent.args.query.trim();
       const group={committed:false,items:[]};
@@ -221,18 +258,19 @@ export function createTeslaMonLocalPlayer({
         // Playback intent is explicit. Search ranking decides the default;
         // invalid catalog entries are ignored, never used for playback.
         const query=intent.args.query.trim();
-        const latestMkbhd=/\b(latest|newest|most recent)\b/i.test(query)&&
-          /\b(mkbhd|marques brownlee)\b/i.test(query);
-        const found=await player.execute('search_media',{query,limit:8,
-          ...(latestMkbhd?{source:'latest_mkbhd'}:{})},{signal});
+        const searchArgs=videoSearchArgs(query.replace(/^play\s+/i,''))||{query};
+        const found=await player.execute('search_media',
+          searchArgs.sort?{...searchArgs,limit:8}:{query,limit:8},{signal});
         if(signal?.aborted||!isCurrent())return fail('candidate_selection_uncertain','uncertain');
         if(found?.status!=='completed'||!Array.isArray(found?.result?.results))
           return fail('search_failed');
         const candidates=found.result.results.slice(0,8).filter(item=>
-          plain(item)&&VIDEO.test(item.media_id||'')).map(item=>({
+          eligiblePreviewItem(item)).map(item=>({
             media_id:item.media_id,
             title:typeof item.title==='string'?item.title.slice(0,180):'',
             creator:typeof item.creator==='string'?item.creator.slice(0,120):'',
+            creator_handle:item.creator_handle,creator_id:item.creator_id,published_at:item.published_at,
+            is_live:item.is_live,
             duration:Number.isFinite(item.duration_seconds)&&item.duration_seconds>=0&&
               item.duration_seconds<=86400?item.duration_seconds:null
           }));
@@ -240,14 +278,19 @@ export function createTeslaMonLocalPlayer({
         // The user's own bounded "play <title>" request can choose a strong
         // first-ranked literal title match without waiting on Codex quota.
         // All other search results retain the existing cautious AI selector.
-        const explicitLatestMkbhd=latestMkbhd&&
-          /^(?:the )?(?:latest|newest|most recent) (?:(?:mkbhd|marques brownlee)(?: (?:video|upload))?|(?:video|upload) from (?:mkbhd|marques brownlee))$/i.test(query);
-        const directIndex=explicitLocalPlay?
-          (explicitLatestMkbhd?0:directRankedCandidate(query,candidates)):null;
+        let directIndex=null;
+        if(searchArgs.sort==='newest'){
+          const ranked=rankVideoCandidates(searchArgs.query,candidates,{
+            sort:searchArgs.sort,newestFirst:found.result.newestFirst===true
+          });
+          if(!ranked.items.length)return fail('no_results');
+          if(!ranked.autoPlay)return fail('candidate_selection_ambiguous','uncertain');
+          if(explicitLocalPlay)directIndex=candidates.indexOf(ranked.items[0]);
+        }else if(explicitLocalPlay)directIndex=directRankedCandidate(query,candidates);
         let selection;
         if(directIndex!==null)selection={status:'selected',index:directIndex};
         else try{selection=await selectCandidate({originalRequest:String(originalRequest).slice(0,220),query,
-          candidates,signal});}catch{return fail('candidate_selection_uncertain','uncertain');}
+          candidates:candidates.map(({media_id,title,creator,duration})=>({media_id,title,creator,duration})),signal});}catch{return fail('candidate_selection_uncertain','uncertain');}
         if(signal?.aborted||!isCurrent())return fail('candidate_selection_uncertain','uncertain');
         if(!selection||selection.status!=='selected'||!Number.isInteger(selection.index)||
            selection.index<0||selection.index>=candidates.length)

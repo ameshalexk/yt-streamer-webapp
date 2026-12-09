@@ -999,34 +999,18 @@ app.get("/api/youtube/recommendations", asyncH(async (req, res) => {
 app.get("/api/youtube/search", asyncH(async (req, res) => {
   const q = String(req.query.q || "").trim();
   if (!q) return res.status(400).json({ error: "q required" });
+  const sort = req.query.sort;
+  if (sort !== undefined && sort !== "newest") return res.status(400).json({ error: "invalid search sort" });
   const limit = Math.min(40, parseInt(req.query.limit, 10) || 20);
   const controller = new AbortController();
   const onClose = () => { if (!res.writableEnded) controller.abort(); };
   res.once("close", onClose);
   try {
-    const result = await ytdlp.searchVideos(q, { limit, signal: controller.signal });
+    const result = await ytdlp.searchVideos(q, { limit, sort, signal: controller.signal });
     if (!controller.signal.aborted && !res.destroyed) res.json(result);
-  } catch (error) {
-    if (!controller.signal.aborted) throw error;
-  } finally {
-    res.removeListener("close", onClose);
-  }
-}));
-
-// Only a fixed, reviewed upload feed may be queried for an actual "latest"
-// request; relevance-ranked YouTube search cannot establish upload order.
-app.get("/api/youtube/latest-channel", asyncH(async (req, res) => {
-  const channel = String(req.query.channel || "").trim().toLowerCase();
-  if (channel !== "mkbhd") return res.status(400).json({ error: "unsupported channel" });
-  const limit = Math.min(10, parseInt(req.query.limit, 10) || 8);
-  const controller = new AbortController();
-  const onClose = () => { if (!res.writableEnded) controller.abort(); };
-  res.once("close", onClose);
-  try {
-    const result = await ytdlp.latestChannelVideos(channel, { limit, signal: controller.signal });
-    if (!controller.signal.aborted && !res.destroyed) res.json(result);
-  } catch (error) {
-    if (!controller.signal.aborted) throw error;
+  } catch {
+    // Extractor errors can echo the search query.
+    if (!controller.signal.aborted && !res.destroyed) res.status(502).json({ error: "YouTube search failed" });
   } finally {
     res.removeListener("close", onClose);
   }

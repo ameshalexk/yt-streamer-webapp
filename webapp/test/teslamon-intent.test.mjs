@@ -34,18 +34,18 @@ test('shell, filesystem and vehicle commands are not executable intents',()=>{
   }
 });
 
-test('preview button grammar accepts bounded MKBHD aliases and latest topics only',()=>{
-  for(const text of ['Can you play MKBHD latest videos?','play Marques Brownlee latest video',
-    'could you play latest videos from M K B H D']){
-    assert.deepEqual(parseTeslaMonVideoPreview(text),{tool:'preview_search',args:{
-      query:'MKBHD latest videos',source:'latest_mkbhd'}});
+test('preview button grammar preserves creator names and carries generic latest sort',()=>{
+  for(const [text,query] of [['Can you play MKBHD latest videos?','MKBHD'],
+    ['play Marques Brownlee latest video','Marques Brownlee'],
+    ['could you play latest videos from M K B H D','M K B H D']]){
+    assert.deepEqual(parseTeslaMonVideoPreview(text),{tool:'preview_search',args:{query,sort:'newest'}});
   }
   assert.deepEqual(parseTeslaMonVideoPreview('Can you play latest videos about space time?'),
     {tool:'preview_search',args:{query:'space time'}});
   assert.deepEqual(parseTeslaMonVideoPreview('play fixture video'),
     {tool:'preview_search',args:{query:'fixture'}});
   assert.deepEqual(parseTeslaMonVideoPreview('play the latest MKBHD video'),
-    {tool:'preview_search',args:{query:'MKBHD latest videos',source:'latest_mkbhd'}});
+    {tool:'preview_search',args:{query:'MKBHD',sort:'newest'}});
   assert.deepEqual(parseTeslaMonVideoPreview('play MKBHD latest video about AirPods'),
     {tool:'preview_search',args:{query:'MKBHD AirPods'}});
   assert.equal(parseTeslaMonVideoPreview('pause the video'),null);
@@ -57,9 +57,9 @@ test('button grammar accepts grounded titles and rejects mixed, generic or exter
     {tool:'preview_search',args:{query:'AirPods Max review'}});
   for(const text of ['Play the most recent Marques Brownlee uploads',
     'Please play the latest M K B H D videos','Play latest uploads from MKBHD']){
-    assert.equal(parseTeslaMonVideoPreview(text).args.source,'latest_mkbhd',text);
+    assert.equal(parseTeslaMonVideoPreview(text).args.sort,'newest',text);
   }
-  assert.equal(parseTeslaMonVideoPreview('Play the latest Marquis Brown uploads').args.source,undefined);
+  assert.deepEqual(parseTeslaMonVideoPreview('Play the latest Marquis Brown uploads').args,{query:'Marquis Brown',sort:'newest'});
   for(const text of ['play something','play https://example.test','play MKBHD on my PS5'])
     assert.equal(parseTeslaMonVideoPreview(text).code,'unsupported_preview_request',text);
   for(const text of ['pause the video then play MKBHD','play AirPods Max review and turn off the lights',

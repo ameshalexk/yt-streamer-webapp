@@ -425,8 +425,8 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
         turnId: 'turn-1',
         sessionId: geminiSession.sessionId,
         accessExpiresAt: geminiSession.accessExpiresAt,
-        query: 'MKBHD latest videos',
-        source: 'latest_mkbhd',
+        query: 'MKBHD',
+        sort: 'newest',
         searchOnly: false,
         privateTools: geminiSession.activePrivateTools,
         ...request,
@@ -454,7 +454,7 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
 }
 
 function results(...items) {
-  return {status:'completed', result:{results:items}};
+  return {status:'completed', result:{results:items,newestFirst:true}};
 }
 
 test('Gemini owner play tool uses the current-tab preview, matches MKBHD uploads, never triggers on transcript alone, and cancels on disconnect', async()=>{
@@ -473,13 +473,13 @@ test('Gemini owner play tool uses the current-tab preview, matches MKBHD uploads
   const pending = f.invokeGeminiPlaybackTool({callId:'call-mkbhd',turnId:'turn-mkbhd'});
   await flush();
   assert.equal(f.lookups.length,1);
-  assert.equal(f.lookups[0].args.source,'latest_mkbhd');
+  assert.equal(f.lookups[0].args.sort,'newest');
   // Duplicate callId / same turn is rejected while in flight
   const dupRes = await f.invokeGeminiPlaybackTool({callId:'call-mkbhd-2',turnId:'turn-mkbhd'});
   assert.equal(dupRes.status,'failed');
   assert.equal(f.lookups.length,1);
 
-  const earlier = {media_id:'MKBhd000002', title:'Earlier MKBHD review', creator:'Marques Brownlee'};
+  const earlier = {media_id:'MKBhd000002', title:'Earlier MKBHD review', creator:'Marques Brownlee',creator_handle:'@mkbhd'};
   f.lookups[0].resolve(results(newest, earlier));await flush();
   const bridgeResult = await pending;
   assert.deepEqual(structuredClone(bridgeResult),{
@@ -546,7 +546,7 @@ test('private video tool call waits for trusted expiring confirmation and then s
   const trustedClick=()=>Object.defineProperty(new Event('click'),'isTrusted',{value:true});
   f.setGeminiSession({sessionChoice:'private',activePrivateTools:true});
   const res1=await f.invokeGeminiPlaybackTool({
-    callId:'priv-c1',turnId:'priv-1',privateTools:true,query:'Malayalam comedy',source:null,searchOnly:false,
+    callId:'priv-c1',turnId:'priv-1',privateTools:true,query:'Malayalam comedy',sort:undefined,searchOnly:false,
   });
   assert.deepEqual(res1,{status:'confirmation_required',query:'Malayalam comedy'});
   assert.deepEqual(f.previewRoutes,[]);
@@ -574,7 +574,7 @@ test('private video tool call waits for trusted expiring confirmation and then s
   assert.deepEqual(f.plays,[video.media_id]);
   // Stale (expired) and hidden prompts are rejected.
   await f.invokeGeminiPlaybackTool({
-    callId:'priv-c2',turnId:'priv-2',privateTools:true,query:'Hindi movie songs',source:null,searchOnly:true,
+    callId:'priv-c2',turnId:'priv-2',privateTools:true,query:'Hindi movie songs',sort:undefined,searchOnly:true,
   });
   assert.match(f.$('#tmGeminiPlaybackConfirmText').textContent,/"Hindi movie songs"/);
   f.clock.advance(12_000);await flush();
@@ -583,7 +583,7 @@ test('private video tool call waits for trusted expiring confirmation and then s
   await flush();
   assert.equal(f.lookups.length,1);
   await f.invokeGeminiPlaybackTool({
-    callId:'priv-c3',turnId:'priv-3',privateTools:true,query:'Tamil songs',source:null,searchOnly:true,
+    callId:'priv-c3',turnId:'priv-3',privateTools:true,query:'Tamil songs',sort:undefined,searchOnly:true,
   });
   f.hide();await flush();
   assert.equal(f.$('#tmGeminiPlaybackApprove').disabled,true);
@@ -595,7 +595,7 @@ test('private video tool call waits for trusted expiring confirmation and then s
 test('Gemini playback tool handles search choices, ambiguous no-autoplay, no results, and Tap Play recovery', async()=>{
   const f=await petFixture({geminiPlayback:true,blockAutoplay:true});
   const pending=f.invokeGeminiPlaybackTool({
-    callId:'call-search',turnId:'turn-search',query:'Malayalam comedy',source:null,searchOnly:true,
+    callId:'call-search',turnId:'turn-search',query:'Malayalam comedy',sort:undefined,searchOnly:true,
   });
   await flush();
   assert.equal(f.lookups[0].args.query,'Malayalam comedy');
@@ -622,7 +622,7 @@ test('Gemini playback tool handles search choices, ambiguous no-autoplay, no res
 
   // No results returns no_results without claiming playing
   const emptyPending=f.invokeGeminiPlaybackTool({
-    callId:'call-empty',turnId:'turn-empty',query:'Nonexistent obscure clip',source:null,searchOnly:false,
+    callId:'call-empty',turnId:'turn-empty',query:'Nonexistent obscure clip',sort:undefined,searchOnly:false,
   });
   await flush();
   f.lookups[1].resolve(results());await flush();
@@ -646,8 +646,8 @@ for(const panel of [false,true]){
     f.matches[0].resolve(false);
     await flush();
     assert.equal(f.lookups.length, 1);
-    assert.equal(f.lookups[0].args.source, 'latest_mkbhd');
-    const oldVideo = {title:'Older fixture upload',creator:'Marques Brownlee',media_id:'older000001'};
+    assert.equal(f.lookups[0].args.sort, 'newest');
+    const oldVideo = {title:'Older fixture upload',creator:'Marques Brownlee',creator_handle:'@mkbhd',media_id:'older000001'};
     f.lookups[0].resolve(results(newest,oldVideo));
     await flush();
     assert.equal(f.view.candidate.media_id, newest.media_id);
@@ -995,13 +995,13 @@ for(const panel of [false,true]){
   test(`${panel?'panel':'Aura'} latest MKBHD strong match keeps 5s countdown and Other matches selects an alternate pinned video`,async()=>{
     const f=await petFixture({panel});
     const pin1={id:'mkbhd-1'},pin2={id:'mkbhd-2'},pin3={id:'mkbhd-3'},pin4={id:'mkbhd-4'};
-    const item1={title:'Newest MKBHD Upload',creator:'Marques Brownlee',media_id:'mkbhdnew001',adapterPin:pin1};
+    const item1={title:'Newest MKBHD Upload',creator:'Marques Brownlee',creator_handle:'@mkbhd',media_id:'mkbhdnew001',adapterPin:pin1};
     const item2={title:'Previous MKBHD Upload',creator:'MKBHD',media_id:'mkbhdold002',adapterPin:pin2};
-    const item3={title:'Earlier MKBHD Upload',creator:'Marques Brownlee',media_id:'mkbhdold003',adapterPin:pin3};
+    const item3={title:'Earlier MKBHD Upload',creator:'Marques Brownlee',creator_handle:'@mkbhd',media_id:'mkbhdold003',adapterPin:pin3};
     const item4={title:'Fourth MKBHD Upload',creator:'MKBHD',media_id:'mkbhdold004',adapterPin:pin4};
     await f.record();
     await f.completeTranscript(0,reportedPhrase);
-    assert.equal(f.lookups[0].args.source,'latest_mkbhd');
+    assert.equal(f.lookups[0].args.sort,'newest');
     f.lookups[0].resolve(results(
       {title:'[Video unavailable]',creator:'MKBHD',media_id:'unavail0001'},
       {title:'Other Channel Latest',creator:'Other Tech',media_id:'othertech01'},
@@ -1041,7 +1041,7 @@ for(const panel of [false,true]){
     const f=await petFixture({panel,blockAutoplay:true});
     const pin1={id:'ap-1'},pin2={id:'ap-2'},pin3={id:'ap-3'};
     const ap1={title:'AirPods Max Review',creator:'MKBHD',media_id:'airpods0001',adapterPin:pin1};
-    const ap2={title:'AirPods Pro 2 Review',creator:'Marques Brownlee',media_id:'airpods0002',adapterPin:pin2};
+    const ap2={title:'AirPods Pro 2 Review',creator:'Marques Brownlee',creator_handle:'@mkbhd',media_id:'airpods0002',adapterPin:pin2};
     const ap3={title:'AirPods 4 First Look',creator:'MKBHD',media_id:'airpods0003',adapterPin:pin3};
     const ap4={title:'AirPods 3 Impressions',creator:'MKBHD',media_id:'airpods0004'};
     await f.record();
