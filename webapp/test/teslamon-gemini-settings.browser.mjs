@@ -95,6 +95,9 @@ try{
     page.on('pageerror',error=>errors.push(String(error)));
     await page.route('**/*',async route=>{
       const requestUrl=new URL(route.request().url());
+      if(route.request().resourceType()==='image'&&/^https:\/\/i\.ytimg\.com\/vi\/(?:ambig00000[12]|comedy0000[12])\/mqdefault\.jpg$/.test(requestUrl.href)){
+        return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'});
+      }
       if(requestUrl.origin!==origin){foreignRequests.push(requestUrl.href);return route.fulfill({status:204,body:''});}
       if(requestUrl.pathname==='/teslamon-cloud-wake.js'){
         return route.fulfill({contentType:'text/javascript',body:
@@ -389,6 +392,33 @@ try{
       await action.getByRole('button',{name:'Cancel'}).tap();
       assert.deepEqual(await actionFrames(),[
         {type:'action_confirm',token:'fixture_confirm_token'},{type:'action_cancel',token:'fixture_cancel_token'},
+      ]);
+      // Verify RGB color + room alias and Kelvin color-temp action confirmation rendering in real Chrome
+      await page.evaluate(()=>{
+        const socket=window.fixtureSockets.at(-1);
+        socket.emit({type:'action_confirm_request',token:'fixture_rgb_room_tok',turnId:socket.turnId,
+          tool:'control_home_light',label:'Living Room Lights',command:'set_color',
+          rgbColor:[0,64,255],brightnessPct:60,entityCount:2,countdownMs:5000,expiresAt:Date.now()+12_000});
+      });
+      await action.waitFor({state:'visible'});
+      assert.equal(await action.locator('p').textContent(),'Set Living Room Lights (2 lights) to RGB(0, 64, 255) at 60% brightness?');
+      await action.getByRole('button',{name:'Cancel'}).tap();
+      await action.waitFor({state:'hidden'});
+      await page.evaluate(()=>{
+        const socket=window.fixtureSockets.at(-1);
+        socket.emit({type:'action_confirm_request',token:'fixture_temp_tok_001',turnId:socket.turnId,
+          tool:'control_home_light',label:'Kitchen Light',command:'set_color_temp',
+          colorTempKelvin:2700,countdownMs:5000,expiresAt:Date.now()+12_000});
+      });
+      await action.waitFor({state:'visible'});
+      assert.equal(await action.locator('p').textContent(),'Set Kitchen Light to 2700K?');
+      await action.getByRole('button',{name:'Cancel'}).tap();
+      await action.waitFor({state:'hidden'});
+      assert.deepEqual(await actionFrames(),[
+        {type:'action_confirm',token:'fixture_confirm_token'},
+        {type:'action_cancel',token:'fixture_cancel_token'},
+        {type:'action_cancel',token:'fixture_rgb_room_tok'},
+        {type:'action_cancel',token:'fixture_temp_tok_001'},
       ]);
       // Private playback tool on Gemini 4 also shows the exact query and waits for a trusted tap.
       await emitPlaybackTool({callId:'priv_call_2',query:'Hindi movie songs',searchOnly:true});

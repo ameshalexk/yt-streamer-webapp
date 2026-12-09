@@ -1019,26 +1019,47 @@ export function createTeslaMonGeminiLiveClient({
     if (!canConfirmCurrentTurn() || pendingAction || msg.turnId !== activeOwnerTurn.serverTurnId ||
         msg.tool !== 'control_home_light' || typeof msg.token !== 'string' || !ACTION_TOKEN.test(msg.token) ||
         typeof msg.label !== 'string' || !LIGHT_LABEL.test(msg.label) ||
-        !['turn_on', 'turn_off', 'set_brightness'].includes(msg.command) ||
+        !['turn_on', 'turn_off', 'set_brightness', 'set_color', 'set_color_temp'].includes(msg.command) ||
         !Number.isSafeInteger(msg.expiresAt) || !Number.isSafeInteger(msg.countdownMs) ||
         msg.countdownMs <= 0 || seenActionTokens.has(msg.token) || seenActionTokens.size >= 128) return;
     const hasBrightness = Object.hasOwn(msg, 'brightnessPct');
+    const hasRgb = Object.hasOwn(msg, 'rgbColor');
+    const hasColorTemp = Object.hasOwn(msg, 'colorTempKelvin');
+    const hasEntityCount = Object.hasOwn(msg, 'entityCount');
+    const expectedKeyCount = ACTION_FIELDS.length + Number(hasBrightness) + Number(hasRgb) +
+      Number(hasColorTemp) + Number(hasEntityCount);
     const keys = Object.keys(msg);
-    if (keys.length !== ACTION_FIELDS.length + Number(hasBrightness) ||
-        !ACTION_FIELDS.every(key => Object.hasOwn(msg, key)) ||
-        (hasBrightness && (msg.command === 'turn_off' || !Number.isInteger(msg.brightnessPct) ||
-          msg.brightnessPct < 1 || msg.brightnessPct > 100)) ||
-        (!hasBrightness && msg.command === 'set_brightness')) return;
+    if (keys.length !== expectedKeyCount ||
+        !ACTION_FIELDS.every(key => Object.hasOwn(msg, key))) return;
+    if (hasBrightness && (msg.command === 'turn_off' || !Number.isInteger(msg.brightnessPct) ||
+        msg.brightnessPct < 1 || msg.brightnessPct > 100)) return;
+    if (!hasBrightness && msg.command === 'set_brightness') return;
+    if (hasRgb) {
+      if (msg.command === 'turn_off' || msg.command === 'set_brightness' || msg.command === 'set_color_temp' ||
+          !Array.isArray(msg.rgbColor) || msg.rgbColor.length !== 3 ||
+          !msg.rgbColor.every(ch => Number.isInteger(ch) && ch >= 0 && ch <= 255)) return;
+    } else if (msg.command === 'set_color') return;
+    if (hasColorTemp) {
+      if (msg.command === 'turn_off' || msg.command === 'set_brightness' || msg.command === 'set_color' ||
+          !Number.isInteger(msg.colorTempKelvin) ||
+          msg.colorTempKelvin < 1000 || msg.colorTempKelvin > 10000) return;
+    } else if (msg.command === 'set_color_temp') return;
+    if (hasRgb && hasColorTemp) return;
+    if (hasEntityCount && (!Number.isInteger(msg.entityCount) || msg.entityCount < 2 || msg.entityCount > 32)) return;
 
     const expiresAt = Math.min(msg.expiresAt, activeSessionExpiresAt);
     const remaining = expiresAt - now();
     if (!(remaining > 0)) return;
     seenActionTokens.add(msg.token);
-    const prompt = Object.freeze({
+    const promptObj = {
       label: msg.label,
       command: msg.command,
       brightnessPct: hasBrightness ? msg.brightnessPct : null,
-    });
+    };
+    if (hasRgb) promptObj.rgbColor = Object.freeze([...msg.rgbColor]);
+    if (hasColorTemp) promptObj.colorTempKelvin = msg.colorTempKelvin;
+    if (hasEntityCount) promptObj.entityCount = msg.entityCount;
+    const prompt = Object.freeze(promptObj);
     pendingAction = { token: msg.token, turn: activeOwnerTurn, prompt, expiresAt };
     actionTimer = timers.setTimeout(clearActionConfirmation, remaining);
     try { onActionConfirmation(prompt); } catch {}

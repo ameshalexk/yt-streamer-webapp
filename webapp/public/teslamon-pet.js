@@ -25,7 +25,7 @@ import {
   isAllowedGeminiFullscreenLocation,
   renderGeminiGroundingList,
   normalizeGeminiLiveCapabilities,
-} from './teslamon-gemini-live.js?v=20261209-aura-thumbnail-choices';
+} from './teslamon-gemini-live.js?v=20261209-aura-lights-vault';
 import {createTeslaMonLocalStt} from './teslamon-local-stt.js?v=20261204-command-preview';
 import {bindTeslaMonCaptureButton} from './teslamon-capture-binding.js?v=20261208-aura-playback-feedback';
 import {createTeslaMonHandsFree} from './teslamon-handsfree.js?v=20261207-voice-mode1';
@@ -226,10 +226,24 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     geminiAction.hidden=!prompt;
     geminiActionCancel.disabled=geminiActionConfirm.disabled=!prompt;
     if(!prompt){geminiActionText.textContent='';return;}
-    const {label,command,brightnessPct}=prompt;
-    geminiActionText.textContent=command==='turn_off'?`Turn off ${label}?`
-      :command==='set_brightness'?`Set ${label} to ${brightnessPct}% brightness?`
-      :brightnessPct===null?`Turn on ${label}?`:`Turn on ${label} at ${brightnessPct}% brightness?`;
+    const {label,command,brightnessPct,rgbColor,colorTempKelvin,entityCount}=prompt;
+    const targetText=Number.isInteger(entityCount)&&entityCount>1?`${label} (${entityCount} lights)`:label;
+    const brightnessSuffix=brightnessPct===null||brightnessPct===undefined?'':` at ${brightnessPct}% brightness`;
+    if(command==='turn_off'){
+      geminiActionText.textContent=`Turn off ${targetText}?`;
+    }else if(command==='set_brightness'){
+      geminiActionText.textContent=`Set ${targetText} to ${brightnessPct}% brightness?`;
+    }else if(command==='set_color'&&Array.isArray(rgbColor)&&rgbColor.length===3){
+      geminiActionText.textContent=`Set ${targetText} to RGB(${rgbColor.join(', ')})${brightnessSuffix}?`;
+    }else if(command==='set_color_temp'&&Number.isInteger(colorTempKelvin)){
+      geminiActionText.textContent=`Set ${targetText} to ${colorTempKelvin}K${brightnessSuffix}?`;
+    }else if(Array.isArray(rgbColor)&&rgbColor.length===3){
+      geminiActionText.textContent=`Turn on ${targetText} to RGB(${rgbColor.join(', ')})${brightnessSuffix}?`;
+    }else if(Number.isInteger(colorTempKelvin)){
+      geminiActionText.textContent=`Turn on ${targetText} at ${colorTempKelvin}K${brightnessSuffix}?`;
+    }else{
+      geminiActionText.textContent=brightnessPct===null?`Turn on ${targetText}?`:`Turn on ${targetText} at ${brightnessPct}% brightness?`;
+    }
   }
   const geminiPlaybackConfirm=document.createElement('section');
   geminiPlaybackConfirm.id='tmGeminiPlaybackConfirm';

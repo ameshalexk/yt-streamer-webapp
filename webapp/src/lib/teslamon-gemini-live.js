@@ -30,6 +30,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { matchesVerifiedAccessEmail } from "./ai-media-agent-trusted-browser-flow.js";
 import { GEMINI_API_KEY_PATTERN, loadGeminiLiveApiKey } from "./teslamon-gemini-credential.js";
 import {
+  OBSIDIAN_MODES,
   TESLAMON_GEMINI_TOOL_NAMES,
   createTeslaMonGeminiToolExecutor,
   verifySessionEntitlement,
@@ -259,7 +260,7 @@ function buildToolsSystemInstruction(declaredToolNames) {
     capabilities.push("read-only Home Assistant status for explicitly configured lights/climate labels");
   }
   if (names.has(TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT)) {
-    capabilities.push("Home Assistant individual light control (canonical turn_on, turn_off, set_brightness 1-100% ONLY for explicitly configured light labels when the owner explicitly asks in the current turn)");
+    capabilities.push("Home Assistant light control (turn_on, turn_off, set_brightness 1-100%, set_color RGB, or set_color_temp kelvin as supported — ONLY for explicitly configured light labels or verified physical room light sets when the owner explicitly asks in the current turn)");
   }
   if (names.has(TESLAMON_GEMINI_TOOL_NAMES.GET_TESLA_CHARGING_STATUS)) {
     capabilities.push("read-only Tesla charging/battery status (no wake or vehicle control)");
@@ -268,7 +269,7 @@ function buildToolsSystemInstruction(declaredToolNames) {
     names.has(TESLAMON_GEMINI_TOOL_NAMES.SEARCH_OBSIDIAN_NOTES) ||
     names.has(TESLAMON_GEMINI_TOOL_NAMES.READ_OBSIDIAN_NOTE)
   ) {
-    capabilities.push("read-only bounded Obsidian note lookup strictly inside allowed vault folders for an explicit user query (no writes, no full-vault export)");
+    capabilities.push("read-only bounded Obsidian Markdown note lookup for an explicit user query (no writes, no credentials, no full-vault export). If a search result is truncated, describe it as partial and do not assert that omitted matches are absent");
   }
   parts.push(`You have access ONLY to these declared tools: ${capabilities.join("; ")}.`);
   parts.push("Report ONLY observed values and freshness metadata returned by those tools; never guess, fabricate, or extrapolate missing fields or timestamps.");
@@ -610,17 +611,33 @@ export function resolveReadOnlyToolsConfigFromEnv(env = process.env) {
   }
 
   let obsidianConfig = null;
+  const rawObsidianMode = typeof env?.TESLAMON_GEMINI_LIVE_OBSIDIAN_MODE === "string"
+    ? env.TESLAMON_GEMINI_LIVE_OBSIDIAN_MODE.trim()
+    : "";
   const rawVaultRoot = typeof env?.TESLAMON_GEMINI_LIVE_OBSIDIAN_VAULT_ROOT === "string"
     ? env.TESLAMON_GEMINI_LIVE_OBSIDIAN_VAULT_ROOT.trim()
     : "";
   const rawAllowedPaths = typeof env?.TESLAMON_GEMINI_LIVE_OBSIDIAN_ALLOWED_PATHS_JSON === "string"
     ? env.TESLAMON_GEMINI_LIVE_OBSIDIAN_ALLOWED_PATHS_JSON.trim()
     : "";
-  if (rawVaultRoot || rawAllowedPaths) {
-    try {
-      const parsedPaths = rawAllowedPaths ? JSON.parse(rawAllowedPaths) : null;
-      obsidianConfig = { vaultRoot: rawVaultRoot, allowedPaths: parsedPaths };
-    } catch {
+  if (rawObsidianMode || rawVaultRoot || rawAllowedPaths) {
+    const mode = rawObsidianMode || OBSIDIAN_MODES.CURATED_EXPORT;
+    if (mode === OBSIDIAN_MODES.ACTIVE_VAULT_SEARCH) {
+      if (!rawVaultRoot || rawAllowedPaths) {
+        obsidianConfig = null;
+        configInvalid = true;
+      } else {
+        obsidianConfig = { mode: OBSIDIAN_MODES.ACTIVE_VAULT_SEARCH, vaultRoot: rawVaultRoot };
+      }
+    } else if (mode === OBSIDIAN_MODES.CURATED_EXPORT) {
+      try {
+        const parsedPaths = rawAllowedPaths ? JSON.parse(rawAllowedPaths) : null;
+        obsidianConfig = { mode: OBSIDIAN_MODES.CURATED_EXPORT, vaultRoot: rawVaultRoot, allowedPaths: parsedPaths };
+      } catch {
+        obsidianConfig = null;
+        configInvalid = true;
+      }
+    } else {
       obsidianConfig = null;
       configInvalid = true;
     }
@@ -2501,6 +2518,29 @@ export function createTeslaMonGeminiLiveRelay({
       }
     };
 
+    const getFinalizedPrivateTranscript = () =>
+      session.state === "responding" && session.turnId && session.turnAudioBytes > 0 &&
+      session.turnTranscriptFinalized && !session.turnTranscriptTruncated &&
+      !session.turnInterrupted && !session.turnAnyGrounding
+        ? session.turnOwnerTranscript
+        : "";
+
+    const attachPendingActionFields = (targetObj, pending) => {
+      if (pending.brightnessPct !== null && pending.brightnessPct !== undefined) {
+        targetObj.brightnessPct = pending.brightnessPct;
+      }
+      if (Array.isArray(pending.rgbColor) && pending.rgbColor.length === 3) {
+        targetObj.rgbColor = [...pending.rgbColor];
+      }
+      if (pending.colorTempKelvin !== null && pending.colorTempKelvin !== undefined) {
+        targetObj.colorTempKelvin = pending.colorTempKelvin;
+      }
+      if (Number.isInteger(pending.entityCount) && pending.entityCount > 1) {
+        targetObj.entityCount = pending.entityCount;
+      }
+      return targetObj;
+    };
+
     const clearPendingActionConfirm = ({
       sendUpstreamCode = null,
       notifyClientStatus = null,
@@ -2514,15 +2554,14 @@ export function createTeslaMonGeminiLiveRelay({
         pending.timer = null;
       }
       if (notifyClientStatus && !session.closed) {
-        const notice = {
+        const notice = attachPendingActionFields({
           type: "action_confirm_resolved",
           token: pending.token,
           status: notifyClientStatus,
           code: notifyClientCode,
           label: pending.label,
           command: pending.command,
-        };
-        if (pending.brightnessPct !== null) notice.brightnessPct = pending.brightnessPct;
+        }, pending);
         sendJson(clientWs, notice, limits.maxBufferedBytes);
       }
       if (sendUpstreamCode && !session.closed) {
@@ -2538,8 +2577,21 @@ export function createTeslaMonGeminiLiveRelay({
       return true;
     };
 
+    const abortPrivateTurnCalls = () => {
+      const ctx = session.toolContext;
+      if (!ctx) return;
+      for (const entry of ctx.inFlightCalls.values()) {
+        if (!entry.requiresPrivateTranscript) continue;
+        entry.cancelled = true;
+        trackBoundedId(ctx.cancelledCallIds, entry.id);
+        ctx.inFlightCalls.delete(entry.id);
+        entry.controller.abort();
+      }
+    };
+
     const completeRespondingTurn = (endSessionCode = null) => {
       if (session.closed || session.state !== "responding") return false;
+      abortPrivateTurnCalls();
       clearPendingActionConfirm({
         notifyClientStatus: "expired",
         notifyClientCode: "turn_ended",
@@ -2668,18 +2720,19 @@ export function createTeslaMonGeminiLiveRelay({
         session.googleSearch ||
         session.state !== "responding" ||
         pending.turnId !== session.turnId ||
+        pending.ownerTranscript !== getFinalizedPrivateTranscript() ||
+        session.turnExternalToolData ||
         now() >= pending.expiresAt ||
         ctx.cancelledCallIds.has(pending.callId)
       ) {
-        const expiredNotice = {
+        const expiredNotice = attachPendingActionFields({
           type: "action_confirm_resolved",
           token: pending.token,
           status: "expired",
           code: "confirmation_expired",
           label: pending.label,
           command: pending.command,
-        };
-        if (pending.brightnessPct !== null) expiredNotice.brightnessPct = pending.brightnessPct;
+        }, pending);
         sendJson(clientWs, expiredNotice, limits.maxBufferedBytes);
         if (!session.closed && ctx && !ctx.cancelledCallIds.has(pending.callId)) {
           trackBoundedId(ctx.handledCallIds, pending.callId);
@@ -2716,6 +2769,7 @@ export function createTeslaMonGeminiLiveRelay({
       const entry = {
         id: pending.callId,
         name: pending.call.name,
+        requiresPrivateTranscript: true,
         controller: callController,
         cancelled: false,
       };
@@ -2782,16 +2836,16 @@ export function createTeslaMonGeminiLiveRelay({
           return;
         }
 
+        session.turnExternalToolData = true;
         trackBoundedId(ctx.handledCallIds, pending.callId);
-        const resolved = {
+        const resolved = attachPendingActionFields({
           type: "action_confirm_resolved",
           token: pending.token,
           status: safeResult.ok === true ? "applied" : "failed",
           code: safeResult.ok === true ? null : safeResult.code,
           label: pending.label,
           command: pending.command,
-        };
-        if (pending.brightnessPct !== null) resolved.brightnessPct = pending.brightnessPct;
+        }, pending);
         sendJson(clientWs, resolved, limits.maxBufferedBytes);
         sendToolResponse(pending.callId, pending.call.name, safeResult);
         emitDiagnostic("tool_call", {
@@ -2837,6 +2891,15 @@ export function createTeslaMonGeminiLiveRelay({
         emitDiagnostic("tool_call", { tool: call.name, ok: false, code: "duplicate_tool_call" });
         return;
       }
+      if (
+        call.name === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT &&
+        session.turnExternalToolData === true
+      ) {
+        trackBoundedId(ctx.handledCallIds, call.id);
+        sendToolResponse(call.id, call.name, { ok: false, code: "intent_not_confirmed" });
+        emitDiagnostic("tool_call", { tool: call.name, ok: false, code: "intent_not_confirmed" });
+        return;
+      }
 
       const callController = new AbortController();
       const onSessionAbort = () => callController.abort();
@@ -2854,16 +2917,22 @@ export function createTeslaMonGeminiLiveRelay({
         return;
       }
 
+      const requiresPrivateTranscript = [
+        TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT,
+        TESLAMON_GEMINI_TOOL_NAMES.SEARCH_OBSIDIAN_NOTES,
+        TESLAMON_GEMINI_TOOL_NAMES.READ_OBSIDIAN_NOTE,
+      ].includes(call.name);
       const turnSnapshot = session.turnId
         ? {
             turnId: session.turnId,
-            ownerTranscript: session.turnUserTranscript,
+            ownerTranscript: requiresPrivateTranscript ? getFinalizedPrivateTranscript() : session.turnUserTranscript,
           }
         : null;
 
       const entry = {
         id: call.id,
         name: call.name,
+        requiresPrivateTranscript,
         controller: callController,
         cancelled: false,
       };
@@ -2919,6 +2988,11 @@ export function createTeslaMonGeminiLiveRelay({
         ) {
           return;
         }
+        if (
+          requiresPrivateTranscript &&
+          (!turnSnapshot || session.turnId !== turnSnapshot.turnId ||
+            (turnSnapshot.ownerTranscript && turnSnapshot.ownerTranscript !== getFinalizedPrivateTranscript()))
+        ) return;
         if (now() >= session.accessExpiresAt) {
           session.terminate(1008, "access_expired", "access_expired");
           return;
@@ -2936,6 +3010,7 @@ export function createTeslaMonGeminiLiveRelay({
         if (pendingConfirmation) {
           if (
             session.pendingActionConfirm ||
+            session.turnExternalToolData ||
             !turnSnapshot ||
             session.turnId !== turnSnapshot.turnId ||
             session.state !== "responding"
@@ -2952,6 +3027,11 @@ export function createTeslaMonGeminiLiveRelay({
           const token = randomBytes(24).toString("base64url");
           const expiresAt = now() + limits.actionConfirmTtlMs;
           const brightnessPct = pendingConfirmation.brightnessPct ?? null;
+          const rgbColor = Array.isArray(pendingConfirmation.rgbColor) ? [...pendingConfirmation.rgbColor] : null;
+          const colorTempKelvin = pendingConfirmation.colorTempKelvin ?? null;
+          const entityCount = Number.isInteger(pendingConfirmation.entityCount) && pendingConfirmation.entityCount > 1
+            ? pendingConfirmation.entityCount
+            : null;
           clearTimer("response");
           const confirmTimer = setTimeout(() => {
             if (session.pendingActionConfirm?.token !== token) return;
@@ -2972,11 +3052,14 @@ export function createTeslaMonGeminiLiveRelay({
             label: pendingConfirmation.label,
             command: pendingConfirmation.command,
             brightnessPct,
+            rgbColor,
+            colorTempKelvin,
+            entityCount,
             expiresAt,
             timer: confirmTimer,
           };
 
-          const reqPayload = {
+          const reqPayload = attachPendingActionFields({
             type: "action_confirm_request",
             token,
             tool: call.name,
@@ -2985,8 +3068,7 @@ export function createTeslaMonGeminiLiveRelay({
             command: pendingConfirmation.command,
             countdownMs: Math.min(limits.actionConfirmCountdownMs, limits.actionConfirmTtlMs),
             expiresAt,
-          };
-          if (brightnessPct !== null) reqPayload.brightnessPct = brightnessPct;
+          }, session.pendingActionConfirm);
           sendJson(clientWs, reqPayload, limits.maxBufferedBytes);
           emitDiagnostic("action_confirm_requested", { tool: call.name });
           return;
@@ -3159,6 +3241,7 @@ export function createTeslaMonGeminiLiveRelay({
           }
           if (event.kind === "interrupted") {
             session.turnInterrupted = true;
+            abortPrivateTurnCalls();
             completeCancelledPlaybackTurn ||= session.pendingPlaybackTool?.deferredTurnComplete === true;
             clearPendingActionConfirm({
               notifyClientStatus: "cancelled",
@@ -3178,6 +3261,7 @@ export function createTeslaMonGeminiLiveRelay({
           if (event.kind === "transcript") {
             if (event.role === "user") {
               if (session.turnId) {
+                const previousPrivateTranscript = session.privateToolsEnabled ? getFinalizedPrivateTranscript() : "";
                 const updatedTranscript = appendTurnTranscript(
                   session.turnUserTranscript,
                   event.text,
@@ -3185,9 +3269,12 @@ export function createTeslaMonGeminiLiveRelay({
                 );
                 session.turnUserTranscript = updatedTranscript;
                 if (
-                  (session.playbackEnabled || session.fullscreenEnabled) &&
+                  (session.playbackEnabled || session.fullscreenEnabled || session.privateToolsEnabled) &&
                   session.turnAudioBytes > 0
                 ) {
+                  if (session.privateToolsEnabled && !event.final && event.text) {
+                    session.turnTranscriptFinalized = false;
+                  }
                   session.turnOwnerTranscript = appendTurnTranscript(
                     session.turnOwnerTranscript,
                     event.text,
@@ -3197,11 +3284,21 @@ export function createTeslaMonGeminiLiveRelay({
                     session.turnTranscriptTruncated = true;
                   }
                 }
-                if ((session.playbackEnabled || session.fullscreenEnabled) && event.final && session.turnAudioBytes > 0) {
+                if ((session.playbackEnabled || session.fullscreenEnabled || session.privateToolsEnabled) &&
+                    event.final && session.turnAudioBytes > 0) {
                   session.turnTranscriptFinalized = true;
                   if (session.mode === "handsfree" && session.state === "listening") {
                     enterHandsFreeResponding();
                   }
+                }
+                if (previousPrivateTranscript && previousPrivateTranscript !== getFinalizedPrivateTranscript()) {
+                  abortPrivateTurnCalls();
+                  clearPendingActionConfirm({
+                    sendUpstreamCode: "intent_not_confirmed",
+                    notifyClientStatus: "cancelled",
+                    notifyClientCode: "intent_not_confirmed",
+                  });
+                  rearmResponseTimerIfResponding();
                 }
               }
               if (event.text.trim() && session.turnAudioBytes > 0 && session.mode === "handsfree" &&
