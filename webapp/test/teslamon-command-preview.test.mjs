@@ -633,6 +633,36 @@ test('Gemini playback tool handles search choices, ambiguous no-autoplay, no res
   });
 });
 
+test('Gemini playback tool labels zero strict matches, commits only a chosen hit, and names ineligible results',async()=>{
+  const f=await petFixture({geminiPlayback:true});
+  const query='The Night the Tides Stopped';
+  const pending=f.invokeGeminiPlaybackTool({callId:'fallback',turnId:'fallback-turn',query,sort:undefined,searchOnly:false});
+  await flush();
+  const first={title:'Watching the Harbor',creator:'Sample Studio',media_id:'example0001'};
+  const second={title:'Waiting for Sunrise',creator:'Sample Films',media_id:'example0002'};
+  const unavailable={title:query,media_id:'example0003',availability:'private'};
+  f.lookups[0].resolve(results(unavailable,first,second));
+  assert.equal((await pending).status,'choices_ready');
+  assert.match(f.view.message,/Unverified YouTube results/);
+  assert.equal(f.view.seconds,null);
+  assert.deepEqual(Array.from(f.view.choices,choice=>choice.candidate.media_id),[first.media_id,second.media_id]);
+  await f.poll(6);
+  assert.deepEqual(f.plays,[]);
+  const choose=f.view.choices[1].onSelect;
+  choose();
+  choose();
+  await flush();
+  assert.deepEqual(f.plays,[second.media_id]);
+  assert.equal(f.lookups.length,1);
+
+  const empty=f.invokeGeminiPlaybackTool({callId:'unavailable',turnId:'unavailable-turn',query,sort:undefined,searchOnly:false});
+  await flush();
+  f.lookups[1].resolve(results(unavailable));
+  assert.equal((await empty).code,'preview_no_eligible_results');
+  assert.match(f.view.message,/I found no playable videos/);
+  assert.equal(f.view.choices,null);
+});
+
 for(const panel of [false,true]){
   test(`${panel?'panel mic':'Aura hold'} shows the exact STT words before audiobook and channel lookup`, async () => {
     const f = await petFixture({panel, requireBookLookup:true});
@@ -1217,7 +1247,8 @@ test('command preview preserves keyboard focus across Other matches, choice comm
     timers: clock,
     now: clock.now,
   });
-  const second = {title: 'Second match', creator: 'MKBHD', media_id: 'second12345'};
+  const second = {title: 'Second match', creator: 'Example Studio', media_id: '//bad.test',
+    thumbnail: 'https://images.invalid/injected.jpg'};
   const committed = [];
 
   // Initial offer must never steal focus from outside the preview.
@@ -1229,7 +1260,12 @@ test('command preview preserves keyboard focus across Other matches, choice comm
   const altBtn = container.querySelector('.tmcp-alternates');
   altBtn.focus();
   altBtn.click();
-  assert.equal(doc.activeElement?.className, 'tmcp-choice');
+  assert.equal(doc.activeElement, container.querySelector('.tmcp-choice'));
+  const thumbnail=doc.activeElement.querySelector('.tmcp-thumbnail');
+  assert.equal(thumbnail?.src,`https://i.ytimg.com/vi/${newest.media_id}/mqdefault.jpg`);
+  assert.equal(thumbnail.referrerPolicy,'no-referrer');
+  const [,secondChoice]=container.querySelector('.tmcp-choices').children;
+  assert.equal(secondChoice.querySelector('.tmcp-thumbnail'),null);
   assert.equal(container.contains(doc.activeElement), true);
 
   // Activating a choice moves focus to the remaining Stop & retry button.

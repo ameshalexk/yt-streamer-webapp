@@ -119,7 +119,7 @@ export function createTeslaMonCommandPreview({
     attempt.countdown = timers.setTimeout(tick, previewMs % 1000 || 1000);
   }
 
-  function offerChoices(attempt, candidates, commit, onRetry) {
+  function offerChoices(attempt, candidates, commit, onRetry, {unverified = false} = {}) {
     if (!current(attempt)) return;
     stopLookup(attempt);
     clearTimer(attempt, 'countdown');
@@ -128,7 +128,10 @@ export function createTeslaMonCommandPreview({
     const selection = bindSelection(attempt, commit, onRetry);
     update(attempt, {
       candidate: null, choices: selection.toChoices(list), seconds: null,
-      message: 'Choose a video to play.', onPlay: null, onShowAlternates: null,
+      message: unverified
+        ? 'Unverified YouTube results. Check the title and creator before choosing.'
+        : 'Choose a video to play.',
+      onPlay: null, onShowAlternates: null,
       onRetry, retryLabel: 'Retry',
     });
   }

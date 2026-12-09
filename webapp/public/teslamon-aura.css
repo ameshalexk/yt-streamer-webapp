@@ -104,6 +104,9 @@
 .tmcp-choices{display:grid;gap:8px}
 .tmcp-choice{display:grid;gap:3px;width:100%;min-width:44px;min-height:44px;padding:10px 12px;border-radius:11px;border:1px solid #88d6e65c;background:#13253c;color:#edf3ff;font:inherit;text-align:left;cursor:pointer;touch-action:manipulation}
 .tmcp-choice:focus-visible{outline:3px solid #9bfff4;outline-offset:2px}
+.tmcp-choice-with-thumbnail{grid-template-columns:clamp(72px,23vw,112px) minmax(0,1fr);align-items:center;gap:10px}
+.tmcp-thumbnail{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:6px;background:#0c1528}
+.tmcp-choice-label{display:grid;gap:3px;min-width:0}
 .tmcp-choice .tmcp-title{font-size:15px;font-weight:700}
 .tmcp-title{font-size:16px;line-height:1.3;overflow-wrap:anywhere}
 .tmcp-creator{font-size:13px;color:#b7c9e0;overflow-wrap:anywhere}

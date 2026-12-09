@@ -41,6 +41,10 @@ try{
     viewport:{width,height},deviceScaleFactor:3,isMobile:true,hasTouch:true,
     userAgent:"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
    });
+   await page.route("https://i.ytimg.com/vi/mobile0000*/mqdefault.jpg", route=>route.fulfill({
+    contentType:"image/svg+xml",
+    body:'<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="teal"/></svg>'
+   }));
    await page.goto(url+"?ui="+style,{waitUntil:"domcontentloaded"});
    await page.waitForFunction(()=>typeof window.beginNewPlaybackQuality==="function" && typeof window.setMode==="function",{timeout:14000});
    // Exercise the offline command-preview presentation in both render hosts.
@@ -53,8 +57,8 @@ try{
     let plays=0,retries=0;
     const render=createTeslaMonCommandPreviewView({container:panel});
     const choices=[
-      {candidate:{title:'A Long Example Video Title for Narrow Screens',creator:'Studio Example'},onSelect:()=>{}},
-      {candidate:{title:'Second Example Video Title',creator:'Studio Example'},onSelect:()=>{}},
+      {candidate:{media_id:'mobile00001',title:'A Long Example Video Title for Narrow Screens',creator:'Studio Example'},onSelect:()=>{}},
+      {candidate:{media_id:'mobile00002',title:'Second Example Video Title',creator:'Studio Example'},onSelect:()=>{}},
     ];
     const view={transcript:'Play the latest episode from Studio Example',message:'Ready to play · starts in 5 seconds',candidate:choices[0].candidate,seconds:5,onPlay:()=>plays++,onShowAlternates:()=>render({...view,candidate:null,choices,seconds:null,onPlay:null,onShowAlternates:null,message:'Choose a video to play.',retryLabel:'Retry'}),onRetry:()=>retries++};
     render(view);const button=panel.querySelector('.tmcp-play');button.focus();
@@ -81,7 +85,11 @@ try{
     auraNode.querySelector('.tmcp-alternates').focus();
     auraNode.querySelector('.tmcp-alternates').click();
     const auraAltFocus=document.activeElement===auraNode.querySelector('.tmcp-choice');
-    const auraInfo={visible:!auraNode.hidden,overflow:document.documentElement.scrollWidth-innerWidth,
+    const thumbnails=[...auraNode.querySelectorAll('.tmcp-choice img')].map(img=>{
+      const r=img.getBoundingClientRect();
+      return r.width>0&&r.height>0&&r.left>=0&&r.right<=innerWidth;
+    });
+    const auraInfo={visible:!auraNode.hidden,overflow:document.documentElement.scrollWidth-innerWidth,thumbnails,
       auraFocus,auraAltFocus,plays,retries,buttons:[...auraOfferButtons,...[...auraNode.querySelectorAll('button:not([hidden])')].map(b=>{
         const r=b.getBoundingClientRect();
         return {width:r.width,height:r.height,inside:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight};
@@ -97,6 +105,7 @@ try{
    assert.ok(commandPreview.aura.visible,style+' '+width+': Aura command preview missing');
    assert.ok(commandPreview.aura.auraFocus,style+' '+width+': Aura Tab did not reach Play now');
    assert.ok(commandPreview.aura.auraAltFocus,style+' '+width+': Other matches did not focus first Aura choice');
+   assert.deepEqual(commandPreview.aura.thumbnails,[true,true],style+' '+width+': Aura thumbnails missing or outside the viewport');
    assert.equal(commandPreview.aura.plays,2);assert.equal(commandPreview.aura.retries,2);
    assert.ok(commandPreview.aura.buttons.every(b=>b.width>=44&&b.height>=44&&b.inside),style+' '+width+': Aura actions outside the viewport or below 44px');
    assert.ok(commandPreview.aura.overflow<=2,style+' '+width+': Aura horizontal overflow');
