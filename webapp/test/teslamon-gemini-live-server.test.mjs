@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import {
   TESLAMON_GEMINI_LIVE_MODEL,
+  TESLAMON_GEMINI_LIVE_LIMITS,
   TESLAMON_GEMINI_LIVE_PLAYBACK_TOOL_NAME,
   TESLAMON_GEMINI_LIVE_SOCKET,
   TESLAMON_GEMINI_LIVE_SUBPROTOCOL,
@@ -732,6 +733,204 @@ test("parseGeminiLiveFrame parses binary UTF-8 JSON carefully and rejects malfor
   assert.throws(() => parseGeminiLiveFrame(Buffer.from("[1,2,3]")), { code: "invalid_frame_shape" });
   assert.throws(() => parseGeminiLiveFrame(Buffer.alloc(0)), { code: "empty_frame" });
   assert.throws(() => parseGeminiLiveFrame(Buffer.from('{"a":"123456"}'), { maxBytes: 5 }), { code: "frame_too_large" });
+});
+
+async function startFakeAuraRelay(t, { limits, playbackEnabled = false } = {}) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  class Socket extends EventEmitter {
+    readyState = WebSocket.OPEN;
+    bufferedAmount = 0;
+    sent = [];
+    send(data, options, done) {
+      this.sent.push(options?.binary ? data : JSON.parse(String(data)));
+      done?.();
+    }
+    receive(data) {
+      const binary = Buffer.isBuffer(data);
+      this.emit("message", binary ? data : Buffer.from(JSON.stringify(data)), binary);
+    }
+    close(code, reason) {
+      this.readyState = WebSocket.CLOSED;
+      this.emit("close", code, reason);
+    }
+  }
+  const client = new Socket();
+  const provider = new Socket();
+  const server = new EventEmitter();
+  const diagnostics = [];
+  const relay = createTeslaMonGeminiLiveRelay({
+    enabled: true,
+    origin: ORIGIN,
+    keyProvider: async () => ({ key: FAKE_KEY }),
+    webSocketFactory: () => provider,
+    limits,
+    playbackEnabled,
+    ownerPrincipal: { issuer: ISSUER, subject: "fixture-owner" },
+    onDiagnostic: (event) => diagnostics.push(event),
+  });
+  t.after(() => relay.close(server));
+  t.mock.method(WebSocketServer.prototype, "handleUpgrade", (_req, _socket, _head, connected) => connected(client));
+  relay.attach(server);
+  server.emit("upgrade", {
+    url: TESLAMON_GEMINI_LIVE_SOCKET,
+    headers: { origin: ORIGIN, upgrade: "websocket", "sec-websocket-protocol": TESLAMON_GEMINI_LIVE_SUBPROTOCOL },
+  }, {}, Buffer.alloc(0));
+  const request = {
+    body: { mode: "handsfree", parkedAcknowledged: true },
+    principal: { issuer: ISSUER, subject: "fixture-owner", expires_at: Date.now() + 180_000 },
+  };
+  const { body: { ticket } } = relay.createSessionTicket(request);
+  client.receive({ type: "auth", ticket, parkedAcknowledged: true });
+  await Promise.resolve();
+  provider.emit("open");
+  provider.receive({ setupComplete: {} });
+  assert.equal(client.sent.at(-1).handsFreeFlowControl, true);
+  assert.equal(relay.createSessionTicket(request).body.code, "session_busy");
+
+  const startTurn = () => client.receive({ type: "turn_start", handsFreeFlowControl: true });
+  startTurn();
+  assert.equal(client.sent.at(-1).type, "listening");
+  return { client, provider, diagnostics, startTurn, tick: (ms) => t.mock.timers.tick(ms) };
+}
+
+test("Aura discards delayed, ordered microphone frames across the reply and rejects PCM after pause", async (t) => {
+  const { client, provider, diagnostics, startTurn, tick } = await startFakeAuraRelay(t);
+  const pcm = Buffer.from([1, 0]);
+  client.receive(pcm);
+  provider.receive({ serverContent: { modelTurn: {
+    parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: pcm.toString("base64") } }],
+  } } });
+  assert.deepEqual(client.sent.at(-2), { type: "responding", pauseInput: true });
+  tick(13_400);
+  for (let i = 0; i < 12; i++) client.receive(pcm);
+  client.receive({ type: "turn_end" }); // Local cap raced with the relay's pause.
+  provider.receive({ serverContent: { turnComplete: true } });
+  tick(3_300);
+  client.receive(pcm);
+  assert.equal(client.sent.at(-1).type, "turn_complete");
+  assert.equal(provider.sent.filter((frame) => frame.realtimeInput).length, 1);
+  client.receive({ type: "input_paused" });
+  client.receive({ type: "playback_drained" });
+  startTurn();
+  client.receive(pcm);
+  assert.equal(provider.sent.filter((frame) => frame.realtimeInput?.audio).length, 2);
+  provider.receive({ interactionStatus: "IN_PROGRESS" });
+  client.receive({ type: "input_paused" });
+  client.receive(pcm);
+  assert.deepEqual(client.sent.at(-1), { type: "error", code: "unexpected_binary_frame" });
+  const close = diagnostics.at(-1);
+  assert.equal(close.state, "responding");
+  assert.equal(close.closeCode, 1008);
+  assert.equal(close.ms, 16_700);
+  assert.equal(close.droppedInputFrames, 13);
+  assert.equal(close.droppedInputBytes, 26);
+});
+
+test("Aura pause still validates PCM and bounds discarded audio", async (t) => {
+  for (const [name, bytes, expected] of [
+    ["odd PCM", [0, 0, 0], { type: "error", code: "invalid_pcm_frame" }],
+    ["input budget", [0, 0, 0, 0], { type: "session_limit", code: "max_input_audio_reached" }],
+  ]) {
+    await t.test(name, async (t) => {
+      const { client, provider } = await startFakeAuraRelay(t, { limits: { maxSessionInputBytes: 4 } });
+      client.receive(Buffer.alloc(2));
+      provider.receive({ interactionStatus: "IN_PROGRESS" });
+      assert.equal(client.sent.at(-2).pauseInput, true);
+      client.receive(Buffer.from(bytes));
+      assert.deepEqual(client.sent.at(-1), expected);
+      assert.equal(provider.sent.filter((frame) => frame.realtimeInput?.audio).length, 1);
+    });
+  }
+});
+
+test("Aura keeps one 45-second inactivity deadline across silence and quiet turn caps", async (t) => {
+  const { client, provider, startTurn, diagnostics, tick } = await startFakeAuraRelay(t);
+  assert.equal(TESLAMON_GEMINI_LIVE_LIMITS.handsFreeInactivityMs, 45_000);
+  tick(15_900);
+  assert.equal(client.readyState, WebSocket.OPEN);
+  for (const delay of [4_100, 20_000]) {
+    client.receive(Buffer.alloc(3200));
+    tick(delay);
+    assert.deepEqual(provider.sent.at(-1), { realtimeInput: { audioStreamEnd: true } });
+    client.receive({ type: "input_paused" });
+    provider.receive({ serverContent: { turnComplete: true } });
+    startTurn();
+  }
+  client.receive(Buffer.alloc(3200));
+  tick(4_999);
+  assert.equal(client.readyState, WebSocket.OPEN);
+  tick(1);
+  assert.deepEqual(client.sent.at(-1), { type: "session_limit", code: "inactivity_timeout" });
+  assert.equal(diagnostics.at(-1).ms, 45_000);
+});
+
+test("Aura gives 45 seconds from actual reply drain after speech and tool work", async (t) => {
+  const { client, provider, startTurn, tick } = await startFakeAuraRelay(t, { playbackEnabled: true });
+  tick(19_000);
+  const speech = Buffer.from([0, 32]);
+  client.receive(speech);
+  client.receive(speech);
+  provider.receive({
+    toolCall: { functionCalls: [{
+      id: "lookup", name: TESLAMON_GEMINI_LIVE_PLAYBACK_TOOL_NAME, args: { query: "Studio Tour" },
+    }] },
+    serverContent: { inputTranscription: { text: "Play Studio Tour", finished: true }, turnComplete: true },
+  });
+  const bridge = client.sent.at(-1);
+  assert.equal(bridge.type, "playback_tool_request");
+  client.receive({ type: "input_paused" });
+  tick(13_000);
+  client.receive({
+    type: "playback_tool_result", callId: bridge.callId, turnId: bridge.turnId, status: "no_results",
+  });
+  assert.equal(provider.sent.at(-1).toolResponse.functionResponses[0].id, "lookup");
+  tick(14_000);
+  assert.equal(client.readyState, WebSocket.OPEN);
+  provider.receive({ serverContent: {
+    modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "AQA=" } }] },
+    turnComplete: true,
+  } });
+  assert.equal(client.sent.at(-1).drainPlayback, true);
+  tick(5_000);
+  client.receive({ type: "playback_drained" });
+  tick(1_000); // Follow-up scheduling must not move the deadline.
+  startTurn();
+  tick(20_000);
+  client.receive({ type: "input_paused" });
+  provider.receive({ serverContent: { turnComplete: true } });
+  tick(23_999);
+  assert.equal(client.readyState, WebSocket.OPEN);
+  tick(1);
+  assert.deepEqual(client.sent.at(-1), { type: "session_limit", code: "inactivity_timeout" });
+});
+
+test("Aura provider close logs safe timing and transport code", async (t) => {
+  const { client, provider, diagnostics, tick } = await startFakeAuraRelay(t);
+  client.receive(Buffer.from([0, 32]));
+  provider.receive({ serverContent: { inputTranscription: { text: "fixture transcript" } } });
+  tick(42);
+  provider.close(1012, "private fixture text");
+  assert.deepEqual(client.sent.at(-1), { type: "error", code: "upstream_closed" });
+  const close = diagnostics.at(-1);
+  assert.equal(close.state, "listening");
+  assert.equal(close.closeCode, 1011);
+  assert.equal(close.transportCloseCode, 1012);
+  assert.equal(close.ms, 42);
+  assert.doesNotMatch(JSON.stringify(close), /private fixture text|fixture transcript|fixture-owner|mockdeterministic/i);
+});
+
+test("Aura missing playback drain cannot outlive the session cap", async (t) => {
+  const { client, provider, tick } = await startFakeAuraRelay(t, { limits: { maxSessionDurationMs: 60_000 } });
+  provider.receive({ serverContent: {
+    modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "AQA=" } }] },
+    turnComplete: true,
+  } });
+  client.receive({ type: "input_paused" });
+  assert.equal(client.sent.at(-1).drainPlayback, true);
+  tick(59_999);
+  assert.equal(client.readyState, WebSocket.OPEN);
+  tick(1);
+  assert.deepEqual(client.sent.at(-1), { type: "session_limit", code: "max_session_duration_reached" });
 });
 
 test("extractGeminiLiveServerEvents extracts 24 kHz PCM, transcripts, and fails closed on toolCall", () => {

@@ -52,7 +52,7 @@ export function normalizeGeminiLiveCapabilities(capabilities) {
 }
 export const GEMINI_LIVE_WAKE_COOLDOWN_MS = 800;
 export const GEMINI_LIVE_HANDSFREE_FOLLOWUP_DELAY_MS = 250;
-const DEFAULT_WORKLET_URL = '/teslamon-gemini-live-worklet.js?v=20261207-gemini-live1';
+const DEFAULT_WORKLET_URL = '/teslamon-gemini-live-worklet.js?v=20261209-aura-session';
 const DEFAULT_CONNECT_TIMEOUT_MS = 12_000;
 const DEFAULT_MAX_TURN_AUDIO_MS = 20_000;
 const DEFAULT_MAX_SESSION_DURATION_MS = 180_000;
@@ -92,9 +92,9 @@ const ERROR_MESSAGES = Object.freeze({
   upstream_setup_timeout: 'Gemini Live did not finish starting in time.',
   upstream_setup_failed: 'Could not initialize Gemini Live session.',
   upstream_connect_failed: 'Could not connect to Gemini Live.',
-  upstream_error: 'Gemini Live connection failed.',
-  upstream_closed: 'Gemini Live disconnected.',
-  upstream_closing: 'Gemini Live ended the session.',
+  upstream_error: 'Gemini Live provider connection failed.',
+  upstream_closed: 'Gemini Live provider disconnected.',
+  upstream_closing: 'Gemini Live provider ended the session.',
   upstream_unavailable: 'Gemini Live connection is no longer open.',
   response_timeout: 'Gemini Live did not respond in time.',
   unexpected_binary_frame: 'Gemini Live lost audio sync. Tap Talk to retry.',
@@ -108,9 +108,14 @@ const ERROR_MESSAGES = Object.freeze({
   max_search_turns_reached: 'Session reached the Google Search turn limit and closed.',
   max_input_audio_reached: 'Session reached the audio limit and closed.',
   max_output_audio_reached: 'Session reached the reply audio limit and closed.',
+  playback_followup_ended: 'Gemini Live closed after the playback follow-up timed out.',
   max_turn_duration_reached: 'Reached the 20-second turn limit; waiting for reply…',
   max_turn_audio_reached: 'Reached the turn audio limit; waiting for reply…',
   connect_timeout: 'Timed out connecting to Gemini Live.',
+  network_disconnected: 'The connection to the voice relay was lost. Tap Talk to retry.',
+  client_send_failed: 'The voice relay could not deliver the reply. Tap Talk to retry.',
+  client_backpressure: 'The browser could not keep up with the voice relay. Tap Talk to retry.',
+  server_shutdown: 'The voice relay shut down. Tap Talk to retry.',
   mic_unavailable: 'Microphone capture is unavailable in this browser.',
   mic_denied: 'Microphone permission was denied.',
   mic_disconnected: 'Microphone disconnected. Session stopped.',
@@ -118,7 +123,7 @@ const ERROR_MESSAGES = Object.freeze({
 });
 
 export function formatGeminiLiveMessage(code, fallback = 'Gemini Live request failed.') {
-  if (typeof code === 'string' && ERROR_MESSAGES[code]) return ERROR_MESSAGES[code];
+  if (typeof code === 'string' && Object.hasOwn(ERROR_MESSAGES, code)) return ERROR_MESSAGES[code];
   return fallback;
 }
 
@@ -918,6 +923,8 @@ export function createTeslaMonGeminiLiveClient({
   let awaitingTurnComplete = false;
   let turnsRemaining = null;
   let capture = null; // { token, handsFree, uplinkEnabled, stream, ctx, source, node, sink, flush, resetBuffer, trackListeners, stopped }
+  let handsFreeFlowControl = false;
+  let playbackDrainPending = false;
   let handsFreeRun = null; // { token, started, settled, finish }
   let wasPlaying = false;
   let wakeInhibitedUntil = -Infinity;
@@ -1098,6 +1105,7 @@ export function createTeslaMonGeminiLiveClient({
       }
       if (!isPlaying && state === 'responding' && !awaitingTurnComplete && wsReady) {
         if (sessionMode === 'handsfree' && handsFreeRun) {
+          if (!acknowledgePlaybackDrain()) return;
           setState('ready', 'Temporary cloud session · waiting for follow-up…');
           scheduleHandsFreeFollowup();
         } else {
@@ -1265,6 +1273,30 @@ export function createTeslaMonGeminiLiveClient({
     }
   }
 
+  function sendHandsFreeControl(type) {
+    if (!wsReady || ws?.readyState !== 1) return false;
+    try {
+      ws.send(JSON.stringify({ type }));
+      return true;
+    } catch {
+      handleNetworkDisconnect();
+      return false;
+    }
+  }
+
+  function acknowledgePlaybackDrain() {
+    if (!playbackDrainPending || player.playing) return true;
+    playbackDrainPending = false;
+    return sendHandsFreeControl('playback_drained');
+  }
+
+  function handleNetworkDisconnect(code = 'network_disconnected') {
+    invalidatePress({ flush: false });
+    closeSocket(false);
+    player.stopPlayback();
+    reportError(code);
+  }
+
   function sendPcmChunk(chunk) {
     if (!ws || ws.readyState !== 1 || state !== 'listening') return;
     const bytes = chunk instanceof Uint8Array
@@ -1281,6 +1313,7 @@ export function createTeslaMonGeminiLiveClient({
       try {
         ws.send(bytes.subarray(offset, end));
       } catch {
+        if (sessionMode === 'handsfree') handleNetworkDisconnect();
         return;
       }
     }
@@ -1315,13 +1348,22 @@ export function createTeslaMonGeminiLiveClient({
     if (typeof AudioWorkletNodeImpl === 'function' && ctx.audioWorklet?.addModule) {
       await ctx.audioWorklet.addModule(workletUrl);
       if (!isCurrentOwner()) return false;
-      node = new AudioWorkletNodeImpl(ctx, 'teslamon-gemini-pcm16-processor');
+      node = new AudioWorkletNodeImpl(ctx, 'teslamon-gemini-pcm16-processor',
+        owner.handsFree ? { processorOptions: { handsFree: true } } : undefined);
       owner.node = node;
+      let captureEpoch = 0;
       node.port.onmessage = (event) => {
-        if (isUplinkAllowed(owner) && event?.data instanceof ArrayBuffer) {
-          sendPcmChunk(event.data);
-        }
+        if (!isUplinkAllowed(owner)) return;
+        const data = event?.data;
+        if (owner.handsFree && data?.epoch !== captureEpoch) return;
+        const pcm = owner.handsFree ? data.pcm : data;
+        if (pcm instanceof ArrayBuffer) sendPcmChunk(pcm);
       };
+      if (owner.handsFree) {
+        resetBuffer = () => node.port.postMessage({
+          captureEpoch: owner.uplinkEnabled ? ++captureEpoch : null,
+        });
+      }
       flush = () => {
         try { node.port.postMessage('flush'); } catch {}
       };
@@ -1367,6 +1409,8 @@ export function createTeslaMonGeminiLiveClient({
     const cancelConnect = abortConnect;
     abortConnect = null;
     wsReady = false;
+    handsFreeFlowControl = false;
+    playbackDrainPending = false;
     playbackRetry = null;
     if (pendingPlaybackCall) playbackFeedback = '';
     awaitingTurnComplete = false;
@@ -1431,8 +1475,8 @@ export function createTeslaMonGeminiLiveClient({
 
     followupTimer = clearTimer(followupTimer);
     turnTimer = clearTimer(turnTimer);
-    try { owner.resetBuffer?.(); } catch {}
     owner.uplinkEnabled = true;
+    try { owner.resetBuffer?.(); } catch {}
     setState(
       'listening',
       isFollowup
@@ -1457,14 +1501,17 @@ export function createTeslaMonGeminiLiveClient({
 
     startActiveOwnerTurn();
     try {
-      ws.send(JSON.stringify({ type: 'turn_start' }));
+      ws.send(JSON.stringify({
+        type: 'turn_start',
+        ...(handsFreeFlowControl ? { handsFreeFlowControl: true } : {}),
+      }));
     } catch {
       clearActiveOwnerTurn();
       followupTimer = clearTimer(followupTimer);
       invalidatePress({ flush: false });
       sessionToken++;
       closeSocket(false);
-      reportError('upstream_closed');
+      reportError('network_disconnected');
       return false;
     }
 
@@ -1497,7 +1544,7 @@ export function createTeslaMonGeminiLiveClient({
           invalidatePress({ flush: false });
           sessionToken++;
           closeSocket(false);
-          reportError('upstream_closed');
+          reportError('network_disconnected');
         }
       }
     }, turnCap);
@@ -1765,6 +1812,7 @@ export function createTeslaMonGeminiLiveClient({
       if (msg.mode === 'ptt' || msg.mode === 'handsfree') {
         sessionMode = msg.mode;
       }
+      handsFreeFlowControl = sessionMode === 'handsfree' && msg.handsFreeFlowControl === true;
       activeGoogleSearch = capabilities.googleSearchAvailable && msg.googleSearch === true;
       activePrivateTools = capabilities.privateToolsAvailable && msg.privateTools === true && !activeGoogleSearch;
       activeLightWrite = activePrivateTools && capabilities.lightWriteAvailable && msg.capabilities?.haLightWrite === true;
@@ -1844,6 +1892,7 @@ export function createTeslaMonGeminiLiveClient({
     if (msg.type === 'responding') {
       if (sessionMode === 'handsfree') {
         muteHandsFreeUplink();
+        if (handsFreeFlowControl && msg.pauseInput === true && !sendHandsFreeControl('input_paused')) return;
       }
       awaitingTurnComplete = true;
       setState('responding', 'Gemini Live is responding…');
@@ -1909,6 +1958,8 @@ export function createTeslaMonGeminiLiveClient({
       extendWakeInhibit();
       if (sessionMode === 'handsfree') {
         muteHandsFreeUplink();
+        playbackDrainPending = handsFreeFlowControl && msg.drainPlayback === true;
+        if (!acknowledgePlaybackDrain()) return;
       }
       clearActiveOwnerTurn();
       if (isCurrent) {
@@ -2190,32 +2241,24 @@ export function createTeslaMonGeminiLiveClient({
             }
           };
 
-          socket.onerror = () => {
+          // A browser WebSocket error is followed by close. Use the close
+          // code and relay reason if available.
+          socket.onclose = (event) => {
             if (token !== sessionToken || ws !== socket) return;
-            followupTimer = clearTimer(followupTimer);
-            invalidatePress({ flush: false });
-            closeSocket(false);
-            reportError('upstream_error');
-            finish(false);
-          };
-
-          socket.onclose = () => {
-            if (token !== sessionToken || ws !== socket) return;
-            const wasReady = wsReady;
-            const wasSettled = settled;
-            const wasHandsFree = sessionMode === 'handsfree' || Boolean(handsFreeRun);
-            followupTimer = clearTimer(followupTimer);
-            invalidatePress({ flush: false });
-            closeSocket(false);
-            if (!wasSettled) {
-              reportError('upstream_closed');
-              finish(false);
-            } else if (wasReady && state !== 'error' && state !== 'idle') {
-              finishHandsFreeRun(true);
-              setState('idle', wasHandsFree ? 'Hands-free session ended.' : 'Session ended.');
-            } else {
-              finishHandsFreeRun(false);
+            const { code, reason } = event ?? {};
+            if (code === 1000 && ['idle_timeout', 'inactivity_timeout', 'max_session_duration_reached',
+              'max_turns_reached', 'max_search_turns_reached', 'max_input_audio_reached',
+              'max_output_audio_reached', 'playback_followup_ended'].includes(reason)) {
+              handleServerMessage({ type: 'session_limit', code: reason });
+              return;
             }
+            const knownReason = (code === 1001 && ['upstream_closing', 'server_shutdown'].includes(reason)) ||
+              (code === 1011 && typeof reason === 'string' &&
+                (reason.startsWith('upstream_') || reason === 'client_send_failed') &&
+                Object.hasOwn(ERROR_MESSAGES, reason)) ||
+              (code === 1008 && typeof reason === 'string' && Object.hasOwn(ERROR_MESSAGES, reason)) ||
+              (code === 1000 && reason === 'response_timeout');
+            handleNetworkDisconnect(knownReason ? reason : 'network_disconnected');
           };
         });
       } finally {

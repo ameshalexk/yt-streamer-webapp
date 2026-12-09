@@ -106,7 +106,7 @@ export const TESLAMON_GEMINI_LIVE_LIMITS = Object.freeze({
   authTimeoutMs: 5_000,
   setupTimeoutMs: 10_000,
   idleTimeoutMs: 45_000,
-  handsFreeInactivityMs: 15_000,
+  handsFreeInactivityMs: 45_000,
   handsFreeSpeechRmsThresholdMilli: 15, // 0.015 normalized PCM16 RMS
   handsFreeSpeechFrames: 2,
   handsFreeVadSilenceMs: 1_000,
@@ -1975,8 +1975,14 @@ export function createTeslaMonGeminiLiveRelay({
       turnSpeechDetected: false,
       turnVoicedFrames: 0,
       idleDeadlineAt: 0,
+      playbackGraceUntil: 0,
+      handsFreeFlowControl: false,
+      inputPausePending: false,
+      turnEndReceived: false,
       sessionInputBytes: 0,
       sessionOutputBytes: 0,
+      droppedInputFrames: 0,
+      droppedInputBytes: 0,
       autoEndGraceUntil: 0,
       autoEndTrailingFrames: 0,
       closed: false,
@@ -1989,8 +1995,10 @@ export function createTeslaMonGeminiLiveRelay({
         turn: null,
         response: null,
       },
-      terminate(code = 1000, reason = "closed", errorCode = null) {
+      terminate(code = 1000, reason = "closed", errorCode = null, transportCloseCode = null) {
         if (session.closed) return;
+        const state = session.state;
+        const closedAt = now();
         session.closed = true;
         session.state = "closed";
         releaseHandshake();
@@ -2061,6 +2069,9 @@ export function createTeslaMonGeminiLiveRelay({
         emitDiagnostic("session_closed", {
           reason,
           errorCode,
+          state,
+          closeCode: code,
+          transportCloseCode: Number.isInteger(transportCloseCode) ? transportCloseCode : null,
           model: session.model,
           thinkingLevel: session.thinkingLevel,
           thinkingActive: session.thinkingActive,
@@ -2070,12 +2081,15 @@ export function createTeslaMonGeminiLiveRelay({
           readOnlyTools: session.readOnlyToolsEnabled,
           playbackEnabled: session.playbackEnabled,
           fullscreenEnabled: session.fullscreenEnabled,
-          ms: Math.max(0, now() - session.startedAt),
+          ms: Math.max(0, closedAt - session.startedAt),
+          idleRemainingMs: session.idleDeadlineAt ? Math.max(0, session.idleDeadlineAt - closedAt) : null,
           turnsStarted: session.turnsStarted,
           turnsCompleted: session.turnsCompleted,
           groundedTurns: session.groundedTurns,
           inputBytes: session.sessionInputBytes,
           outputBytes: session.sessionOutputBytes,
+          droppedInputFrames: session.droppedInputFrames,
+          droppedInputBytes: session.droppedInputBytes,
         });
       },
     };
@@ -2088,12 +2102,10 @@ export function createTeslaMonGeminiLiveRelay({
       if (name === "idle") session.idleDeadlineAt = 0;
     };
 
-    const resetIdleTimer = (
-      delayMs = session.mode === "handsfree" ? limits.handsFreeInactivityMs : limits.idleTimeoutMs,
-      code = session.mode === "handsfree" ? "inactivity_timeout" : "idle_timeout",
-    ) => {
+    const resetIdleTimer = (delayMs = session.mode === "handsfree" ? limits.handsFreeInactivityMs : limits.idleTimeoutMs) => {
       clearTimer("idle");
       const boundedDelay = Math.max(1, delayMs);
+      const code = session.mode === "handsfree" ? "inactivity_timeout" : "idle_timeout";
       session.idleDeadlineAt = now() + boundedDelay;
       session.timers.idle = setTimeout(() => {
         if (session.closed) return;
@@ -2121,6 +2133,18 @@ export function createTeslaMonGeminiLiveRelay({
       session.timers.response.unref?.();
     };
 
+    const sendResponding = () => {
+      session.inputPausePending = session.handsFreeFlowControl && !session.turnEndReceived;
+      const sent = sendJson(clientWs, {
+        type: "responding",
+        ...(session.inputPausePending ? { pauseInput: true } : {}),
+      }, limits.maxBufferedBytes);
+      if (!sent && session.handsFreeFlowControl) {
+        session.terminate(1011, "client_send_failed", "client_send_failed");
+      }
+      return !session.closed;
+    };
+
     const enterHandsFreeResponding = () => {
       if (session.closed || session.mode !== "handsfree" || session.state !== "listening") return;
       clearTimer("turn");
@@ -2128,14 +2152,14 @@ export function createTeslaMonGeminiLiveRelay({
       session.state = "responding";
       session.autoEndGraceUntil = now() + limits.autoEndGraceMs;
       session.autoEndTrailingFrames = 0;
-      sendJson(clientWs, { type: "responding" }, limits.maxBufferedBytes);
-      resetResponseTimer();
+      if (sendResponding()) resetResponseTimer();
     };
 
     const finishListeningTurn = (limitCode = null) => {
       if (session.closed || session.state !== "listening") return;
       clearTimer("turn");
-      clearTimer("idle");
+      // Ending a silent turn at its hard cap does not count as activity.
+      if (session.mode !== "handsfree" || session.turnSpeechDetected) clearTimer("idle");
       session.state = "responding";
       if (limitCode) {
         session.autoEndGraceUntil = now() + limits.autoEndGraceMs;
@@ -2155,8 +2179,7 @@ export function createTeslaMonGeminiLiveRelay({
         session.terminate(1011, "upstream_send_failed", "upstream_send_failed");
         return;
       }
-      sendJson(clientWs, { type: "responding" }, limits.maxBufferedBytes);
-      resetResponseTimer();
+      if (sendResponding()) resetResponseTimer();
     };
 
     const trackBoundedId = (set, id) => {
@@ -2390,6 +2413,7 @@ export function createTeslaMonGeminiLiveRelay({
         session.terminate(1008, "unsupported_tool_call", "unsupported_tool_call");
         return;
       }
+      if (session.mode === "handsfree") clearTimer("idle");
       if (now() >= session.accessExpiresAt) {
         session.terminate(1008, "access_expired", "access_expired");
         return;
@@ -2596,13 +2620,19 @@ export function createTeslaMonGeminiLiveRelay({
       session.turnUserTranscript = "";
       session.turnOwnerTranscript = "";
       session.turnId = null;
+      const waitForPlayback = session.handsFreeFlowControl && session.turnOutputBytes > 0 && !session.turnInterrupted;
       const turnsRemaining = Math.max(0, limits.maxTurnsPerSession - session.turnsStarted);
-      sendJson(clientWs, {
+      const sent = sendJson(clientWs, {
         type: "turn_complete",
         ...(completedTurnId ? { turnId: completedTurnId } : {}),
         ...(ownerText ? { ownerText } : {}),
+        ...(waitForPlayback ? { drainPlayback: true } : {}),
         turnsRemaining,
       }, limits.maxBufferedBytes);
+      if (!sent && session.handsFreeFlowControl) {
+        session.terminate(1011, "client_send_failed", "client_send_failed");
+        return true;
+      }
       if (endSessionCode) {
         sendJson(clientWs, { type: "session_limit", code: endSessionCode }, limits.maxBufferedBytes);
         session.terminate(1000, endSessionCode);
@@ -2618,14 +2648,15 @@ export function createTeslaMonGeminiLiveRelay({
         session.terminate(1000, "max_search_turns_reached");
         return true;
       }
-      if (session.mode === "handsfree") {
-        const turnAudioMs = Math.min(
+      if (session.mode !== "handsfree") {
+        resetIdleTimer();
+      } else if (!session.idleDeadlineAt) {
+        const playbackGraceMs = waitForPlayback ? limits.maxPlaybackGraceMs : Math.min(
           Math.ceil((session.turnOutputBytes / 48_000) * 1000),
           limits.maxPlaybackGraceMs,
         );
-        resetIdleTimer(turnAudioMs + limits.handsFreeInactivityMs, "inactivity_timeout");
-      } else {
-        resetIdleTimer();
+        if (waitForPlayback) session.playbackGraceUntil = now() + playbackGraceMs;
+        resetIdleTimer(playbackGraceMs + limits.handsFreeInactivityMs);
       }
       return true;
     };
@@ -2850,6 +2881,7 @@ export function createTeslaMonGeminiLiveRelay({
         session.terminate(1008, "unsupported_tool_call", "unsupported_tool_call");
         return;
       }
+      if (session.mode === "handsfree") clearTimer("idle");
       if (now() >= session.accessExpiresAt) {
         session.terminate(1008, "access_expired", "access_expired");
         return;
@@ -3148,6 +3180,7 @@ export function createTeslaMonGeminiLiveRelay({
               thinkingLevel: session.thinkingLevel,
               thinkingActive: session.thinkingActive,
               mode: session.mode,
+              ...(session.mode === "handsfree" ? { handsFreeFlowControl: true } : {}),
               googleSearch: session.googleSearch,
               privateTools: session.privateToolsEnabled,
               capabilities: session.capabilities,
@@ -3162,10 +3195,11 @@ export function createTeslaMonGeminiLiveRelay({
           if (event.kind === "interaction_status") {
             if (
               session.mode === "handsfree" &&
-              session.state === "listening" &&
+              (session.state === "listening" || session.state === "responding") &&
               ACTIVE_INTERACTION_STATUSES.has(event.status)
             ) {
-              enterHandsFreeResponding();
+              if (session.state === "listening") enterHandsFreeResponding();
+              else clearTimer("idle");
             }
             session.interactionStatus = event.status;
             if (
@@ -3231,7 +3265,8 @@ export function createTeslaMonGeminiLiveRelay({
                   }
                 }
               }
-              if (event.text && session.mode === "handsfree" && session.state === "listening") {
+              if (event.text.trim() && session.turnAudioBytes > 0 && session.mode === "handsfree" &&
+                  (session.state === "listening" || session.state === "responding")) {
                 session.turnSpeechDetected = true;
                 clearTimer("idle");
               }
@@ -3240,6 +3275,7 @@ export function createTeslaMonGeminiLiveRelay({
               if (session.mode === "handsfree" && session.state === "listening") {
                 enterHandsFreeResponding();
               }
+              if (session.mode === "handsfree" && session.state === "responding" && event.text.trim()) clearTimer("idle");
             }
             if (event.text) {
               sendJson(clientWs, {
@@ -3278,6 +3314,7 @@ export function createTeslaMonGeminiLiveRelay({
               enterHandsFreeResponding();
             }
             if (session.state !== "responding" && session.state !== "ready") continue;
+            if (session.mode === "handsfree" && session.state === "responding") clearTimer("idle");
             if (session.sessionOutputBytes + event.pcm.byteLength > limits.maxSessionOutputBytes) {
               sendJson(clientWs, { type: "session_limit", code: "max_output_audio_reached" }, limits.maxBufferedBytes);
               session.terminate(1000, "max_output_audio_reached");
@@ -3331,8 +3368,8 @@ export function createTeslaMonGeminiLiveRelay({
         if (!session.closed) session.terminate(1011, "upstream_error", "upstream_error");
       });
 
-      upstream.on("close", () => {
-        if (!session.closed) session.terminate(1011, "upstream_closed", "upstream_closed");
+      upstream.on("close", (closeCode) => {
+        if (!session.closed) session.terminate(1011, "upstream_closed", "upstream_closed", closeCode);
       });
     };
 
@@ -3524,12 +3561,13 @@ export function createTeslaMonGeminiLiveRelay({
       }
 
       if (isBinary) {
-        // Gemini can finish before the browser receives the upload-stop
-        // message. Keep the same bounded drain open until the next turn starts.
+        // An ordered browser acknowledgement ends the discard window. Legacy
+        // clients still use the short, frame-limited grace window.
         const isTrailingAudio =
           (session.state === "responding" || session.state === "ready") &&
-          session.autoEndGraceUntil > 0 && now() <= session.autoEndGraceUntil &&
-          session.autoEndTrailingFrames < limits.autoEndMaxTrailingFrames;
+          (session.handsFreeFlowControl ? session.inputPausePending :
+            session.autoEndGraceUntil > 0 && now() <= session.autoEndGraceUntil &&
+            session.autoEndTrailingFrames < limits.autoEndMaxTrailingFrames);
         if (session.state !== "listening" && !isTrailingAudio) {
           session.terminate(1008, "unexpected_binary_frame", "unexpected_binary_frame");
           return;
@@ -3539,13 +3577,18 @@ export function createTeslaMonGeminiLiveRelay({
           session.terminate(1008, "invalid_pcm_frame", "invalid_pcm_frame");
           return;
         }
-        if (isTrailingAudio) {
-          session.autoEndTrailingFrames += 1;
-          return;
-        }
-        if (session.sessionInputBytes + buf.byteLength > limits.maxSessionInputBytes) {
+        const countedInputBytes = session.sessionInputBytes +
+          (session.handsFreeFlowControl ? session.droppedInputBytes : 0);
+        if ((!isTrailingAudio || session.handsFreeFlowControl) &&
+            countedInputBytes + buf.byteLength > limits.maxSessionInputBytes) {
           sendJson(clientWs, { type: "session_limit", code: "max_input_audio_reached" }, limits.maxBufferedBytes);
           session.terminate(1000, "max_input_audio_reached");
+          return;
+        }
+        if (isTrailingAudio) {
+          session.autoEndTrailingFrames += 1;
+          session.droppedInputFrames += 1;
+          session.droppedInputBytes += buf.byteLength;
           return;
         }
         if (session.turnAudioBytes + buf.byteLength > limits.maxTurnAudioBytes) {
@@ -3636,7 +3679,9 @@ export function createTeslaMonGeminiLiveRelay({
         return;
       }
 
-      if (!exactKeys(msg, ["type"])) {
+      const usesHandsFreeFlowControl = msg.type === "turn_start" && session.mode === "handsfree" &&
+        msg.handsFreeFlowControl === true && exactKeys(msg, ["handsFreeFlowControl", "type"]);
+      if (!usesHandsFreeFlowControl && !exactKeys(msg, ["type"])) {
         session.terminate(1008, "invalid_message", "invalid_message");
         return;
       }
@@ -3646,8 +3691,21 @@ export function createTeslaMonGeminiLiveRelay({
         return;
       }
 
+      if (msg.type === "input_paused" && session.inputPausePending) {
+        session.inputPausePending = false;
+        return;
+      }
+
+      if (msg.type === "playback_drained" && session.state === "ready" && session.playbackGraceUntil) {
+        const playbackEndedAt = Math.min(now(), session.playbackGraceUntil);
+        session.playbackGraceUntil = 0;
+        resetIdleTimer(playbackEndedAt + limits.handsFreeInactivityMs - now());
+        return;
+      }
+
       if (msg.type === "turn_start") {
-        if (session.state !== "ready") {
+        if (session.state !== "ready" || session.inputPausePending || session.playbackGraceUntil ||
+            (session.turnsStarted > 0 && usesHandsFreeFlowControl !== session.handsFreeFlowControl)) {
           session.terminate(1008, "invalid_turn_state", "invalid_turn_state");
           return;
         }
@@ -3660,18 +3718,17 @@ export function createTeslaMonGeminiLiveRelay({
           session.terminate(1011, "upstream_unavailable", "upstream_unavailable");
           return;
         }
-        const isFirstTurn = session.turnsStarted === 0;
-        const remainingInitialIdle = isFirstTurn && session.idleDeadlineAt > 0
-          ? Math.max(1, session.idleDeadlineAt - now())
-          : limits.handsFreeInactivityMs;
         clearPendingActionConfirm({
           notifyClientStatus: "expired",
           notifyClientCode: "turn_ended",
         });
         clearPendingPlaybackAuth();
         clearPendingPlaybackTool({ notifyClientCode: "turn_ended", rearmResponse: false });
-        clearTimer("idle");
+        // A hands-free follow-up inherits the running inactivity deadline.
+        if (session.mode === "ptt") clearTimer("idle");
         session.state = "listening";
+        session.handsFreeFlowControl = usesHandsFreeFlowControl;
+        session.turnEndReceived = false;
         session.turnsStarted += 1;
         session.turnId = `t_${session.turnsStarted}_${randomBytes(4).toString("hex")}`;
         session.turnUserTranscript = "";
@@ -3700,14 +3757,6 @@ export function createTeslaMonGeminiLiveRelay({
             session.terminate(1011, "upstream_send_failed", "upstream_send_failed");
             return;
           }
-        } else {
-          // Genuine inactivity timer for hands-free listening: cannot be extended
-          // by silence frames or heartbeats, and on turn 1 never stretches past
-          // the initial post-setup inactivity deadline.
-          const listenInactivityMs = isFirstTurn
-            ? Math.min(remainingInitialIdle, limits.handsFreeInactivityMs)
-            : limits.handsFreeInactivityMs;
-          resetIdleTimer(listenInactivityMs, "inactivity_timeout");
         }
         sendJson(clientWs, {
           type: "listening",
@@ -3723,7 +3772,11 @@ export function createTeslaMonGeminiLiveRelay({
       }
 
       if (msg.type === "turn_end") {
-        if ((session.state === "responding" || session.state === "ready") &&
+        if (session.handsFreeFlowControl && session.inputPausePending && !session.turnEndReceived) {
+          session.turnEndReceived = true;
+          return;
+        }
+        if (!session.handsFreeFlowControl && (session.state === "responding" || session.state === "ready") &&
             session.autoEndGraceUntil > 0 && now() <= session.autoEndGraceUntil) {
           session.autoEndGraceUntil = 0;
           return;
@@ -3732,6 +3785,7 @@ export function createTeslaMonGeminiLiveRelay({
           session.terminate(1008, "invalid_turn_state", "invalid_turn_state");
           return;
         }
+        session.turnEndReceived = true;
         finishListeningTurn(null);
         return;
       }
@@ -3739,8 +3793,8 @@ export function createTeslaMonGeminiLiveRelay({
       session.terminate(1008, "invalid_message", "invalid_message");
     });
 
-    clientWs.on("close", () => {
-      session.terminate(1000, "client_closed");
+    clientWs.on("close", (closeCode) => {
+      session.terminate(1000, closeCode === 1006 ? "client_disconnected" : "client_closed", null, closeCode);
     });
 
     clientWs.on("error", () => {

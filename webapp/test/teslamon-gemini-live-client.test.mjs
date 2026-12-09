@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { runInNewContext } from "node:vm";
 import {
   GEMINI_LIVE_INPUT_RATE,
   GEMINI_LIVE_MODEL_3_8,
@@ -126,11 +128,37 @@ class FakeWebSocket {
     const ab = uint8.buffer.slice(uint8.byteOffset, uint8.byteOffset + uint8.byteLength);
     this.onmessage?.({ data: ab });
   }
-  emitClose() {
+  emitClose(code, reason) {
     this.readyState = 3;
-    this.onclose?.({});
+    this.onclose?.({ code, reason });
   }
 }
+
+test("hands-free worklet discards paused samples and partial audio from the previous turn", async () => {
+  const frames = [];
+  let Processor;
+  runInNewContext(await readFile(new URL("../public/teslamon-gemini-live-worklet.js", import.meta.url), "utf8"), {
+    sampleRate: 16_000,
+    AudioWorkletProcessor: class {
+      port = { postMessage: (frame) => frames.push(frame) };
+    },
+    registerProcessor: (_name, implementation) => { Processor = implementation; },
+  });
+  const worklet = new Processor({ processorOptions: { handsFree: true } });
+  const capture = (captureEpoch) => worklet.port.onmessage({ data: { captureEpoch } });
+  const process = (count, sample) => worklet.process([[new Float32Array(count).fill(sample)]]);
+  capture(1);
+  process(800, 0.5);
+  capture(null);
+  process(1600, 0.5);
+  capture(2);
+  process(800, 0);
+  assert.equal(frames.length, 0);
+  process(800, 0);
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].epoch, 2);
+  assert.deepEqual(Buffer.from(frames[0].pcm), Buffer.alloc(3200));
+});
 
 test("PCM16LE encoding/decoding and 48 kHz -> 16 kHz resampling are exact little-endian", () => {
   assert.equal(GEMINI_LIVE_INPUT_RATE, 16000);
@@ -1380,6 +1408,24 @@ test("hands-free onLocalWake requires parked + handsfree opt-in with zero prewak
   const micTracks = [];
   const contexts = [];
   const snapshots = [];
+  const errors = [];
+  let worklet;
+  class FakeHandsFreeWorklet {
+    port = {
+      postMessage: (message) => {
+        if (message && Object.hasOwn(message, "captureEpoch")) this.epoch = message.captureEpoch;
+      },
+    };
+    constructor(_ctx, _name, options) {
+      assert.deepEqual(options, { processorOptions: { handsFree: true } });
+      worklet = this;
+    }
+    connect() {}
+    disconnect() {}
+    emit(epoch) {
+      this.port.onmessage?.({ data: { epoch, pcm: new ArrayBuffer(3200) } });
+    }
+  }
   let nextTimerId = 0;
   const scheduledTimers = new Map();
   const timers = {
@@ -1430,14 +1476,16 @@ test("hands-free onLocalWake requires parked + handsfree opt-in with zero prewak
     },
     AudioContextImpl: function FakeCtx() {
       const ctx = createFakeAudioContext({ sampleRate: 48000 });
+      ctx.audioWorklet = { addModule: async () => {} };
       contexts.push(ctx);
       return ctx;
     },
-    AudioWorkletNodeImpl: undefined,
+    AudioWorkletNodeImpl: FakeHandsFreeWorklet,
     locationObj: { protocol: "https:", host: "stream.ameshalex.com" },
     timers,
     handsFreeFollowupDelayMs: 250,
     onState: (snapshot) => snapshots.push(snapshot),
+    onError: (error) => errors.push(error),
   });
 
   // 1) Before opt-in (unparked, then parked in ptt mode): wake refused with zero network/mic upload
@@ -1482,6 +1530,7 @@ test("hands-free onLocalWake requires parked + handsfree opt-in with zero prewak
   ws.emitJson({
     type: "ready",
     mode: "handsfree",
+    handsFreeFlowControl: true,
     limits: { maxTurnAudioMs: 20_000, maxClientFrameBytes: 16_384, maxTurnsPerSession: 4 },
   });
   await flushMicrotasks();
@@ -1489,26 +1538,29 @@ test("hands-free onLocalWake requires parked + handsfree opt-in with zero prewak
   assert.equal(client.state, "listening");
   assert.equal(client.handsFreeActive, true);
   assert.equal(client.sessionMode, "handsfree");
-  assert.deepEqual(JSON.parse(ws.sent[1]), { type: "turn_start" });
+  assert.deepEqual(JSON.parse(ws.sent[1]), { type: "turn_start", handsFreeFlowControl: true });
 
   const captureCtx = contexts[1];
-  const samples = new Float32Array(4800);
-  samples.fill(0.25);
-  captureCtx.scriptNode.onaudioprocess({ inputBuffer: { getChannelData: () => samples } });
+  const firstEpoch = worklet.epoch;
+  worklet.emit(firstEpoch);
   const binaryUploads = () => ws.sent.filter((frame) => frame instanceof Uint8Array);
   assert.equal(binaryUploads().length, 1);
   assert.equal(binaryUploads()[0].byteLength, 3200);
 
   // 4) Server transitions to responding -> uplink muted during reply & playback, then auto follow-up turn
-  ws.emitJson({ type: "responding" });
+  ws.emitJson({ type: "responding", pauseInput: true });
   assert.equal(client.state, "responding");
-  captureCtx.scriptNode.onaudioprocess({ inputBuffer: { getChannelData: () => samples } });
+  assert.equal(worklet.epoch, null);
+  assert.deepEqual(JSON.parse(ws.sent.at(-1)), { type: "input_paused" });
+  worklet.emit(firstEpoch);
   assert.equal(binaryUploads().length, 1, "uplink must stay muted while responding");
 
   ws.emitBinary(float32ToPcm16Le(new Float32Array(2400)));
-  ws.emitJson({ type: "turn_complete", turnsRemaining: 3 });
+  ws.emitJson({ type: "turn_complete", turnsRemaining: 3, drainPlayback: true });
   assert.equal(client.playing, true);
+  assert.deepEqual(JSON.parse(ws.sent.at(-1)), { type: "input_paused" });
   contexts[0].startedSources[0].onended();
+  assert.deepEqual(JSON.parse(ws.sent.at(-1)), { type: "playback_drained" });
   assert.equal(client.state, "ready");
   assert.equal(client.handsFreeActive, true);
 
@@ -1518,7 +1570,9 @@ test("hands-free onLocalWake requires parked + handsfree opt-in with zero prewak
   const turnStarts = ws.sent.filter((m) => typeof m === "string" && JSON.parse(m).type === "turn_start");
   assert.equal(turnStarts.length, 2);
 
-  captureCtx.scriptNode.onaudioprocess({ inputBuffer: { getChannelData: () => samples } });
+  worklet.emit(firstEpoch);
+  assert.equal(binaryUploads().length, 1, "queued prior-turn PCM must stay out of the follow-up");
+  worklet.emit(worklet.epoch);
   assert.equal(binaryUploads().length, 2);
 
   // 5) Explicit stop tears down hands-free run, mic track, AudioContext, and WS cleanly
@@ -1558,6 +1612,29 @@ test("hands-free onLocalWake requires parked + handsfree opt-in with zero prewak
   assert.equal(client.state, "listening");
   client.stop();
   assert.equal(await retry, true);
+
+  for (const [code, reason, message, errorCode] of [
+    [1000, "inactivity_timeout", /closed after inactivity/, null],
+    [1011, "upstream_closed", /provider disconnected/, "upstream_closed"],
+    [1006, "private fixture data", /connection to the voice relay was lost/, "network_disconnected"],
+  ]) {
+    const wake = client.onLocalWake({});
+    await flushMicrotasks();
+    const socket = FakeWebSocket.instances.at(-1);
+    socket.open();
+    socket.emitJson({ type: "ready", mode: "handsfree" });
+    await flushMicrotasks();
+    assert.equal(client.state, "listening");
+    const priorErrorCount = errors.length;
+    socket.emitClose(code, reason);
+    assert.equal(await wake, errorCode === null);
+    assert.equal(client.handsFreeActive, false);
+    assert.equal(micTracks.at(-1).stopped, true);
+    assert.match(snapshots.at(-1).detail, message);
+    assert.doesNotMatch(snapshots.at(-1).detail, /private fixture data/);
+    assert.equal(errors.length, priorErrorCount + (errorCode ? 1 : 0));
+    if (errorCode) assert.equal(errors.at(-1).code, errorCode);
+  }
 
   client.dispose();
 });
