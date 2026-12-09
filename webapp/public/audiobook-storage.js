@@ -65,7 +65,7 @@ export function createAudiobookProgressStore({
   };
   const setRaw = (key, value) => {
     memory.set(key, String(value));
-    try { if (!storage) throw new Error("storage unavailable"); storage.setItem(key, String(value)); return true; }
+    try { if (!storage) throw new Error("storage unavailable"); storage.setItem(key, String(value)); dirty.delete(key); return true; }
     catch { dirty.add(key); markFailed(); return false; }
   };
   const storageFacade = Object.freeze({
