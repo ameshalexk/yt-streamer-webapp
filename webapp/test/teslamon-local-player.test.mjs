@@ -299,6 +299,28 @@ test('generic preview ranks grounded title or creator matches and rejects unrela
     'preview_no_relevant_results');
 });
 
+test('Gemini zero-match previews offer up to three eligible hits in search order, for taps only',async()=>{
+  const x=mk({results:[
+    {media_id:B,title:'Cloud Atlas',creator:'Example Studio',availability:'private'},
+    {media_id:A,title:'A Map of the Sky',creator:'Example Studio'},
+    {media_id:A,title:'Duplicate entry'},
+    {media_id:'video000003',title:'Reading the Stars'},
+    {media_id:'video000004',title:'A Guide to Nightfall'},
+    {media_id:'video000005',title:'Stargazing Basics'},
+  ]});
+  const args={query:'Cloud Atlas'};
+  const result=await x.player.resolvePreview({tool:'preview_search',args},{allowUnverifiedChoices:true});
+  assert.equal(result.status,'resolved');
+  assert.equal(result.autoPlay,false);
+  assert.equal(result.preview,null);
+  assert.equal(result.unverified,true);
+  assert.deepEqual(result.candidates.map(item=>item.media_id),[A,'video000003','video000004']);
+  assert.deepEqual(x.calls.map(call=>call.action),['get_player_state','search_media']);
+  const newest=await x.player.resolvePreview({tool:'preview_search',args:{...args,sort:'newest'}},
+    {allowUnverifiedChoices:true});
+  assert.equal(newest.code,'preview_no_relevant_results');
+});
+
 test('preview commit is pinned, revision guarded, signal guarded and does not fullscreen',async()=>{
   const x=mk({newestFirst:true,results:[{media_id:A,title:'MKBHD latest upload',creator:'MKBHD'}]});
   const opts={tool:'preview_search',args:{query:'MKBHD',sort:'newest'}};

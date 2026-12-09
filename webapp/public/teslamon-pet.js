@@ -1,13 +1,13 @@
-import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261209-aura-search';
+import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261209-aura-thumbnail-choices';
 import {interpretTeslaMon,parseTeslaMonVideoPreview} from './teslamon-intent.js?v=20261209-aura-search';
 import {createGeminiOwnerPlaybackRouter} from './teslamon-gemini-playback.js?v=20261209-aura-search';
 import {matchExplicitFullscreenIntent} from './teslamon-gemini-fullscreen.js';
 import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=6';
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
 import {parseTeslaMonVideoUrl} from './teslamon-video-url.js?v=20261105-universal1';
-import {createTeslaMonAura,createTeslaMonCommandPreviewView} from './teslamon-aura.js?v=20261208-aura-playback-feedback';
+import {createTeslaMonAura,createTeslaMonCommandPreviewView} from './teslamon-aura.js?v=20261209-aura-thumbnail-choices';
 import {createTeslaMonCloudWake} from './teslamon-cloud-wake.js?v=20261207-voice-mode1';
-import {createTeslaMonCommandPreview} from './teslamon-command-preview.js?v=20261205-alternate-matches';
+import {createTeslaMonCommandPreview} from './teslamon-command-preview.js?v=20261209-aura-thumbnail-choices';
 import {createTeslaMonAutoSend} from './teslamon-auto-send.js';
 import {createTeslaMonCapture} from './teslamon-capture.js?v=20261204-command-preview';
 import {
@@ -25,7 +25,7 @@ import {
   isAllowedGeminiFullscreenLocation,
   renderGeminiGroundingList,
   normalizeGeminiLiveCapabilities,
-} from './teslamon-gemini-live.js?v=20261209-aura-search';
+} from './teslamon-gemini-live.js?v=20261209-aura-lights-vault';
 import {createTeslaMonLocalStt} from './teslamon-local-stt.js?v=20261204-command-preview';
 import {bindTeslaMonCaptureButton} from './teslamon-capture-binding.js?v=20261208-aura-playback-feedback';
 import {createTeslaMonHandsFree} from './teslamon-handsfree.js?v=20261207-voice-mode1';
@@ -226,10 +226,24 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     geminiAction.hidden=!prompt;
     geminiActionCancel.disabled=geminiActionConfirm.disabled=!prompt;
     if(!prompt){geminiActionText.textContent='';return;}
-    const {label,command,brightnessPct}=prompt;
-    geminiActionText.textContent=command==='turn_off'?`Turn off ${label}?`
-      :command==='set_brightness'?`Set ${label} to ${brightnessPct}% brightness?`
-      :brightnessPct===null?`Turn on ${label}?`:`Turn on ${label} at ${brightnessPct}% brightness?`;
+    const {label,command,brightnessPct,rgbColor,colorTempKelvin,entityCount}=prompt;
+    const targetText=Number.isInteger(entityCount)&&entityCount>1?`${label} (${entityCount} lights)`:label;
+    const brightnessSuffix=brightnessPct===null||brightnessPct===undefined?'':` at ${brightnessPct}% brightness`;
+    if(command==='turn_off'){
+      geminiActionText.textContent=`Turn off ${targetText}?`;
+    }else if(command==='set_brightness'){
+      geminiActionText.textContent=`Set ${targetText} to ${brightnessPct}% brightness?`;
+    }else if(command==='set_color'&&Array.isArray(rgbColor)&&rgbColor.length===3){
+      geminiActionText.textContent=`Set ${targetText} to RGB(${rgbColor.join(', ')})${brightnessSuffix}?`;
+    }else if(command==='set_color_temp'&&Number.isInteger(colorTempKelvin)){
+      geminiActionText.textContent=`Set ${targetText} to ${colorTempKelvin}K${brightnessSuffix}?`;
+    }else if(Array.isArray(rgbColor)&&rgbColor.length===3){
+      geminiActionText.textContent=`Turn on ${targetText} to RGB(${rgbColor.join(', ')})${brightnessSuffix}?`;
+    }else if(Number.isInteger(colorTempKelvin)){
+      geminiActionText.textContent=`Turn on ${targetText} at ${colorTempKelvin}K${brightnessSuffix}?`;
+    }else{
+      geminiActionText.textContent=brightnessPct===null?`Turn on ${targetText}?`:`Turn on ${targetText} at ${brightnessPct}% brightness?`;
+    }
   }
   const geminiPlaybackConfirm=document.createElement('section');
   geminiPlaybackConfirm.id='tmGeminiPlaybackConfirm';
@@ -2292,14 +2306,14 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       showCommandRetry(attempt,'The lookup timed out. Try again.');
     });
     try{
-      const outcome=await resolveVideoPreview(attempt,intent,{detailed:true});
+      const outcome=await resolveVideoPreview(attempt,intent,{detailed:true,allowUnverifiedChoices:true});
       if(timedOut)return {status:'failed',code:'lookup_timeout'};
       return outcome;
     }finally{
       bridgeSignal?.removeEventListener?.('abort',onBridgeAbort);
     }
   }
-  async function resolveVideoPreview(attempt,intent,{detailed=false}={}){
+  async function resolveVideoPreview(attempt,intent,{detailed=false,allowUnverifiedChoices=false}={}){
     if(!commandCurrent(attempt))return detailed?{status:'cancelled',code:'cancelled'}:false;
     const {entry,signal}=attempt;
     if(entry!==null){
@@ -2311,6 +2325,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     const isCurrent=()=>commandCurrent(attempt);
     const result=await localPlayer.resolvePreview(intent,{
       signal,isCurrent,playbackRevision:attempt.playbackRevision,
+      allowUnverifiedChoices,
     });
     if(!isCurrent())return detailed?{status:'cancelled',code:'cancelled'}:false;
     if(result.status!=='resolved'){
@@ -2349,7 +2364,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         alternatesCount:alternates.length,
       };
     }
-    commandPreview.offerChoices(attempt,candidates,commitSelected,retry);
+    commandPreview.offerChoices(attempt,candidates,commitSelected,retry,{unverified:result.unverified});
     if(!detailed)return true;
     return {
       status:'choices_ready',

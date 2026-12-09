@@ -398,12 +398,24 @@ export function createTeslaMonCommandPreviewView({container}={}){
           const button=doc.createElement('button');
           button.type='button';button.className='tmcp-choice';
           button.setAttribute('aria-label',choiceCreator?`Play ${choiceTitle} by ${choiceCreator}`:`Play ${choiceTitle}`);
+          // Build the source from a YouTube ID at the point of use. Search
+          // metadata never supplies the image host, path, or attributes.
+          const id=choiceItem.media_id;
+          if(typeof id==='string'&&/^[A-Za-z0-9_-]{11}$/.test(id)){
+            button.classList.add('tmcp-choice-with-thumbnail');
+            const image=doc.createElement('img');
+            image.className='tmcp-thumbnail';image.alt='';image.referrerPolicy='no-referrer';
+            image.src=`https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
+            button.append(image);
+          }
+          const label=doc.createElement('span');label.className='tmcp-choice-label';
           const t=doc.createElement('strong');t.className='tmcp-title';t.textContent=choiceTitle;
-          button.append(t);
+          label.append(t);
           if(choiceCreator){
             const c=doc.createElement('span');c.className='tmcp-creator';c.textContent=choiceCreator;
-            button.append(c);
+            label.append(c);
           }
+          button.append(label);
           button.addEventListener('click',()=>{if(latest?.choices===nextChoices)choice?.onSelect?.();});
           return button;
         });

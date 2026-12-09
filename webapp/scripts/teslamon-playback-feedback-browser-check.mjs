@@ -1,6 +1,5 @@
 // Real Aura and Gemini Live client, with fixture-only wake, audio, socket and same-tab lookup.
 import assert from 'node:assert/strict';
-import http from 'node:http';
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -9,32 +8,31 @@ import {chromium} from 'playwright-core';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../public');
 const origin='https://stream.ameshalex.com';
 const socketPath='/api/teslamon/gemini-live';
+const choiceItems=[
+  {id:'example0001',title:'Starfall Harbor | Full Movie',channelTitle:'Harbor Films',
+    thumbnail:'https://images.invalid/injected.jpg',url:'https://videos.invalid/injected'},
+  {id:'example0002',title:'Star Fall Harbor | Full Movie',channelTitle:'Archive Studio',
+    thumbnail:'https://i.ytimg.com@images.invalid/injected.jpg',url:'https://videos.invalid/injected'},
+];
+const unavailable={id:'example0003',title:'Starfall Harbor',availability:'private',
+  thumbnail:'https://images.invalid/private.jpg'};
+const thumbnailUrls=choiceItems.map(({id})=>`https://i.ytimg.com/vi/${id}/mqdefault.jpg`);
+const fixtureImage='<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="teal"/></svg>';
 const contentTypes={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript',
   '.css':'text/css','.svg':'image/svg+xml','.json':'application/json'};
-const server=http.createServer(async(req,res)=>{
-  const url=new URL(req.url,'http://localhost');
-  const file=path.resolve(root,decodeURIComponent(url.pathname.slice(1)||'index.html'));
-  if(!file.startsWith(root+path.sep)){res.writeHead(403);res.end();return;}
-  try{
-    const body=await readFile(file);
-    res.writeHead(200,{'content-type':contentTypes[path.extname(file)]||'application/octet-stream'});
-    res.end(body);
-  }catch{res.writeHead(404);res.end();}
-});
-await new Promise((resolve,reject)=>{
-  server.once('error',reject);
-  server.listen(0,'127.0.0.1',resolve);
-});
-const local='http://127.0.0.1:'+server.address().port;
 let browser;
 try{
   browser=await chromium.launch({
     executablePath:process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     headless:true,
-    args:['--mute-audio','--disable-background-networking','--no-first-run'],
+    args:['--mute-audio','--disable-background-networking','--no-first-run',
+      '--host-resolver-rules=MAP * ~NOTFOUND'],
   });
   for(const ui of ['classic','new']){
-    for(const [width,height] of [[320,568],[375,812],[390,844],[430,932],[768,1024],[844,390]]){
+    for(const [width,height,choiceCase] of [
+      [320,568],[375,812],[390,844],[430,932],[768,1024],[844,390],
+      [320,568,'ambiguous'],[844,390,'unverified'],[390,844,'ineligible'],
+    ]){
       const context=await browser.newContext({viewport:{width,height},hasTouch:true,serviceWorkers:'block'});
       try{
         await context.addInitScript(()=>{
@@ -76,9 +74,18 @@ try{
         const capabilities={codexAvailable:true,geminiLiveAvailable:true,geminiCommandSttAvailable:true,
           geminiLiveToolsAvailable:privateTools,geminiLiveCapabilities:{playbackEnabled:true}};
         const session={mode:'handsfree',googleSearch:false,privateTools};
+        const query=choiceCase==='unverified'?'The Night the Tides Stopped':'Star Fall Harbor full movie';
+        const requests=[];
+        let finishLookup;
+        const searchResponse=new Promise(resolve=>{finishLookup=resolve;});
+        page.on('request',request=>requests.push(request.url()));
         await page.route('**/*',async route=>{
           const url=new URL(route.request().url());
+          if(thumbnailUrls.includes(url.href))return route.fulfill({contentType:'image/svg+xml',body:fixtureImage});
           if(url.origin!==origin)return route.abort();
+          if(choiceCase&&url.pathname==='/api/youtube/search'){
+            return route.fulfill({json:await searchResponse});
+          }
           if(url.pathname==='/api/teslamon/capabilities')return route.fulfill({json:capabilities});
           if(url.pathname===socketPath+'/session')return route.fulfill({json:{
             ...session,status:'ok',ticket:'x'.repeat(43),socketPath,subprotocol:'teslamon-gemini-live.v1',
@@ -96,13 +103,18 @@ try{
             }`,
           });
           if(url.pathname.startsWith('/api/'))return route.fulfill({json:[]});
-          const response=await route.fetch({url:local+url.pathname+url.search,maxRedirects:0});
-          await route.fulfill({response});
+          const file=path.resolve(root,decodeURIComponent(url.pathname.slice(1)||'index.html'));
+          if(!file.startsWith(root+path.sep))return route.fulfill({status:403});
+          const body=await readFile(file).catch(()=>null);
+          if(body===null)return route.fulfill({status:404});
+          return route.fulfill({contentType:contentTypes[path.extname(file)]||'application/octet-stream',body});
         });
-        const fixture=width===320||width===390||width===768?
-          {text:"Play MKBHD's latest video",query:'MKBHD',sort:'newest',
+        const fixture=choiceCase?
+          {text:'Play '+query,query,expected:choiceCase==='ineligible'?'no_results':'choices_ready'}:
+          width===320||width===390||width===768?
+          {text:"Play Example Studio's latest video",query:'Example Studio',sort:'newest',
             expected:privateTools?'confirmation_required':'candidate_ready'}:
-          {text:'Play Kalyanaraman, the Malayalam movie',query:'Kalyanaraman, the Malayalam movie',
+          {text:'Play the film Over the Dunes',query:'the film Over the Dunes',
             expected:width===844?'cancelled':width===430?'failed':'no_results'};
         let socket;
         const results=[];
@@ -120,10 +132,9 @@ try{
               ws.send(JSON.stringify({type:'listening',turnId:'fixture-turn'}));
               ws.send(JSON.stringify({type:'transcript',role:'user',turnId:'fixture-turn',text:fixture.text}));
               ws.send(JSON.stringify({type:'responding'}));
-              const {query,source}=fixture;
               ws.send(JSON.stringify({type:'playback_tool_request',callId:'fixture-call',turnId:'fixture-turn',
-                tool:'play_youtube_video',query,searchOnly:false,expiresAt:Date.now()+8_000,
-                ...(source?{source}:{})}));
+                tool:'play_youtube_video',query:fixture.query,searchOnly:false,expiresAt:Date.now()+8_000,
+                ...(fixture.sort?{sort:fixture.sort}:{})}));
             }
             if(msg.type==='playback_tool_result'){
               results.push(msg);
@@ -137,9 +148,19 @@ try{
         await mic.waitFor({state:'visible'});
         const dimensions=await mic.boundingBox();
         assert.ok(dimensions&&dimensions.width>=44&&dimensions.height>=44,'Aura mic touch target');
-        await page.evaluate(()=>{
+        await page.evaluate(choiceCase=>{
           window.__lookupCalls=0;
           window.__playCalls=0;
+          if(choiceCase){
+            window.__selections=[];
+            streamYoutubeSearchResult=async(item,queue,options)=>{
+              window.__selections.push({id:item.id,url:item.url,queue:queue.map(entry=>entry.id),
+                previewCommit:options.previewCommit,expectedRevision:options.expectedPlaybackRevision,
+                currentRevision:mediaSelectionEpoch});
+              return false; // Observe the pinned handoff without starting a player or contacting YouTube.
+            };
+            return;
+          }
           const state={playback_phase:'idle',media_id:'',mode:'native'};
           window.YTStreamerMediaAgent={
             get_player_state:()=>state,get_playback_revision:()=>1,
@@ -152,13 +173,17 @@ try{
               return {status:'completed',state};
             },
           };
-        });
+        },choiceCase);
         await mic.click();
         assert.ok(await page.evaluate(()=>window.__audioFixture.gestureResumes)>0,'parked gesture unlocks output');
+        const searchRequest=choiceCase&&page.waitForRequest(request=>new URL(request.url()).pathname==='/api/youtube/search');
         await page.evaluate(()=>window.__fixtureWake());
         const status=aura.locator('.ta-voice-status');
         if(!privateTools){
-          await page.waitForFunction(()=>window.__lookupCalls===1);
+          if(choiceCase){
+            const request=await searchRequest;
+            assert.equal(new URL(request.url()).searchParams.get('q'),query);
+          }else await page.waitForFunction(()=>window.__lookupCalls===1);
           assert.match(await status.innerText(),/Searching for a video/i);
         }else{
           const approval=aura.locator('#tmGeminiPlaybackApprove');
@@ -180,28 +205,65 @@ try{
           console.log(`PASS ${ui} ${width}×${height} cancelled lookup discarded`);
           continue;
         }
-        if(!privateTools){
+        if(choiceCase){
+          finishLookup({items:choiceCase==='ineligible'?[unavailable]:[unavailable,...choiceItems]});
+        }else if(!privateTools){
           const outcome=fixture.expected==='failed'?{status:'failed'}:{status:'completed',result:{newestFirst:true,results:
-            fixture.expected==='candidate_ready'?[{media_id:'newmkbhd001',title:'MKBHD Fixture Review',creator:'MKBHD'}]:[],
+            fixture.expected==='candidate_ready'?[{media_id:'example0004',title:'Fixture Review',creator:'Example Studio'}]:[],
           }};
           await page.evaluate(value=>window.__finishLookup(value),outcome);
         }
         await page.waitForFunction(expected=>{
           const message=document.querySelector('#tmAura .ta-voice-status')?.textContent||'';
           return new RegExp(expected,'i').test(message);
-        },{candidate_ready:'queued',no_results:'no matching video',failed:'couldn.t complete',
+        },{candidate_ready:'queued',choices_ready:'choose a video on screen',no_results:'no matching video',failed:'couldn.t complete',
           confirmation_required:'confirm on screen'}[fixture.expected]);
         await page.waitForFunction(count=>window.__audioFixture.cueStarts>=count,privateTools?1:2);
         const reply=await Promise.race([resultFrame,page.waitForTimeout(2_000).then(()=>null)]);
         assert.equal(reply?.status,fixture.expected,'same-turn result reaches the relay');
         assert.deepEqual(results.map(result=>result.status),[fixture.expected]);
+        if(choiceCase){
+          const preview=aura.locator('#tmAuraCommandPreview');
+          const choices=preview.locator('button.tmcp-choice');
+          if(choiceCase==='ineligible'){
+            assert.match(await preview.innerText(),/I found no playable videos/);
+            assert.equal(await choices.count(),0);
+            assert.deepEqual(await page.evaluate(()=>window.__selections),[]);
+          }else{
+            assert.equal(await choices.count(),2);
+            assert.equal(await preview.locator('.tmcp-countdown').isVisible(),false);
+            if(choiceCase==='unverified')assert.match(await preview.innerText(),/Unverified YouTube results/);
+            else assert.match(await preview.innerText(),/Choose a video to play/);
+            for(const [index,item] of choiceItems.entries()){
+              const button=choices.nth(index);
+              assert.equal(await button.getAttribute('aria-label'),`Play ${item.title} by ${item.channelTitle}`);
+              const image=button.locator('img');
+              assert.equal(await image.getAttribute('src'),thumbnailUrls[index]);
+              await page.waitForFunction(src=>[...document.images].some(img=>img.src===src&&img.naturalWidth>0),
+                thumbnailUrls[index]);
+              const box=await button.boundingBox();
+              assert.ok(box&&box.width>=44&&box.height>=44&&box.x>=0&&box.x+box.width<=width+1);
+              assert.ok(await image.isVisible());
+            }
+            await page.waitForTimeout(5_200);
+            assert.deepEqual(await page.evaluate(()=>window.__selections),[],'no playback after the normal countdown');
+            await choices.nth(1).locator('img').tap();
+            await page.waitForFunction(()=>window.__selections.length===1);
+            const [selected]=await page.evaluate(()=>window.__selections);
+            assert.deepEqual(selected,{id:'example0002',url:'https://www.youtube.com/watch?v=example0002',
+              queue:['example0002'],previewCommit:true,
+              expectedRevision:selected.currentRevision,currentRevision:selected.currentRevision});
+            assert.equal(typeof selected.currentRevision,'number');
+          }
+          assert.ok(!requests.some(url=>new URL(url).hostname.endsWith('.invalid')));
+          assert.ok(!requests.includes('https://i.ytimg.com/vi/example0003/mqdefault.jpg'));
+        }
         assert.equal(await page.evaluate(()=>window.__playCalls),0,'queued is not observed playing');
         socket?.close();
-        console.log(`PASS ${ui} ${width}×${height} ${fixture.expected} gesture, acknowledgment and outcome`);
+        console.log(`PASS ${ui} ${width}×${height} ${choiceCase||fixture.expected} gesture, acknowledgment and outcome`);
       }finally{await context.close();}
     }
   }
 }finally{
   await browser?.close();
-  await new Promise(resolve=>server.close(resolve));
 }

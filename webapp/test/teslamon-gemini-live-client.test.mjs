@@ -2072,6 +2072,49 @@ test("only validated current-turn private requests can send one exact confirm or
   assert.deepEqual(actionFrames(socket), [
     { type: "action_confirm", token: confirmToken }, { type: "action_cancel", token: cancelToken },
   ]);
+
+  // Full light controls: valid RGB, Kelvin, and verified room alias entityCount accepted; invalid/conflicting shapes rejected
+  for (const badOverrides of [
+    { command: "set_color" },
+    { command: "set_color", rgbColor: [256, 0, 0] },
+    { command: "set_color", rgbColor: [10, 20] },
+    { command: "set_color_temp" },
+    { command: "set_color_temp", colorTempKelvin: 500 },
+    { command: "set_color_temp", colorTempKelvin: 12000 },
+    { command: "turn_on", rgbColor: [255, 0, 0], colorTempKelvin: 3000 },
+    { command: "turn_off", rgbColor: [255, 0, 0] },
+    { command: "turn_off", colorTempKelvin: 2700 },
+    { command: "turn_on", entityCount: 1 },
+    { command: "turn_on", entityCount: 99 },
+  ]) {
+    f.request(socket, "0123456789_bad_light", badOverrides);
+  }
+  assert.equal(prompts.at(-1), null, "malformed color/temp/entityCount confirmation payloads must be rejected");
+
+  const rgbToken = "0123456789_rgb_tok";
+  f.request(socket, rgbToken, { command: "set_color", rgbColor: [255, 32, 0], brightnessPct: 75, entityCount: 2 });
+  assert.deepEqual(prompts.at(-1), {
+    label: "Fixture light",
+    command: "set_color",
+    brightnessPct: 75,
+    rgbColor: [255, 32, 0],
+    entityCount: 2,
+  });
+  assert.equal(client.answerActionConfirmation("confirm", prompts.at(-1), fixtureTrustedClick), true);
+
+  const tempToken = "0123456789_tmp_tok";
+  f.request(socket, tempToken, { command: "set_color_temp", colorTempKelvin: 2700 });
+  assert.deepEqual(prompts.at(-1), {
+    label: "Fixture light",
+    command: "set_color_temp",
+    brightnessPct: null,
+    colorTempKelvin: 2700,
+  });
+  assert.equal(client.answerActionConfirmation("cancel", prompts.at(-1), fixtureTrustedClick), true);
+  assert.deepEqual(actionFrames(socket).slice(-2), [
+    { type: "action_confirm", token: rgbToken },
+    { type: "action_cancel", token: tempToken },
+  ]);
 });
 
 test("confirmation becomes unusable on expiry, server cancellation, turn change, disarm or socket close", async t => {
