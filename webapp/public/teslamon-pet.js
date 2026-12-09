@@ -1,6 +1,6 @@
-import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261205-alternate-matches';
-import {interpretTeslaMon,parseTeslaMonVideoPreview} from './teslamon-intent.js?v=20261204-command-preview';
-import {createGeminiOwnerPlaybackRouter} from './teslamon-gemini-playback.js?v=20261208-gemini-youtube-tool';
+import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261209-aura-search';
+import {interpretTeslaMon,parseTeslaMonVideoPreview} from './teslamon-intent.js?v=20261209-aura-search';
+import {createGeminiOwnerPlaybackRouter} from './teslamon-gemini-playback.js?v=20261209-aura-search';
 import {matchExplicitFullscreenIntent} from './teslamon-gemini-fullscreen.js';
 import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=6';
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
@@ -25,7 +25,7 @@ import {
   isAllowedGeminiFullscreenLocation,
   renderGeminiGroundingList,
   normalizeGeminiLiveCapabilities,
-} from './teslamon-gemini-live.js?v=20261208-aura-playback-feedback';
+} from './teslamon-gemini-live.js?v=20261209-aura-search';
 import {createTeslaMonLocalStt} from './teslamon-local-stt.js?v=20261204-command-preview';
 import {bindTeslaMonCaptureButton} from './teslamon-capture-binding.js?v=20261208-aura-playback-feedback';
 import {createTeslaMonHandsFree} from './teslamon-handsfree.js?v=20261207-voice-mode1';

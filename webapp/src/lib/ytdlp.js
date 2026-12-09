@@ -1,4 +1,5 @@
 // Bounded yt-dlp adapter for metadata, stream resolution, and downloads.
+import { matchesVideoCreator } from "../../public/teslamon-video-search.js";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
@@ -236,49 +237,58 @@ function bestThumbnail(entry) {
   return thumbs.filter((thumb) => thumb?.url).sort((a, b) => ((b.width || 0) * (b.height || 0)) - ((a.width || 0) * (a.height || 0)))[0]?.url || entry.thumbnail || null;
 }
 
-export async function searchVideos(query, { limit = 20, signal } = {}) {
+function searchItems(info) {
+  const entries = Array.isArray(info?.entries) ? info.entries : [];
+  return entries.filter(entry => typeof entry?.id === "string" && /^[A-Za-z0-9_-]{11}$/.test(entry.id)).map(entry => {
+    const liveStatus = String(entry.live_status || "").toLowerCase();
+    const time = new Date(entry.timestamp * 1000);
+    const uploadDate = typeof entry.upload_date === "string" && entry.upload_date.match(/^(\d{4})(\d{2})(\d{2})$/);
+    const publishedAt = Number.isFinite(entry.timestamp) && Number.isFinite(time.getTime())
+      ? time.toISOString() : uploadDate ? uploadDate.slice(1).join("-") : null;
+    return {
+      id: entry.id, title: entry.title || entry.id,
+      url: entry.webpage_url || (typeof entry.url === "string" && entry.url.startsWith("http")
+        ? entry.url : `https://www.youtube.com/watch?v=${entry.id}`),
+      ...(typeof entry.availability === "string" ? { availability: entry.availability } : {}),
+      ...(entry.available === false ? { available: false } : {}),
+      ...(entry.playable === false ? { playable: false } : {}),
+      duration: entry.duration || null, thumbnail: bestThumbnail(entry),
+      channelTitle: entry.channel || entry.uploader || entry.channel_name || null,
+      channelHandle: entry.uploader_id || (typeof entry.uploader_url === "string"
+        ? entry.uploader_url.match(/^https:\/\/www\.youtube\.com\/(@[^/?#]+)\/?$/)?.[1] : null) || null, channelId: entry.channel_id || null,
+      publishedAt, viewCount: entry.view_count || null,
+      isLive: Boolean(entry.is_live) || liveStatus === "is_live", isUpcoming: liveStatus === "is_upcoming",
+    };
+  });
+}
+
+export async function searchVideos(query, { limit = 20, sort, signal } = {}) {
   const q = String(query || "").trim();
   if (!q) throw new Error("search query required");
   const count = Math.max(1, Math.min(50, parseInt(limit, 10) || 20));
-  const json = await capture(["-J", "--flat-playlist", "--no-warnings", `ytsearch${count}:${q}`], { timeoutMs: 90_000, signal });
-  const info = JSON.parse(json);
-  const entries = Array.isArray(info.entries) ? info.entries : [];
-  return { query: q, items: entries.filter((entry) => entry && entry.id).map((entry) => {
-    const url = entry.webpage_url || (entry.url && entry.url.startsWith("http") ? entry.url : `https://www.youtube.com/watch?v=${entry.id}`);
-    const liveStatus = String(entry.live_status || "").toLowerCase();
-    return { id: entry.id, title: entry.title || entry.id, url,
-      ...(typeof entry.availability === "string" ? { availability: entry.availability } : {}),
-      duration: entry.duration || null, thumbnail: bestThumbnail(entry), channelTitle: entry.uploader || entry.channel || entry.channel_name || null, publishedAt: entry.timestamp ? new Date(entry.timestamp * 1000).toISOString() : null, viewCount: entry.view_count || null, isLive: Boolean(entry.is_live) || liveStatus === "is_live", isUpcoming: liveStatus === "is_upcoming" };
-  }) };
-}
+  const options = { timeoutMs: 90_000, signal };
+  const flat = ["-J", "--flat-playlist", "--no-warnings"];
+  const discoveryCount = sort === "newest" ? Math.max(20, count) : count;
+  const items = searchItems(JSON.parse(await capture([...flat, `ytsearch${discoveryCount}:${q}`], options)));
+  if (sort !== "newest") return { query: q, items };
 
-// The MKBHD upload tab is ordered newest first. Keep the channel URL fixed
-// rather than accepting a browser-provided arbitrary playlist or URL.
-export async function latestChannelVideos(channel, { limit = 8, signal } = {}) {
-  if(channel !== 'mkbhd') throw new Error('unsupported latest-video channel');
-  const count = Math.max(1, Math.min(10, parseInt(limit, 10) || 8));
-  const json = await capture(['-J', '--flat-playlist', '--no-warnings',
-    '--playlist-end', String(count), 'https://www.youtube.com/@mkbhd/videos'],
-  { timeoutMs: 90_000, signal });
-  return formatLatestMkbhdVideos(JSON.parse(json), count);
-}
-
-export function formatLatestMkbhdVideos(info, count = 8) {
-  const entries = Array.isArray(info?.entries) ? info.entries : [];
-  return { query: 'latest MKBHD uploads', items: entries.filter(entry =>
-    entry && /^[A-Za-z0-9_-]{11}$/.test(entry.id || '')).slice(0, count).map(entry => ({
-    id: entry.id,
-    title: entry.title || entry.id,
-    url: 'https://www.youtube.com/watch?v=' + entry.id,
-    duration: Number.isFinite(entry.duration) ? entry.duration : null,
-    thumbnail: bestThumbnail(entry),
-    channelTitle: 'Marques Brownlee',
-    ...(typeof entry.availability === 'string' ? {availability: entry.availability} : {}),
-    publishedAt: entry.timestamp ? new Date(entry.timestamp * 1000).toISOString() : null,
-    viewCount: entry.view_count || null,
-    isLive: Boolean(entry.is_live),
-    isUpcoming: String(entry.live_status || '').toLowerCase() === 'is_upcoming'
-  })) };
+  // A name in a video title is never evidence of channel ownership. Discover
+  // the channel from YouTube metadata and expand only one validated YouTube ID.
+  const matches = items.filter(item => matchesVideoCreator(q, item.channelTitle, item.channelHandle));
+  if (!matches.length) return { query: q, items: items.slice(0, count) };
+  const channel = matches[0];
+  if (!/^UC[A-Za-z0-9_-]{22}$/.test(channel.channelId || "") ||
+      matches.some(item => item.channelId !== channel.channelId)) {
+    return { query: q, items: matches.slice(0, count) };
+  }
+  const feed = await capture([...flat, "--playlist-end", String(count),
+    `https://www.youtube.com/channel/${channel.channelId}/videos`], options);
+  const uploads = searchItems(JSON.parse(feed))
+    .filter(item => !item.channelId || item.channelId === channel.channelId)
+    .map(item => ({ ...item, channelId: channel.channelId,
+      channelTitle: item.channelTitle || channel.channelTitle,
+      channelHandle: item.channelHandle || channel.channelHandle }));
+  return { query: q, items: uploads, newestFirst: true };
 }
 
 export function selectedStreamInfo(info) {

@@ -105,7 +105,7 @@ test('ordinary and preview searches do not cancel or populate each other', async
   const { agent, playCalls } = fixture(url => url.includes('q=ordinary') ? ordinary.promise : preview.promise);
   const first = agent.execute('search_media', { query: 'ordinary' });
   const second = agent.execute('search_media', { query: 'preview' }, { intentOwner: 'preview' });
-  preview.resolve({ items: [item('preview0001', 'Preview')] });
+  preview.resolve({ items: [item('preview0001', 'Preview', {url:'https://example.test/not-the-video'})] });
   const offered = await second;
   ordinary.resolve({ items: [item('ordinary001', 'Ordinary')] });
   assert.equal((await first).status, 'completed');
@@ -115,4 +115,5 @@ test('ordinary and preview searches do not cancel or populate each other', async
     intentOwner: 'preview', previewPin: offered.result.results[0].adapterPin,
   })).status, 'accepted');
   assert.deepEqual(playCalls.map(call => call.item.id), ['ordinary001', 'preview0001']);
+  assert.equal(playCalls[1].item.url, 'https://www.youtube.com/watch?v=preview0001');
 });

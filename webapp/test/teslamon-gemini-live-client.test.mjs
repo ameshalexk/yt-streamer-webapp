@@ -2201,7 +2201,7 @@ for (const [model, thinkingLevel] of [
         // Tool request while PTT still listening is ignored
         ws.emitJson({
           type: "playback_tool_request", callId: "c_early", turnId: "t_1_tool", tool: "play_youtube_video",
-          query: "MKBHD latest videos", source: "latest_mkbhd", searchOnly: false, expiresAt: currentTime + 10_000,
+          query: "MKBHD", sort: "newest", searchOnly: false, expiresAt: currentTime + 10_000,
         });
         await flushMicrotasks();
         assert.equal(toolCalls.length, 0);
@@ -2216,7 +2216,7 @@ for (const [model, thinkingLevel] of [
       // Wrong turnId & bad tool name are rejected
       ws.emitJson({
         type: "playback_tool_request", callId: "c_wrong_turn", turnId: "t_0_wrong", tool: "play_youtube_video",
-        query: "MKBHD latest videos", source: "latest_mkbhd", searchOnly: false, expiresAt: currentTime + 10_000,
+        query: "MKBHD", sort: "newest", searchOnly: false, expiresAt: currentTime + 10_000,
       });
       ws.emitJson({
         type: "playback_tool_request", callId: "c_wrong_tool", turnId: "t_1_tool", tool: "open_url",
@@ -2229,7 +2229,7 @@ for (const [model, thinkingLevel] of [
       ws.emitJson({ type: "transcript", role: "user", turnId: "t_1_tool", text: "Play MKBHD's latest video" });
       ws.emitJson({
         type: "playback_tool_request", callId: "c_ok_1", turnId: "t_1_tool", tool: "play_youtube_video",
-        query: "MKBHD latest videos", source: "latest_mkbhd", searchOnly: false, expiresAt: currentTime + 10_000,
+        query: "MKBHD", sort: "newest", searchOnly: false, expiresAt: currentTime + 10_000,
       });
       assert.equal(client.playbackFeedback, "Searching for a video…");
       assert.ok(playbackSpeechPcm24k("acknowledge").byteLength > 48_000, "acknowledgment is spoken audio, not a short chime");
@@ -2237,8 +2237,8 @@ for (const [model, thinkingLevel] of [
       await flushMicrotasks();
       assert.equal(toolCalls.length, 1);
       assert.equal(client.playbackRetry, "");
-      assert.equal(toolCalls[0].query, "MKBHD latest videos");
-      assert.equal(toolCalls[0].source, "latest_mkbhd");
+      assert.equal(toolCalls[0].query, "MKBHD");
+      assert.equal(toolCalls[0].sort, "newest");
       assert.deepEqual(toolResults(ws), []);
       resolveLookup(queuedToolReply);
       await flushMicrotasks();
@@ -2257,7 +2257,7 @@ for (const [model, thinkingLevel] of [
       // Duplicate callId is rejected
       ws.emitJson({
         type: "playback_tool_request", callId: "c_ok_1", turnId: "t_1_tool", tool: "play_youtube_video",
-        query: "MKBHD latest videos", source: "latest_mkbhd", searchOnly: false, expiresAt: currentTime + 10_000,
+        query: "MKBHD", sort: "newest", searchOnly: false, expiresAt: currentTime + 10_000,
       });
       await flushMicrotasks();
       assert.equal(toolCalls.length, 1);

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { commonArgs, selectedStreamInfo, STREAM_SELECTION_PRINT_TEMPLATE, formatLatestMkbhdVideos, latestChannelVideos } from "../src/lib/ytdlp.js";
+import { commonArgs, selectedStreamInfo, STREAM_SELECTION_PRINT_TEMPLATE } from "../src/lib/ytdlp.js";
 
 test("shared yt-dlp arguments select the explicit Node challenge runtime", () => {
   assert.deepEqual(commonArgs(["-J"]), ["--ignore-config", "--js-runtimes", process.env.YTDLP_JS_RUNTIME || "node", "-J"]);
@@ -67,16 +67,4 @@ test("YouTube stream selection uses the larger bounded capture limit", () => {
   const selection = source.match(/async function resolveFormatSelection\([\s\S]*?\n\}/)?.[0] || "";
   assert.match(selection, /maxOutputBytes: MAX_CAPTURE_BYTES/);
   assert.doesNotMatch(selection, /256 \* 1024/);
-});
-
-test("latest MKBHD catalog preserves newest-first upload order and rejects invalid IDs", async () => {
-  const result = formatLatestMkbhdVideos({entries:[
-    {id:"ESABTN4VtrA",title:"Newest upload",duration:100},
-    {id:"scwlR0QHGOk",title:"Older upload",duration:200},
-    {id:"not an id",title:"Invalid"},
-  ]},8);
-  assert.deepEqual(result.items.map(item => item.id),["ESABTN4VtrA","scwlR0QHGOk"]);
-  assert.equal(result.items[0].url,"https://www.youtube.com/watch?v=ESABTN4VtrA");
-  assert.equal(result.items[0].channelTitle,"Marques Brownlee");
-  await assert.rejects(latestChannelVideos("other"),/unsupported/);
 });

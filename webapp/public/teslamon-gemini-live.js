@@ -1719,11 +1719,11 @@ export function createTeslaMonGeminiLiveClient({
         seenPlaybackCallIds.has(msg.callId) || seenPlaybackCallIds.size >= 128 ||
         typeof msg.query !== 'string' || msg.query.length < 2 || msg.query.length > 120 ||
         typeof msg.searchOnly !== 'boolean' || !Number.isSafeInteger(msg.expiresAt)) return;
-    const hasSource = Object.hasOwn(msg, 'source');
+    const hasSort = Object.hasOwn(msg, 'sort');
     const keys = Object.keys(msg);
-    if (keys.length !== PLAYBACK_REQUEST_FIELDS.length + Number(hasSource) ||
+    if (keys.length !== PLAYBACK_REQUEST_FIELDS.length + Number(hasSort) ||
         !PLAYBACK_REQUEST_FIELDS.every(key => Object.hasOwn(msg, key)) ||
-        (hasSource && msg.source !== 'latest_mkbhd')) return;
+        (hasSort && msg.sort !== 'newest')) return;
 
     const currentNow = Number(now());
     const expiresAt = Math.min(msg.expiresAt, activeSessionExpiresAt);
@@ -1792,7 +1792,7 @@ export function createTeslaMonGeminiLiveClient({
         accessExpiresAt: activeSessionExpiresAt,
         query: msg.query,
         searchOnly: msg.searchOnly,
-        source: hasSource ? msg.source : null,
+        ...(hasSort ? {sort: msg.sort} : {}),
         privateTools: activePrivateTools,
         expiresAt,
         signal: controller?.signal,

@@ -409,12 +409,13 @@ test("server entrypoint preserves deferred hands-free playback, cancels stale ca
     assert.equal(bridge.turnId, turnId);
     assert.equal(bridge.callId, id);
     assert.equal(bridge.query, normalizedQuery);
+    assert.equal(bridge.sort, sort);
     return { turnId, callId: id };
   };
 
   const latest = {
     id: "latest", transcript: "Play MKBHD's latest video", query: "MKBHD", sort: "newest",
-    normalizedQuery: "MKBHD latest videos",
+    normalizedQuery: "MKBHD",
   };
   const movie = {
     id: "movie", transcript: "Play Kalyanaraman, the Malayalam movie", query: "Kalyanaraman, the Malayalam movie",
@@ -1194,19 +1195,19 @@ test("full push-to-talk round-trip streams 16 kHz PCM16LE up, plays 24 kHz PCM16
 test("playback tool validation, owner authorization, and sanitized result checks enforce strict bounds", () => {
   assert.deepEqual(
     validatePlaybackToolCallArgs({ query: "MKBHD", mode: "play", sort: "newest" }),
-    { ok: true, query: "MKBHD latest videos", source: "latest_mkbhd", searchOnly: false },
+    { ok: true, query: "MKBHD", sort: "newest", searchOnly: false },
   );
   assert.deepEqual(
     validatePlaybackToolCallArgs({ query: "Marques Brownlee newest upload", mode: "play" }),
-    { ok: true, query: "MKBHD latest videos", source: "latest_mkbhd", searchOnly: false },
+    { ok: true, query: "Marques Brownlee", sort: "newest", searchOnly: false },
   );
   assert.deepEqual(
     validatePlaybackToolCallArgs({ query: "Malayalam comedy", mode: "search" }),
-    { ok: true, query: "Malayalam comedy", source: null, searchOnly: true },
+    { ok: true, query: "Malayalam comedy", searchOnly: true },
   );
   assert.deepEqual(
     validatePlaybackToolCallArgs({ query: "नया हिंदी गाना" }),
-    { ok: true, query: "नया हिंदी गाना", source: null, searchOnly: false },
+    { ok: true, query: "नया हिंदी गाना", searchOnly: false },
   );
 
   for (const bad of [
@@ -1350,8 +1351,8 @@ test("signed playback tool runs one direct Gemini Live function path across 3.8,
     assert.equal(toolReq.callId, "call_mkbhd_1");
     assert.equal(toolReq.turnId, fx.turnId);
     assert.equal(toolReq.tool, TESLAMON_GEMINI_LIVE_PLAYBACK_TOOL_NAME);
-    assert.equal(toolReq.query, "MKBHD latest videos");
-    assert.equal(toolReq.source, "latest_mkbhd");
+    assert.equal(toolReq.query, "MKBHD");
+    assert.equal(toolReq.sort, "newest");
     assert.equal(toolReq.searchOnly, false);
 
     // Client executes same-tab search/preview and sends sanitized candidate_ready (not playing!)

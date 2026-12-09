@@ -152,13 +152,13 @@
       const previewSearch = options.intentOwner === "preview";
       const lane = previewSearch ? "preview" : "ordinary";
       const requestId = ++searchRequestIds[lane];
-      const latestMkbhd = args.source === "latest_mkbhd";
+      const sort = args.sort === "newest" ? "&sort=newest" : "";
       const searchEpoch = typeof mediaSelectionEpoch === "number" ? mediaSelectionEpoch : null;
-      const data = await api.get(latestMkbhd
-        ? `/api/youtube/latest-channel?channel=mkbhd&limit=${limit}`
-        : `/api/youtube/search?q=${encodeURIComponent(query)}&limit=${limit}`, { signal: options.signal });
+      const data = await api.get(`/api/youtube/search?q=${encodeURIComponent(query)}&limit=${limit}${sort}`,
+        { signal: options.signal });
       if (!current(options) || requestId !== searchRequestIds[lane] || (searchEpoch !== null && searchEpoch !== mediaSelectionEpoch)) return cancelled();
-      const entries = (data.items || []).slice(0, limit).filter((item) => /^[A-Za-z0-9_-]{11}$/.test(item.id || ""));
+      const entries = Array.isArray(data?.items) ? data.items.slice(0, limit).filter(item =>
+        typeof item?.id === "string" && /^[A-Za-z0-9_-]{11}$/.test(item.id)) : [];
       if (!previewSearch) {
         results.clear();
         entries.forEach((item) => results.set(item.id, item));
@@ -166,17 +166,20 @@
       }
       const publicResults = entries.map((item) => {
         const adapterPin = {};
-        adapterPins.set(adapterPin, item);
+        adapterPins.set(adapterPin, previewSearch
+          ? { ...item, url: `https://www.youtube.com/watch?v=${item.id}` } : item);
         return {
           media_id: item.id, title: String(item.title || "").slice(0, 160),
           creator: String(item.channelTitle || "").slice(0, 100),
+          creator_handle: String(item.channelHandle || "").slice(0, 100),
+          creator_id: item.channelId || null, published_at: item.publishedAt || null,
           duration_seconds: Number.isFinite(item.duration) ? item.duration : null,
           is_upcoming: Boolean(item.isUpcoming), is_live: Boolean(item.isLive),
           available: item.available !== false, playable: item.playable !== false,
           availability: String(item.availability || ""), adapterPin,
         };
       });
-      return { status: "completed", result: { results: publicResults } };
+      return { status: "completed", result: { results: publicResults, ...(sort && data?.newestFirst === true ? { newestFirst: true } : {}) } };
     }
     if (action === "play_media") {
       if (!current(options)) return cancelled();

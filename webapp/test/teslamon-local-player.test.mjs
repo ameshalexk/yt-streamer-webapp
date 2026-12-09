@@ -9,7 +9,7 @@ const mk=(initial={})=>{
     get_player_state:()=>({playback_phase:phase,media_id:media,fullscreen_kind:fullscreen}),
     execute:async(action,args)=>{
       calls.push({action,args});
-      if(action==='search_media')return {status:'completed',result:{results}};
+      if(action==='search_media')return {status:'completed',result:{results,newestFirst:initial.newestFirst===true}};
       if(action==='play_media'){media=args.media_id;phase=initial.buffer?'buffering':'playing';return {status:'accepted'};}
       if(action==='pause'){phase='paused';return {status:'completed'};}
       if(action==='resume'){phase='playing';return {status:'completed'};}
@@ -189,10 +189,10 @@ test('latest MKBHD voice request uses channel upload ordering',async()=>{
   const x=mk();
   await x.player.run({tool:'search_and_play',args:{query:'Play the latest MKBHD video'}});
   assert.equal(x.calls[0].action,'search_media');
-  assert.equal(x.calls[0].args.source,'latest_mkbhd');
+  assert.equal(x.calls[0].args.sort,'newest');
   const normal=mk();
   await normal.player.run({tool:'search_and_play',args:{query:'MKBHD video'}});
-  assert.equal(normal.calls[0].args.source,undefined);
+  assert.equal(normal.calls[0].args.sort,undefined);
 });
 
 test('post-selection observation confirms advancing rendered frames, not accepted alone',async()=>{
@@ -273,14 +273,14 @@ test('preview confirmation requires two real MJPEG frame samples across the init
   assert.equal(elapsed,13_000);
 });
 
-test('preview resolves the first eligible item in the fixed MKBHD feed without playback',async()=>{
-  const x=mk({results:[
-    {media_id:'invalid',title:'Bad',creator:'Marques Brownlee'},
+test('preview resolves the first eligible item in the verified creator feed without playback',async()=>{
+  const x=mk({newestFirst:true,results:[
+    {media_id:'invalid',title:'Bad',creator:'Marques Brownlee',creator_handle:'@mkbhd'},
     {media_id:A,title:'Latest upload',creator:'MKBHD'},
     {media_id:B,title:'Unrelated',creator:'Other'}
   ]});
   const resolved=await x.player.resolvePreview({tool:'preview_search',args:{
-    query:'MKBHD latest videos',source:'latest_mkbhd'}},{playbackRevision:19});
+    query:'MKBHD',sort:'newest'}},{playbackRevision:19});
   assert.equal(resolved.status,'resolved');
   assert.equal(resolved.preview.media_id,A);
   assert.equal(resolved.preview.playbackRevision,19);
@@ -300,8 +300,8 @@ test('generic preview ranks grounded title or creator matches and rejects unrela
 });
 
 test('preview commit is pinned, revision guarded, signal guarded and does not fullscreen',async()=>{
-  const x=mk({results:[{media_id:A,title:'MKBHD latest upload',creator:'MKBHD'}]});
-  const opts={tool:'preview_search',args:{query:'MKBHD latest videos',source:'latest_mkbhd'}};
+  const x=mk({newestFirst:true,results:[{media_id:A,title:'MKBHD latest upload',creator:'MKBHD'}]});
+  const opts={tool:'preview_search',args:{query:'MKBHD',sort:'newest'}};
   const resolved=await x.player.resolvePreview(opts,{playbackRevision:7});
   const stale=await x.player.commitPreview(resolved.preview,{expectedPlaybackRevision:8});
   assert.equal(stale.code,'playback_changed_since_preview');
@@ -349,8 +349,8 @@ test('preview distinguishes unavailable search and unsupported feed metadata',as
   assert.equal((await unavailable.resolvePreview({tool:'preview_search',args:{query:'latest space videos'}})).code,
     'preview_search_unavailable');
   const wrongFeed=mk({results:[{media_id:A,title:'Latest upload',creator:'Somebody Else'}]});
-  assert.equal((await wrongFeed.player.resolvePreview({tool:'preview_search',args:{query:'MKBHD latest videos',
-    source:'latest_mkbhd'}})).code,'preview_no_relevant_results');
+  assert.equal((await wrongFeed.player.resolvePreview({tool:'preview_search',args:{query:'MKBHD',
+    sort:'newest'}})).code,'preview_no_relevant_results');
 });
 
 
@@ -396,12 +396,12 @@ test('Codex-planned video requests never bypass candidate selection',async()=>{
 
 test('explicit latest-MKBHD request selects newest catalog entry without Codex',async()=>{
   let selectorCalls=0;
-  const x=mk({results:[{media_id:A,title:'This Week in Tech - latest upload',creator:'Marques Brownlee'}],
+  const x=mk({newestFirst:true,results:[{media_id:A,title:'This Week in Tech - latest upload',creator:'Marques Brownlee',creator_handle:'@mkbhd'}],
     selectCandidate:async()=>{selectorCalls++;return {status:'unavailable'};}});
   const response=await x.player.run({tool:'search_and_play',args:{query:'latest MKBHD video'}},
     {originalRequest:'play latest MKBHD video',explicitLocalPlay:true});
   assert.equal(response.status,'observed');
-  assert.equal(x.calls[0].args.source,'latest_mkbhd');
+  assert.equal(x.calls[0].args.sort,'newest');
   assert.equal(x.calls[1].args.media_id,A);
   assert.equal(selectorCalls,0);
 });
@@ -444,11 +444,11 @@ test('optional direct frame getter failure preserves confirmed accepted playback
 test('latest topic requires both creator and topic, and filters upcoming, unavailable and placeholder hits',async()=>{
   const x=mk({results:[
     {media_id:A,title:'A phone review',creator:'MKBHD'},
-    {media_id:B,title:'AirPods Max first look',creator:'Marques Brownlee',is_upcoming:true},
+    {media_id:B,title:'AirPods Max first look',creator:'Marques Brownlee',creator_handle:'@mkbhd',is_upcoming:true},
     {media_id:'notallowed1',title:'AirPods test',creator:'MKBHD',available:false},
     {media_id:'unplayable1',title:'AirPods review',creator:'MKBHD',playable:false},
     {media_id:'noheadline1',title:'noheadline1',creator:'MKBHD'},
-    {media_id:'airpodsmax1',title:'Should You Buy AirPods Max?',creator:'Marques Brownlee'}
+    {media_id:'airpodsmax1',title:'Should You Buy AirPods Max?',creator:'Marques Brownlee',creator_handle:'@mkbhd'}
   ]});
   const result=await x.player.resolvePreview({tool:'preview_search',args:{query:'MKBHD AirPods'}});
   assert.equal(result.status,'resolved');
@@ -466,13 +466,13 @@ test('latest MKBHD preview preserves feed order up to 3 eligible items and pins 
   const facade={
     execute:async(action,args,options)=>{
       if(action==='get_player_state')return {status:'completed',state:{media_id:'',playback_phase:'idle',current_time:0}};
-      if(action==='search_media')return {status:'completed',result:{results:[
+      if(action==='search_media')return {status:'completed',result:{newestFirst:true,results:[
         {media_id:'unavail0001',title:'[Video unavailable]',creator:'MKBHD'},
         {media_id:'otherchan01',title:'Newest upload',creator:'Other Channel'},
-        {media_id:'mkbhd000001',title:'Newest MKBHD upload',creator:'Marques Brownlee',adapterPin:pin1},
+        {media_id:'mkbhd000001',title:'Newest MKBHD upload',creator:'Marques Brownlee',creator_handle:'@mkbhd',adapterPin:pin1},
         {media_id:'mkbhd000001',title:'Duplicate MKBHD upload',creator:'MKBHD',adapterPin:{dup:true}},
         {media_id:'mkbhd000002',title:'Second MKBHD upload',creator:'MKBHD',adapterPin:pin2},
-        {media_id:'mkbhd000003',title:'Third MKBHD upload',creator:'Marques Brownlee',adapterPin:pin3},
+        {media_id:'mkbhd000003',title:'Third MKBHD upload',creator:'Marques Brownlee',creator_handle:'@mkbhd',adapterPin:pin3},
         {media_id:'mkbhd000004',title:'Fourth MKBHD upload',creator:'MKBHD',adapterPin:pin4},
       ]}};
       if(action==='play_media'){playCalls.push({args,options});return {status:'accepted'};}
@@ -480,7 +480,7 @@ test('latest MKBHD preview preserves feed order up to 3 eligible items and pins 
     }
   };
   const player=createTeslaMonLocalPlayer({getPlayer:()=>facade});
-  const resolved=await player.resolvePreview({tool:'preview_search',args:{query:'MKBHD latest videos',source:'latest_mkbhd'}},{playbackRevision:11});
+  const resolved=await player.resolvePreview({tool:'preview_search',args:{query:'MKBHD',sort:'newest'}},{playbackRevision:11});
   assert.equal(resolved.status,'resolved');
   assert.equal(resolved.autoPlay,true);
   assert.equal(resolved.preview.media_id,'mkbhd000001');
@@ -524,7 +524,7 @@ test('generic ambiguous top tie never auto-selects and caps grounded choices at 
         {media_id:'unrelated01',title:'Phone review',creator:'MKBHD'},
         {media_id:'blocked0001',title:'AirPods Max',creator:'MKBHD',availability:'private'},
         {media_id:'airpods0001',title:'AirPods Max Review',creator:'MKBHD',adapterPin:pin1},
-        {media_id:'airpods0002',title:'AirPods Pro 2 Review',creator:'Marques Brownlee',adapterPin:pin2},
+        {media_id:'airpods0002',title:'AirPods Pro 2 Review',creator:'Marques Brownlee',creator_handle:'@mkbhd',adapterPin:pin2},
         {media_id:'airpods0003',title:'AirPods 4 First Look',creator:'MKBHD',adapterPin:pin3},
         {media_id:'airpods0004',title:'AirPods 3 Impressions',creator:'MKBHD'},
       ]}};
@@ -551,4 +551,25 @@ test('generic ambiguous top tie never auto-selects and caps grounded choices at 
   assert.equal(playCalls[0].options.previewPin,pin3);
   assert.equal((await player.commitPreview(fresh.candidates[0],{expectedPlaybackRevision:5})).code,'invalid_preview_selection');
   assert.equal(playCalls.length,1);
+});
+
+test('newest without a verified upload feed shows dated choices without a default',async()=>{
+  const x=mk({results:[
+    {media_id:A,title:'Old clip',creator:'Café Lumière',creator_id:'UC'+'a'.repeat(22),published_at:'2024-11-01'},
+    {media_id:B,title:'Fresh clip',creator:'Café Lumière',creator_id:'UC'+'b'.repeat(22),published_at:'2025-05-01'},
+    {media_id:'unrelated01',title:'Café Lumière latest video',creator:'Fan account',published_at:'2025-06-01'}
+  ]});
+  const result=await x.player.resolvePreview({tool:'preview_search',args:{query:'Café Lumière',sort:'newest'}});
+  assert.equal(result.autoPlay,false);
+  assert.equal(result.preview,null);
+  assert.deepEqual(result.candidates.map(item=>item.media_id),[B,A]);
+  assert.deepEqual(x.calls.map(call=>call.action),['get_player_state','search_media']);
+});
+
+test('legacy play does not select a topical latest result without user choice',async()=>{
+  const x=mk({results:[{media_id:A,title:'Hand plane restoration',creator:'Wood Shop'}]});
+  const result=await x.player.run({tool:'search_and_play',args:{query:'latest hand plane restoration'}},
+    {explicitLocalPlay:true});
+  assert.equal(result.code,'candidate_selection_ambiguous');
+  assert.deepEqual(x.calls.map(call=>call.action),['search_media']);
 });
