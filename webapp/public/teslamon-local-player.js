@@ -164,7 +164,7 @@ export function createTeslaMonLocalPlayer({
       return fail('player_state_unavailable','uncertain');
     return stateResult(result.state);
   }
-  async function resolvePreview(intent,{signal,isCurrent=()=>true,playbackRevision}={}){
+  async function resolvePreview(intent,{signal,isCurrent=()=>true,playbackRevision,allowUnverifiedChoices=false}={}){
     if(!plain(intent)||intent.tool!==PREVIEW_ACTION||!plain(intent.args)||
        Object.keys(intent.args).some(k=>!['query','sort'].includes(k))||
        typeof intent.args.query!=='string'||intent.args.query.trim().length<2||
@@ -197,7 +197,8 @@ export function createTeslaMonLocalPlayer({
       const {items,autoPlay}=rankVideoCandidates(intent.args.query,candidates,{
         sort:intent.args.sort,newestFirst:found.result.newestFirst===true
       });
-      const ranked=items.slice(0,PREVIEW_MAX_CANDIDATES);
+      const unverified=allowUnverifiedChoices&&intent.args.sort!=='newest'&&items.length===0;
+      const ranked=(unverified?candidates:items).slice(0,PREVIEW_MAX_CANDIDATES);
       if(!ranked.length)return fail('preview_no_relevant_results');
       const query=intent.args.query.trim();
       const group={committed:false,items:[]};
@@ -209,7 +210,8 @@ export function createTeslaMonLocalPlayer({
         group.items.push(preview);
         return preview;
       }));
-      return {status:'resolved',autoPlay,preview:autoPlay?pinnedCandidates[0]:null,candidates:pinnedCandidates};
+      return {status:'resolved',autoPlay,preview:autoPlay?pinnedCandidates[0]:null,
+        candidates:pinnedCandidates,unverified};
     }catch{return fail('preview_resolution_uncertain','uncertain');}
   }
   async function commitPreview(preview,{signal,isCurrent=()=>true,expectedPlaybackRevision}={}){

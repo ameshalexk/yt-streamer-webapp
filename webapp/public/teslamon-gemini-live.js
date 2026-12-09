@@ -813,7 +813,7 @@ export function createPcm24kPlayer({
 function describePlaybackResult(result) {
   switch (result.status) {
     case 'candidate_ready': return 'Video queued. Use the countdown or choose another match.';
-    case 'choices_ready': return 'Choose a matching video.';
+    case 'choices_ready': return 'Choose a video on screen.';
     case 'confirmation_required': return 'Confirm on screen to search for the video.';
     case 'needs_user_gesture': return 'Tap on screen to play the video.';
     case 'playing': return 'Video playback started.';
