@@ -90,6 +90,11 @@ const ACTION_CONFIRM_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 const DEFAULT_ORIGIN = "https://stream.ameshalex.com";
 const TICKET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const CALL_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
+const GEMINI_FUNCTION_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const OBSIDIAN_READ_ALIASES = new Set(["list_notes", "search_notes", "read_note", "list_obsidian_notes"]);
+const isObsidianTool = (name) =>
+  name === TESLAMON_GEMINI_TOOL_NAMES.SEARCH_OBSIDIAN_NOTES ||
+  name === TESLAMON_GEMINI_TOOL_NAMES.READ_OBSIDIAN_NOTE;
 const MAX_HANDLED_TOOL_CALL_IDS = 128;
 const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true });
 const REJECT_TEXT = Object.freeze({
@@ -269,7 +274,7 @@ function buildToolsSystemInstruction(declaredToolNames) {
     names.has(TESLAMON_GEMINI_TOOL_NAMES.SEARCH_OBSIDIAN_NOTES) ||
     names.has(TESLAMON_GEMINI_TOOL_NAMES.READ_OBSIDIAN_NOTE)
   ) {
-    capabilities.push("read-only bounded Obsidian Markdown note lookup for an explicit user query (no writes, no credentials, no full-vault export). If a search result is truncated, describe it as partial and do not assert that omitted matches are absent");
+    capabilities.push("read-only bounded Obsidian Markdown note lookup for an explicit user query (no writes, no credentials, no full-vault export). Call one tool at a time and keep queries limited to the owner’s explicit Obsidian topics. If a tool cannot run, explain the result without claiming to have read a note. If a search result is truncated, describe it as partial and do not assert that omitted matches are absent");
   }
   parts.push(`You have access ONLY to these declared tools: ${capabilities.join("; ")}.`);
   parts.push("Report ONLY observed values and freshness metadata returned by those tools; never guess, fabricate, or extrapolate missing fields or timestamps.");
@@ -1433,23 +1438,23 @@ export function extractGeminiLiveServerEvents(
 
   let toolCallEvent = null;
   if (message.toolCall != null) {
+    const calls = message.toolCall.functionCalls;
+    const canRecoverObsidian = allowPrivateTools &&
+      allowedToolNames instanceof Set &&
+      [...allowedToolNames].some(isObsidianTool);
     if (
       !allowAnyTools ||
       !isPlainObject(message.toolCall) ||
-      !Array.isArray(message.toolCall.functionCalls) ||
-      message.toolCall.functionCalls.length !== 1
-    ) {
-      return [{ kind: "unsupported_tool_call" }];
-    }
-    const call = message.toolCall.functionCalls[0];
-    if (
-      !isPlainObject(call) ||
-      typeof call.id !== "string" ||
-      !CALL_ID_PATTERN.test(call.id) ||
-      typeof call.name !== "string"
-    ) {
-      return [{ kind: "unsupported_tool_call" }];
-    }
+      !Array.isArray(calls) ||
+      calls.length === 0 ||
+      calls.length > 4 ||
+      !calls.every(call => isPlainObject(call) &&
+        typeof call.id === "string" && CALL_ID_PATTERN.test(call.id) &&
+        typeof call.name === "string" && GEMINI_FUNCTION_NAME_PATTERN.test(call.name)) ||
+      new Set(calls.map(call => call.id)).size !== calls.length
+    ) return [{ kind: "unsupported_tool_call" }];
+
+    const call = calls[0];
     const isAllowedPrivate =
       allowPrivateTools &&
       allowedToolNames instanceof Set &&
@@ -1462,17 +1467,23 @@ export function extractGeminiLiveServerEvents(
       allowedPublicMediaToolNames.size > 0 &&
       TESLAMON_GEMINI_LIVE_PUBLIC_MEDIA_TOOL_NAMES.has(call.name) &&
       allowedPublicMediaToolNames.has(call.name);
-    if (!isAllowedPrivate && !isAllowedPublicMedia) {
-      return [{ kind: "unsupported_tool_call" }];
+    if (calls.length !== 1 || (!isAllowedPrivate && !isAllowedPublicMedia)) {
+      // Reject the entire batch instead of executing a subset. A model-only
+      // request must never gain eligibility based on its neighbors.
+      const isRecoverable = canRecoverObsidian && calls.every(({ name }) =>
+        (isObsidianTool(name) && allowedToolNames.has(name)) || OBSIDIAN_READ_ALIASES.has(name));
+      if (!isRecoverable) return [{ kind: "unsupported_tool_call" }];
+      toolCallEvent = {
+        kind: "reject_obsidian_session_calls",
+        calls: calls.map(({ id, name }) => ({ id, name })),
+        code: calls.length > 1 ? "one_tool_call_at_a_time" : "unsupported_tool_call",
+      };
+    } else {
+      toolCallEvent = {
+        kind: isAllowedPublicMedia ? "playback_tool_call" : "tool_call",
+        call: { id: call.id, name: call.name, args: call.args === undefined ? {} : call.args },
+      };
     }
-    toolCallEvent = {
-      kind: isAllowedPublicMedia ? "playback_tool_call" : "tool_call",
-      call: {
-        id: call.id,
-        name: call.name,
-        args: call.args === undefined ? {} : call.args,
-      },
-    };
   }
 
   if (message.setupComplete != null && isPlainObject(message.setupComplete)) {
@@ -1944,6 +1955,7 @@ export function createTeslaMonGeminiLiveRelay({
       autoEndTrailingFrames: 0,
       closed: false,
       timers: {
+        obsidianFinal: null,
         auth: null,
         setup: null,
         session: null,
@@ -2518,6 +2530,32 @@ export function createTeslaMonGeminiLiveRelay({
       }
     };
 
+    const sendObsidianSessionRejection = (calls, code) => {
+      const ctx = session.toolContext;
+      if (!ctx || session.googleSearch || ![...ctx.allowedToolNames].some(isObsidianTool)) return false;
+      if (now() >= session.accessExpiresAt) {
+        session.terminate(1008, "access_expired", "access_expired");
+        return false;
+      }
+      const fresh = calls.filter(call => !ctx.cancelledCallIds.has(call.id) &&
+        !ctx.inFlightCalls.has(call.id) && !ctx.handledCallIds.has(call.id) &&
+        session.pendingActionConfirm?.callId !== call.id);
+      if (!fresh.length) return true;
+      const sent = session.upstreamWs && sendJson(session.upstreamWs, {
+        toolResponse: { functionResponses: fresh.map(({ id, name }) => ({
+          id, name, response: { ok: false, code },
+        })) },
+      }, limits.maxBufferedBytes);
+      if (!sent) {
+        session.terminate(1011, "upstream_send_failed", "upstream_send_failed");
+        return false;
+      }
+      for (const call of fresh) trackBoundedId(ctx.handledCallIds, call.id);
+      emitDiagnostic("tool_call_rejected", { code, count: fresh.length });
+      if (session.state === "responding") resetResponseTimer();
+      return true;
+    };
+
     const getFinalizedPrivateTranscript = () =>
       session.state === "responding" && session.turnId && session.turnAudioBytes > 0 &&
       session.turnTranscriptFinalized && !session.turnTranscriptTruncated &&
@@ -2591,6 +2629,8 @@ export function createTeslaMonGeminiLiveRelay({
 
     const completeRespondingTurn = (endSessionCode = null) => {
       if (session.closed || session.state !== "responding") return false;
+      settleObsidian("intent_not_confirmed");
+      if (session.closed) return false;
       abortPrivateTurnCalls();
       clearPendingActionConfirm({
         notifyClientStatus: "expired",
@@ -2856,6 +2896,20 @@ export function createTeslaMonGeminiLiveRelay({
       })();
     };
 
+    let deferredObsidian = null;
+    const settleObsidian = (code = null) => {
+      const pending = deferredObsidian;
+      if (!pending) return;
+      deferredObsidian = null;
+      clearTimer("obsidianFinal");
+      if (session.closed || session.turnId !== pending.turnId) return;
+      if (code || !getFinalizedPrivateTranscript()) {
+        sendObsidianSessionRejection([pending.call], code || "intent_not_confirmed");
+      } else {
+        dispatchServerToolCall(pending.call);
+      }
+    };
+
     const dispatchServerToolCall = (call) => {
       const ctx = session.toolContext;
       if (
@@ -2871,7 +2925,8 @@ export function createTeslaMonGeminiLiveRelay({
         enterHandsFreeResponding();
       }
       if (session.state !== "responding") {
-        session.terminate(1008, "unsupported_tool_call", "unsupported_tool_call");
+        if (isObsidianTool(call.name)) sendObsidianSessionRejection([call], "owner_request_required");
+        else session.terminate(1008, "unsupported_tool_call", "unsupported_tool_call");
         return;
       }
       if (session.mode === "handsfree") clearTimer("idle");
@@ -2898,6 +2953,19 @@ export function createTeslaMonGeminiLiveRelay({
         trackBoundedId(ctx.handledCallIds, call.id);
         sendToolResponse(call.id, call.name, { ok: false, code: "intent_not_confirmed" });
         emitDiagnostic("tool_call", { tool: call.name, ok: false, code: "intent_not_confirmed" });
+        return;
+      }
+
+      if (isObsidianTool(call.name) && session.turnId && session.turnAudioBytes > 0 &&
+          !session.turnTranscriptFinalized && !session.turnInterrupted && !session.turnAnyGrounding) {
+        if (deferredObsidian) {
+          if (deferredObsidian.call.id !== call.id)
+            sendObsidianSessionRejection([call], "one_tool_call_at_a_time");
+          return;
+        }
+        deferredObsidian = { call, turnId: session.turnId };
+        session.timers.obsidianFinal = setTimeout(() => settleObsidian("intent_not_confirmed"), 750);
+        session.timers.obsidianFinal.unref?.();
         return;
       }
 
@@ -3176,6 +3244,10 @@ export function createTeslaMonGeminiLiveRelay({
             session.terminate(1008, "unsupported_tool_call", "unsupported_tool_call");
             return;
           }
+          if (event.kind === "reject_obsidian_session_calls") {
+            sendObsidianSessionRejection(event.calls, event.code);
+            continue;
+          }
           if (event.kind === "tool_call") {
             dispatchServerToolCall(event.call);
             continue;
@@ -3185,6 +3257,10 @@ export function createTeslaMonGeminiLiveRelay({
             continue;
           }
           if (event.kind === "tool_call_cancellation") {
+            if (deferredObsidian && event.ids.includes(deferredObsidian.call.id)) {
+              deferredObsidian = null;
+              clearTimer("obsidianFinal");
+            }
             completeCancelledPlaybackTurn = handleToolCallCancellation(event.ids) || completeCancelledPlaybackTurn;
             continue;
           }
@@ -3241,6 +3317,7 @@ export function createTeslaMonGeminiLiveRelay({
           }
           if (event.kind === "interrupted") {
             session.turnInterrupted = true;
+            settleObsidian("turn_interrupted");
             abortPrivateTurnCalls();
             completeCancelledPlaybackTurn ||= session.pendingPlaybackTool?.deferredTurnComplete === true;
             clearPendingActionConfirm({
@@ -3291,6 +3368,7 @@ export function createTeslaMonGeminiLiveRelay({
                     enterHandsFreeResponding();
                   }
                 }
+                if (event.final && deferredObsidian) settleObsidian();
                 if (previousPrivateTranscript && previousPrivateTranscript !== getFinalizedPrivateTranscript()) {
                   abortPrivateTurnCalls();
                   clearPendingActionConfirm({
@@ -3371,6 +3449,7 @@ export function createTeslaMonGeminiLiveRelay({
             continue;
           }
           if (event.kind === "turn_complete") {
+            settleObsidian("intent_not_confirmed");
             if (session.state !== "responding") continue;
             if (session.pendingPlaybackAuth) {
               recheckPendingPlaybackAuth({ forceFinal: true });

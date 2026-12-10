@@ -2165,3 +2165,89 @@ test("relay declares read-only tools only for exact owner, invokes injected fake
   assert.equal(haCalls.length, 1);
   assert.equal(teslaCalls.length, 1);
 });
+
+test("enabled Obsidian sessions reject well-formed unsupported tool batches without dispatching", () => {
+  const opts = { allowServerTools: true, allowedToolNames: new Set(["search_obsidian_notes"]) };
+  const first = { id: "search_one", name: "search_obsidian_notes", args: { query: "Fixture One" } };
+  const second = { id: "search_two", name: "search_obsidian_notes", args: { query: "Fixture Two" } };
+  const frame = functionCalls => ({ toolCall: { functionCalls } });
+  assert.deepEqual(extractGeminiLiveServerEvents(frame([first, second]), opts), [{
+    kind: "reject_obsidian_session_calls",
+    code: "one_tool_call_at_a_time",
+    calls: [{ id: first.id, name: first.name }, { id: second.id, name: second.name }],
+  }]);
+  const unsupported = { id: "other", name: "search_notes" };
+  assert.deepEqual(extractGeminiLiveServerEvents(frame([unsupported]), opts), [{
+    kind: "reject_obsidian_session_calls", code: "unsupported_tool_call", calls: [unsupported],
+  }]);
+  assert.deepEqual(extractGeminiLiveServerEvents(frame([first, first]), opts), [{ kind: "unsupported_tool_call" }]);
+  assert.deepEqual(extractGeminiLiveServerEvents(frame([first, second])), [{ kind: "unsupported_tool_call" }]);
+});
+
+test("hands-free Obsidian waits for the final owner transcript and continues after a rejected batch", { timeout: 6000 }, async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "gemini-obsidian-fixture-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, "Apollo Media.md"), "# Apollo Media\nA fixture planning note for Apollo Media.\n");
+  const responses = [];
+  let peer;
+  let sawAudio;
+  const audioReceived = new Promise(resolve => { sawAudio = resolve; });
+  const send = (payload) => peer.send(Buffer.from(JSON.stringify(payload)), { binary: true });
+  const upstream = await startMockGeminiUpstream(t, ws => {
+    peer = ws;
+    ws.on("message", raw => {
+      const msg = JSON.parse(String(raw));
+      if (msg.setup) send({ setupComplete: {} });
+      if (msg.realtimeInput?.audio) sawAudio();
+      if (msg.toolResponse) {
+        responses.push(...msg.toolResponse.functionResponses);
+        if (responses.some(x => x.id === "topic")) send({ serverContent: { turnComplete: true } });
+      }
+    });
+  });
+  const h = await startRelayHarness(t, {
+    enabled: true, upstreamUrl: upstream.url,
+    readOnlyTools: {
+      enabled: true, obsidianEnabled: true,
+      ownerPrincipal: { subject: "owner-sub", issuer: ISSUER },
+      obsidianConfig: { mode: "active_vault_search", vaultRoot: root },
+    },
+  });
+  const session = await h.requestSession({
+    token: mintJwt({ sub: "owner-sub" }),
+    body: { parkedAcknowledged: true, privateTools: true, mode: "handsfree" },
+  });
+  assert.equal(session.status, 200);
+  const client = h.openClientWs();
+  const inbox = collectMessages(client);
+  await once(client, "open");
+  client.send(JSON.stringify({ type: "auth", ticket: session.body.ticket, parkedAcknowledged: true }));
+  assert.equal((await inbox.next()).data.type, "ready");
+
+  const search = (id, query) => ({ id, name: "search_obsidian_notes", args: { query } });
+  send({ toolCall: { functionCalls: [search("batch_a", "Apollo Media"), search("batch_b", "Garden Planning")] } });
+  client.send(JSON.stringify({ type: "turn_start" }));
+  assert.equal((await inbox.next()).data.type, "listening");
+  client.send(Buffer.from([1, 0, 1, 0]), { binary: true });
+  await audioReceived;
+
+  send({ toolCall: { functionCalls: [search("topic", "Apollo Media")] } });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(responses.some(x => x.id === "topic"), false);
+  send({ serverContent: {
+    inputTranscription: { text: "Find the latest Apollo Media and Garden Planning notes in Obsidian", finished: true },
+  } });
+  let finished = false;
+  for (let i = 0; i < 8; i++) {
+    const { data } = await inbox.next();
+    assert.notEqual(data.type, "error");
+    if (data.type === "turn_complete") { finished = true; break; }
+  }
+  assert.equal(finished, true);
+  for (const id of ["batch_a", "batch_b"])
+    assert.deepEqual(responses.find(x => x.id === id)?.response, { ok: false, code: "one_tool_call_at_a_time" });
+  assert.equal(responses.find(x => x.id === "topic")?.response?.ok, true);
+  assert.match(JSON.stringify(responses.find(x => x.id === "topic")), /Apollo Media/);
+  client.send(JSON.stringify({ type: "stop" }));
+  assert.equal((await once(client, "close"))[0], 1000);
+});

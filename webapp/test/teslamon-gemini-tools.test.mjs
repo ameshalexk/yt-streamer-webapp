@@ -12,6 +12,7 @@ import {
   createTeslaChargingTransport,
   createTeslaMonGeminiToolExecutor,
   matchOwnerFullscreenTranscript,
+  obsidianQueryEntailedByTranscript,
   parseToolCallRequest,
   sanitizeHaEntityState,
   sanitizeTeslaChargingStatus,
@@ -962,4 +963,27 @@ test("HA hard timeout, oversized adapter payload, Tesla JSON text content, MCP e
     action: TESLAMON_GEMINI_TOOL_NAMES.REQUEST_FULLSCREEN,
     reason: "matched",
   });
+});
+
+test("Obsidian searches can select one complete topic in a finalized lookup", () => {
+  const transcript = "Find the latest Apollo Media and Garden Planning notes in Obsidian";
+  assert.equal(obsidianQueryEntailedByTranscript("Apollo Media", transcript), true);
+  assert.equal(obsidianQueryEntailedByTranscript("Garden Planning", transcript), true);
+  assert.equal(obsidianQueryEntailedByTranscript("Apollo Media Garden Planning", transcript), true);
+  assert.equal(obsidianQueryEntailedByTranscript("Planning", transcript), false);
+  assert.equal(obsidianQueryEntailedByTranscript("Apollo Media", "Look up recent notes about Apollo Media"), true);
+});
+
+test("Obsidian authorization excludes unrelated clauses and preserves private lookup limits", () => {
+  const candidates = [
+    ["Video Catalog", "Find Apollo Media notes in Obsidian and please play Video Catalog"],
+    ["School Schedule", "Find Apollo Media notes in Obsidian. What is the School Schedule?"],
+    ["Apollo Media", "Find Apollo Media"],
+    ["Apollo Media", ""],
+    ["Apollo Media", "Do not find Apollo Media notes in Obsidian"],
+    ["Apollo Media", "Show all my notes in the Obsidian vault about Apollo Media"],
+    ["Apollo Media passwords", "Find Apollo Media passwords in Obsidian"],
+  ];
+  for (const [query, transcript] of candidates)
+    assert.equal(obsidianQueryEntailedByTranscript(query, transcript), false);
 });
