@@ -2237,8 +2237,12 @@ test("signed parked Aura relay gates lights and note excerpts on the current fin
   assert.deepEqual(await result("no-audio-notes", search, lookup), denied);
   finishTurn();
   startTurn(topic, { finished: false });
-  assert.deepEqual(await result("interim-notes", search, lookup), denied);
+  // The relay now waits briefly for the final transcript. End the turn
+  // without finalizing it to verify denial without depending on a wall clock.
+  const interim = once(upstream, "sent");
+  call("interim-notes", search, lookup);
   finishTurn();
+  assert.deepEqual((await interim)[0].toolResponse.functionResponses[0].response, denied);
   startTurn(topic);
   assert.deepEqual(await result("broad-subset", search, { query: "coffee" }), denied);
   const found = await result("topic-search", search, lookup);
