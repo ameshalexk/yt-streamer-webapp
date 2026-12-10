@@ -227,6 +227,40 @@
       if (resumed?.status === "cancelled") return cancelled();
       return resumed || { status: "accepted", state: stateSnapshot() };
     }
+    if (action === "seek_relative") {
+      if (!current(options)) return cancelled();
+      const delta = Number(args?.delta_seconds);
+      if (!Number.isFinite(delta) || delta === 0 || Math.abs(delta) > 300) {
+        return { status: "failed", error: "invalid_seek_delta" };
+      }
+      const screen = document.querySelector("#screen");
+      if (!replayFn || !screen?.classList.contains("playing")) {
+        return { status: "failed", error: "no_active_playback" };
+      }
+      if (!streamSeek?.seekable || streamSeek?.isLive) {
+        return { status: "unsupported", error: "seek_unavailable" };
+      }
+      const baseTime = playbackPaused && Number.isFinite(pausedResumeAt)
+        ? pausedResumeAt
+        : number(getStreamCurrentTime?.());
+      const target = typeof streamSeekTarget === "function"
+        ? streamSeekTarget(baseTime + delta)
+        : Math.max(0, baseTime + delta);
+      if (playbackPaused) {
+        pausedResumeAt = target;
+        streamSeek.startAt = target;
+        streamSeek.liveAtMs = 0;
+        if (typeof updateStreamSeekUi === "function") updateStreamSeekUi(target);
+        const video = document.querySelector("#video");
+        if (screen.classList.contains("video-mode") && video && Number.isFinite(video.duration)) {
+          try { video.currentTime = target; } catch {}
+        }
+        return { status: "completed", state: stateSnapshot() };
+      }
+      if (typeof seekStreamTo !== "function") return { status: "unsupported", error: "seek_unavailable" };
+      seekStreamTo(target);
+      return { status: "accepted", state: stateSnapshot() };
+    }
     if (!["pause", "resume", "stop"].includes(action)) return { status: "failed", error: "unknown_action" };
     if (action === "stop") {
       if (!replayFn && stateSnapshot().playback_phase === "idle") return { status: "completed", state: stateSnapshot() };
@@ -268,7 +302,7 @@
     if (action === "search_media") return executeCommand(action, args, options);
     if (action === "resume_preview") return executeCommand(action, args, options);
     if (action === "stop") return executeCommand(action, args, options);
-    if (!["search_media", "play_media", "pause", "resume", "stop"].includes(action)) return executeCommand(action, args, options);
+    if (!["search_media", "play_media", "pause", "resume", "seek_relative", "stop"].includes(action)) return executeCommand(action, args, options);
     const untrack = trackOperation(options, options.intentOwnerToken || null);
     const operation = [...activeOperations].at(-1);
     options = { ...options, _operation: operation };

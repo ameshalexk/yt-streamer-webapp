@@ -364,11 +364,13 @@ export function createTeslaMonCommandPreviewView({container}={}){
   const play=doc.createElement('button');play.type='button';play.className='tmcp-play';
   const alternates=doc.createElement('button');alternates.type='button';alternates.className='tmcp-alternates';
   const retry=doc.createElement('button');retry.type='button';retry.className='tmcp-retry';
+  const backToChat=doc.createElement('button');backToChat.type='button';backToChat.className='tmcp-back';
   actions.append(play,retry);container.replaceChildren(heading,transcript,progress,candidate,choicesEl,countdown,actions);
   let latest=null,renderedChoices=null;
   play.addEventListener('click',()=>latest?.onPlay?.());
   alternates.addEventListener('click',()=>latest?.onShowAlternates?.());
   retry.addEventListener('click',()=>latest?.onRetry?.());
+  backToChat.addEventListener('click',()=>latest?.onBackToChat?.());
   const write=(node,text)=>{if(node.textContent!==text)node.textContent=text;};
   const focusControl=node=>{
     if(!node||typeof node.focus!=='function')return;
@@ -432,6 +434,7 @@ export function createTeslaMonCommandPreviewView({container}={}){
     write(play,view.playLabel||'Play now');
     write(alternates,view.alternatesLabel||'Other matches');
     write(retry,view.retryLabel||'Stop & retry');
+    write(backToChat,view.backToChatLabel||'Back to chat');
     play.hidden=typeof view.onPlay!=='function';
     const hasAlternates=typeof view.onShowAlternates==='function';
     if(hasAlternates){
@@ -440,7 +443,13 @@ export function createTeslaMonCommandPreviewView({container}={}){
       alternates.remove();
     }
     retry.hidden=typeof view.onRetry!=='function';
-    actions.hidden=play.hidden&&!hasAlternates&&retry.hidden;
+    const hasBackToChat=Boolean(nextChoices&&typeof view.onBackToChat==='function');
+    if(hasBackToChat){
+      if(backToChat.parentNode!==actions)actions.append(backToChat);
+    }else if(backToChat.parentNode){
+      backToChat.remove();
+    }
+    actions.hidden=play.hidden&&!hasAlternates&&retry.hidden&&!hasBackToChat;
     if(hadFocus&&!container.hidden){
       const active=doc.activeElement;
       if(!active||!container.contains(active)||Boolean(active.closest?.('[hidden]'))){

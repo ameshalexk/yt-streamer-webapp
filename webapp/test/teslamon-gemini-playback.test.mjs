@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createGeminiOwnerPlaybackRouter,
+  matchGeminiVideoChooserDismissIntent,
+  matchGeminiVideoChooserOrdinalIntent,
+  matchGeminiVideoPlaybackControlIntent,
   parseGeminiOwnerVideoIntent,
   validateGeminiPlaybackToolRequest,
 } from '../public/teslamon-gemini-playback.js';
@@ -397,4 +400,81 @@ test('synthetic “Play MKBHD’s latest video” tool call plays and expands th
     'get_player_state', 'search_media', 'get_player_state', 'play_media',
     'request_fullscreen', 'get_player_state',
   ]);
+});
+
+test('matchGeminiVideoChooserDismissIntent accepts only narrow chooser dismiss phrases and routeChooserVoice runs before routeFullscreen', () => {
+  for (const phrase of [
+    'back to chat', 'Back to chat.', 'close results', 'Close results!',
+    'Hey Gemini, back to chat', 'please close results', 'back to chat please',
+  ]) {
+    assert.equal(matchGeminiVideoChooserDismissIntent(phrase), true, phrase);
+  }
+  for (const phrase of [
+    '', 'back', 'go back', 'close', 'close tab', 'close browser', 'back to youtube',
+    'back to chat?', 'do not close results', 'close results and enter fullscreen',
+    'back to chat https://example.com', 'close results; echo test',
+  ]) {
+    assert.equal(matchGeminiVideoChooserDismissIntent(phrase), false, phrase);
+  }
+
+  const order = [];
+  const route = createGeminiOwnerPlaybackRouter({
+    isCurrentSession: () => true,
+    isPlaybackEnabled: () => true,
+    routePreview: () => ({status: 'cancelled'}),
+    routeChooserVoice: turn => {
+      order.push(['chooser', turn.turnId]);
+      return matchGeminiVideoChooserDismissIntent(turn.text);
+    },
+    routeFullscreen: turn => order.push(['fullscreen', turn.turnId]),
+  });
+  assert.equal(route({role: 'user', finalized: true, sessionId: 's1', turnId: 't1', text: 'back to chat'}), true);
+  assert.deepEqual(order, [['chooser', 't1']]);
+  assert.equal(route({role: 'user', finalized: true, sessionId: 's1', turnId: 't1', text: 'back to chat'}), false, 'duplicate turnId is ignored');
+  assert.equal(route({role: 'user', finalized: true, sessionId: 's1', turnId: 't2', text: 'enter fullscreen'}), false);
+  assert.deepEqual(order, [['chooser', 't1'], ['chooser', 't2'], ['fullscreen', 't2']]);
+});
+
+test('matchGeminiVideoPlaybackControlIntent matches narrow pause/resume/rewind/skip-forward with bounded seconds only', () => {
+  assert.deepEqual(matchGeminiVideoPlaybackControlIntent('pause'), {action: 'pause', args: {}});
+  assert.deepEqual(matchGeminiVideoPlaybackControlIntent('Hey Gemini, pause the video.'), {action: 'pause', args: {}});
+  assert.deepEqual(matchGeminiVideoPlaybackControlIntent('resume'), {action: 'resume', args: {}});
+  assert.deepEqual(matchGeminiVideoPlaybackControlIntent('unpause please'), {action: 'resume', args: {}});
+  assert.deepEqual(matchGeminiVideoPlaybackControlIntent('rewind'), {action: 'seek_relative', args: {delta_seconds: -10}});
+  assert.deepEqual(matchGeminiVideoPlaybackControlIntent('rewind 30 seconds'), {action: 'seek_relative', args: {delta_seconds: -30}});
+  assert.deepEqual(matchGeminiVideoPlaybackControlIntent('go back 2 minutes'), {action: 'seek_relative', args: {delta_seconds: -120}});
+  assert.deepEqual(matchGeminiVideoPlaybackControlIntent('skip forward'), {action: 'seek_relative', args: {delta_seconds: 10}});
+  assert.deepEqual(matchGeminiVideoPlaybackControlIntent('fast forward 45 sec'), {action: 'seek_relative', args: {delta_seconds: 45}});
+  assert.deepEqual(matchGeminiVideoPlaybackControlIntent('skip ahead 5 minutes'), {action: 'seek_relative', args: {delta_seconds: 300}});
+
+  for (const rejected of [
+    '', 'play', 'play the video', 'play MKBHD', 'start video', 'next video',
+    'rewind 0 seconds', 'rewind 301 seconds', 'skip forward 6 minutes', 'rewind 9999 seconds',
+    'do not pause', 'pause?', 'pause and enter fullscreen', 'rewind 10 seconds on the TV',
+    'close tab', 'open browser', 'turn off the lights', 'pause https://example.com',
+  ]) {
+    assert.equal(matchGeminiVideoPlaybackControlIntent(rejected), null, rejected);
+  }
+});
+
+test('matchGeminiVideoChooserOrdinalIntent matches exact first/second/third ordinals only', () => {
+  assert.equal(matchGeminiVideoChooserOrdinalIntent('play the first one'), 0);
+  assert.equal(matchGeminiVideoChooserOrdinalIntent('play the second one'), 1);
+  assert.equal(matchGeminiVideoChooserOrdinalIntent('play the third one'), 2);
+  assert.equal(matchGeminiVideoChooserOrdinalIntent('Hey Gemini, play the second one.'), 1);
+  assert.equal(matchGeminiVideoChooserOrdinalIntent('pick the 1st video'), 0);
+  assert.equal(matchGeminiVideoChooserOrdinalIntent('choose the 2nd option'), 1);
+  assert.equal(matchGeminiVideoChooserOrdinalIntent('select the 3rd result'), 2);
+  assert.equal(matchGeminiVideoChooserOrdinalIntent('the third one please'), 2);
+  assert.equal(matchGeminiVideoChooserOrdinalIntent('play option 2'), 1);
+  assert.equal(matchGeminiVideoChooserOrdinalIntent('play number 3'), 2);
+
+  for (const rejected of [
+    '', 'first', 'second', 'third', 'play the fourth one', 'play option 4', 'play number 0',
+    'play MKBHD', 'play the latest video', 'play the second one?', 'do not play the second one',
+    'play the second one and enter fullscreen', 'play the second one on the TV',
+    'play the second one from my private notes', 'play the second one https://youtu.be/abc',
+  ]) {
+    assert.equal(matchGeminiVideoChooserOrdinalIntent(rejected), null, rejected);
+  }
 });

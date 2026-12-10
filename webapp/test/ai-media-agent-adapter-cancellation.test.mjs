@@ -117,3 +117,66 @@ test('ordinary and preview searches do not cancel or populate each other', async
   assert.deepEqual(playCalls.map(call => call.item.id), ['ordinary001', 'preview0001']);
   assert.equal(playCalls[1].item.url, 'https://www.youtube.com/watch?v=preview0001');
 });
+
+test('YTStreamerMediaAgent seek_relative enforces bounded seconds and preserves paused vs playing state', async () => {
+  let paused = false;
+  let currentPos = 60;
+  let pausedResumeAt = 60;
+  const seeks = [];
+  const uiUpdates = [];
+  const screenClasses = new Set(['playing']);
+  const screen = { classList: { contains: name => screenClasses.has(name) } };
+  const streamSeek = { seekable: true, isLive: false, duration: 300, startAt: 60, liveAtMs: 0 };
+  const ctx = vm.createContext({
+    location: { hostname: 'stream.ameshalex.com', search: '' },
+    URLSearchParams,
+    performance: { now: () => 1000 },
+    document: { querySelector: sel => (sel === '#screen' ? screen : null) },
+    mediaSelectionEpoch: 1,
+    replayFn: () => {},
+    activeCompat: null,
+    state: { youtubeSearchPlayingId: 'abc12345678' },
+    streamAttempt: 1,
+    get playbackPaused() { return paused; },
+    set playbackPaused(v) { paused = v; },
+    get pausedResumeAt() { return pausedResumeAt; },
+    set pausedResumeAt(v) { pausedResumeAt = v; },
+    streamSeek,
+    getStreamCurrentTime: () => currentPos,
+    streamSeekTarget: v => Math.max(0, Math.min(v, streamSeek.duration - 2)),
+    updateStreamSeekUi: t => uiUpdates.push(t),
+    seekStreamTo: t => { seeks.push(t); currentPos = t; streamSeek.startAt = t; },
+    pausePlayback: () => { paused = true; pausedResumeAt = currentPos; },
+    resumePlayback: async () => { paused = false; },
+    YTStreamerTeslaMonFullscreen: { kind: () => 'none' },
+  });
+  ctx.globalThis = ctx;
+  vm.runInContext(source, ctx, { filename: 'ai-media-agent-adapter.js' });
+
+  // Out-of-bounds or zero seek delta is rejected.
+  assert.equal((await ctx.YTStreamerMediaAgent.execute('seek_relative', { delta_seconds: 0 })).error, 'invalid_seek_delta');
+  assert.equal((await ctx.YTStreamerMediaAgent.execute('seek_relative', { delta_seconds: 301 })).error, 'invalid_seek_delta');
+  assert.equal((await ctx.YTStreamerMediaAgent.execute('seek_relative', { delta_seconds: -301 })).error, 'invalid_seek_delta');
+  assert.deepEqual(seeks, []);
+
+  // Playing seek calls seekStreamTo and stays playing.
+  const fwd = await ctx.YTStreamerMediaAgent.execute('seek_relative', { delta_seconds: 15 });
+  assert.equal(fwd.status, 'accepted');
+  assert.deepEqual(seeks, [75]);
+  assert.equal(paused, false);
+
+  // Paused seek updates paused position without calling seekStreamTo/replayFn and stays paused.
+  await ctx.YTStreamerMediaAgent.execute('pause', {});
+  assert.equal(paused, true);
+  const rew = await ctx.YTStreamerMediaAgent.execute('seek_relative', { delta_seconds: -20 });
+  assert.equal(rew.status, 'completed');
+  assert.equal(paused, true);
+  assert.equal(pausedResumeAt, 55);
+  assert.equal(streamSeek.startAt, 55);
+  assert.deepEqual(seeks, [75], 'paused seek must not invoke seekStreamTo/replayFn');
+  assert.deepEqual(uiUpdates, [55]);
+
+  // Idle player refuses seek_relative.
+  screenClasses.delete('playing');
+  assert.equal((await ctx.YTStreamerMediaAgent.execute('seek_relative', { delta_seconds: 10 })).error, 'no_active_playback');
+});
