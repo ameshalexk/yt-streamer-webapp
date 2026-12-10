@@ -122,6 +122,30 @@ const ERROR_MESSAGES = Object.freeze({
   audio_unavailable: 'Web Audio playback is unavailable in this browser.',
 });
 
+const PRIVATE_TOOL_REJECT_FIELDS = Object.freeze(['type', 'turnId', 'category', 'code']);
+const PRIVATE_TOOL_REJECT_MESSAGES = Object.freeze({
+  home_light: Object.freeze({
+    intent_not_confirmed: 'Light request wasn’t confirmed. Say the light name and action again.',
+    unknown_light_label: 'That light isn’t in your allowed list. Try naming a configured light.',
+    unsupported_light_command: 'That light action isn’t supported. Try on, off, brightness, or color.',
+    unsupported_light_capability: 'That light doesn’t support that setting. Try on, off, or another allowed option.',
+    color_temp_out_of_range: 'That color temperature is out of range for this light. Try a warmer or cooler value.',
+    device_unavailable: 'That light is currently unavailable. Try again in a moment.',
+    device_change_not_confirmed: 'Couldn’t confirm the light changed. Check the light and try again.',
+    action_confirmation_busy: 'Another light confirmation is already open. Confirm or cancel it first.',
+    confirmation_expired: 'Light confirmation expired. Ask again if you still want to change it.',
+  }),
+  obsidian: Object.freeze({
+    intent_not_confirmed: 'Note lookup wasn’t confirmed. Ask for one specific Obsidian topic or note.',
+    broad_export_forbidden: 'Broad vault exports aren’t allowed. Ask for one specific Obsidian topic.',
+    one_tool_call_at_a_time: 'Ask for one Obsidian lookup at a time.',
+    note_not_found: 'No matching Obsidian note was found. Try a more specific title or topic.',
+    path_not_allowed: 'That Obsidian path isn’t allowed for read-only lookup. Try another note.',
+    sensitive_content_blocked: 'That note can’t be read here. Try a non-sensitive Obsidian note.',
+    obsidian_export_root_required: 'Read-only Obsidian lookup isn’t configured. Ask again after setup.',
+  }),
+});
+
 export function formatGeminiLiveMessage(code, fallback = 'Gemini Live request failed.') {
   if (typeof code === 'string' && Object.hasOwn(ERROR_MESSAGES, code)) return ERROR_MESSAGES[code];
   return fallback;
@@ -893,6 +917,7 @@ export function createTeslaMonGeminiLiveClient({
   let state = 'idle'; // idle | connecting | ready | listening | responding | error
   let detail = '';
   let playbackRetry = null;
+  let privateToolRetry = null;
   let playbackFeedback = '';
   let ws = null;
   let wsReady = false;
@@ -1003,6 +1028,37 @@ export function createTeslaMonGeminiLiveClient({
     if (!pendingAction) return;
     pendingAction = null;
     try { onActionConfirmation(null); } catch {}
+  }
+
+  function canAcceptPrivateToolRejection() {
+    return !disposed && parkedAcknowledged && documentObj?.hidden !== true &&
+      capabilities.privateToolsAvailable &&
+      activePrivateTools && !activeGoogleSearch &&
+      state === 'responding' && awaitingTurnComplete && wsReady && ws?.readyState === 1 &&
+      typeof activeSessionId === 'string' && activeSessionId.length > 0 &&
+      activeOwnerTurn?.serverTurnId && !activeOwnerTurn.interrupted && activeOwnerTurn.socket === ws &&
+      activeOwnerTurn.sessionToken === sessionToken && activeOwnerTurn.sessionId === activeSessionId &&
+      now() < activeSessionExpiresAt && isStartAllowed();
+  }
+
+  function receivePrivateToolRejection(msg) {
+    if (!canAcceptPrivateToolRejection() || !msg || typeof msg !== 'object') return;
+    const keys = Object.keys(msg);
+    if (keys.length !== PRIVATE_TOOL_REJECT_FIELDS.length ||
+        !PRIVATE_TOOL_REJECT_FIELDS.every(key => Object.hasOwn(msg, key))) return;
+    if (msg.type !== 'private_tool_rejected' || typeof msg.turnId !== 'string' ||
+        msg.turnId !== activeOwnerTurn.serverTurnId || typeof msg.category !== 'string' ||
+        typeof msg.code !== 'string') return;
+    if (msg.category === 'home_light' && !(capabilities.lightWriteAvailable && activeLightWrite)) return;
+    const byCode = Object.hasOwn(PRIVATE_TOOL_REJECT_MESSAGES, msg.category)
+      ? PRIVATE_TOOL_REJECT_MESSAGES[msg.category]
+      : null;
+    if (!byCode || !Object.hasOwn(byCode, msg.code)) return;
+    privateToolRetry = {
+      turnId: msg.turnId,
+      message: byCode[msg.code],
+    };
+    setState(state, detail);
   }
 
   function canConfirmCurrentTurn() {
@@ -1164,6 +1220,10 @@ export function createTeslaMonGeminiLiveClient({
     if (nextState === 'responding' && playbackRetry?.turnId !== activeOwnerTurn?.serverTurnId) {
       playbackRetry = null;
     }
+    if ((nextState === 'listening' || nextState === 'responding') &&
+        privateToolRetry?.turnId !== activeOwnerTurn?.serverTurnId) {
+      privateToolRetry = null;
+    }
     state = nextState;
     detail = nextDetail;
     try {
@@ -1171,6 +1231,7 @@ export function createTeslaMonGeminiLiveClient({
         state,
         detail,
         playbackRetry: playbackRetry?.message || '',
+        privateToolRetry: privateToolRetry?.message || '',
         playbackFeedback,
         connected: wsReady,
         parkedAcknowledged,
@@ -1433,6 +1494,7 @@ export function createTeslaMonGeminiLiveClient({
     handsFreeFlowControl = false;
     playbackDrainPending = false;
     playbackRetry = null;
+    privateToolRetry = null;
     if (pendingPlaybackCall) playbackFeedback = '';
     awaitingTurnComplete = false;
     clearActiveOwnerTurn();
@@ -1889,6 +1951,10 @@ export function createTeslaMonGeminiLiveClient({
       receivePlaybackToolRequest(msg);
       return;
     }
+    if (msg.type === 'private_tool_rejected') {
+      receivePrivateToolRejection(msg);
+      return;
+    }
     if (msg.type === 'playback_request_rejected') {
       if (!canRunPlaybackToolCall() || msg.turnId !== activeOwnerTurn.serverTurnId ||
           !['owner_request_required', 'owner_request_denied', 'owner_request_unverified',
@@ -1957,6 +2023,7 @@ export function createTeslaMonGeminiLiveClient({
       const turn = activeOwnerTurn;
       if (msg.turnId && msg.turnId !== turn?.serverTurnId) return;
       if (turn) turn.interrupted = true;
+      privateToolRetry = null;
       playbackFeedback = '';
       clearActionConfirmation();
       clearPendingPlaybackCall();
@@ -2782,6 +2849,7 @@ export function createTeslaMonGeminiLiveClient({
     get state() { return state; },
     get detail() { return detail; },
     get playbackRetry() { return playbackRetry?.message || ''; },
+    get privateToolRetry() { return privateToolRetry?.message || ''; },
     get playbackFeedback() { return playbackFeedback; },
     get connected() { return wsReady && ws?.readyState === 1; },
     get parkedAcknowledged() { return parkedAcknowledged; },

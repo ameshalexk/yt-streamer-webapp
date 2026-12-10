@@ -1,4 +1,4 @@
-import {createTeslaMonGeminiCommandSttCapture} from './teslamon-gemini-command-stt.js?v=20261207-cloud-wake1';
+import {createTeslaMonGeminiCommandSttCapture} from './teslamon-gemini-command-stt.js?v=20261210-aura-private-tool-feedback';
 
 const stopStream=stream=>{
   for(const track of stream?.getTracks?.()||[]) try{track.stop();}catch{}
