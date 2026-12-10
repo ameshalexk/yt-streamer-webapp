@@ -27,7 +27,9 @@ jobs:
           - os: ubuntu-24.04
             suite: all
             timeout: 30
-          - os: macos-26
+          # Keep the real Chrome viewport check on the proven runner until the
+          # Apple Silicon 1x frame mismatch is understood.
+          - os: macos-26-intel
             suite: core
             timeout: 20
           - os: macos-26

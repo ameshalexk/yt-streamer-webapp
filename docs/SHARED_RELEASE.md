@@ -8,8 +8,9 @@ accounts and configuration. A code release does not synchronize their data.
 
 Every pull request and push to main runs **Shared release**:
 
-1. Ubuntu runs the complete Node 22 suite. Three macOS 26 Apple Silicon
-   jobs run in parallel. Core runs the full Node suite (including the
+1. Ubuntu runs the complete Node 22 suite. The macOS 26 Intel core and
+   Apple Silicon TeslaMon and media jobs run in parallel. Core runs the full
+   Node suite (including the
    real-Chrome viewport capture regression), packaging and platform-sensitive
    browser checks, and compiles the native audio helper. TeslaMon runs same-tab
    and Aura; Media runs audiobooks, buffered MJPEG transport, and the
