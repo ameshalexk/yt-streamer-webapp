@@ -32,10 +32,11 @@ jobs:
           - os: macos-26-intel
             suite: core
             timeout: 20
-          - os: macos-26
+          # Hosted ARM capacity trial: these two browser suites do not compile the Audio Tap helper.
+          - os: macos-15
             suite: teslamon
             timeout: 15
-          - os: macos-26
+          - os: macos-15
             suite: media
             timeout: 30
     runs-on: ${{ matrix.os }}
