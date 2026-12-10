@@ -64,8 +64,8 @@ export function createTeslaMonCommandPreview({
       consumed = true;
       clearTimer(attempt, 'countdown');
       update(attempt, {
-        candidate: chosen, choices: null, seconds: null,
-        onPlay: null, onShowAlternates: null,
+        candidate: chosen, choices: null, unverified: false, seconds: null,
+        onPlay: null, onShowAlternates: null, onBackToChat: null,
         onRetry, retryLabel: 'Stop & retry', message: 'Waiting for playback…',
       });
       commit(chosen);
@@ -78,7 +78,7 @@ export function createTeslaMonCommandPreview({
     };
   }
 
-  function offer(attempt, candidate, commit, onRetry, {alternates = []} = {}) {
+  function offer(attempt, candidate, commit, onRetry, {alternates = [], onBackToChat = null} = {}) {
     if (!current(attempt)) return;
     stopLookup(attempt);
     const list = [candidate, ...(Array.isArray(alternates) ? alternates : [])].filter(Boolean).slice(0, 3);
@@ -95,8 +95,8 @@ export function createTeslaMonCommandPreview({
       showingChoices = true;
       clearTimer(attempt, 'countdown');
       update(attempt, {
-        candidate: null, choices: selection.toChoices(list), seconds: null,
-        onPlay: null, onShowAlternates: null, onRetry, retryLabel: 'Retry',
+        candidate: null, choices: selection.toChoices(list), unverified: false, seconds: null,
+        onPlay: null, onShowAlternates: null, onBackToChat, onRetry, retryLabel: 'Retry',
         message: 'Choose a video to play.',
       });
     }
@@ -106,6 +106,7 @@ export function createTeslaMonCommandPreview({
       candidate, choices: null, seconds: Math.ceil(previewMs / 1000),
       message: '', onPlay: play,
       onShowAlternates: list.length > 1 ? showAlternates : null,
+      onBackToChat: null,
       onRetry, retryLabel: 'Stop & retry',
     });
     deadline = now() + previewMs;
@@ -119,7 +120,7 @@ export function createTeslaMonCommandPreview({
     attempt.countdown = timers.setTimeout(tick, previewMs % 1000 || 1000);
   }
 
-  function offerChoices(attempt, candidates, commit, onRetry, {unverified = false} = {}) {
+  function offerChoices(attempt, candidates, commit, onRetry, {unverified = false, onBackToChat = null} = {}) {
     if (!current(attempt)) return;
     stopLookup(attempt);
     clearTimer(attempt, 'countdown');
@@ -127,11 +128,11 @@ export function createTeslaMonCommandPreview({
     if (!list.length) return;
     const selection = bindSelection(attempt, commit, onRetry);
     update(attempt, {
-      candidate: null, choices: selection.toChoices(list), seconds: null,
+      candidate: null, choices: selection.toChoices(list), unverified: Boolean(unverified), seconds: null,
       message: unverified
         ? 'Unverified YouTube results. Check the title and creator before choosing.'
         : 'Choose a video to play.',
-      onPlay: null, onShowAlternates: null,
+      onPlay: null, onShowAlternates: null, onBackToChat,
       onRetry, retryLabel: 'Retry',
     });
   }

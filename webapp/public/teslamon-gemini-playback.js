@@ -9,6 +9,82 @@ const PRIVATE_CONTEXT = /\b(?:obsidian|(?:my|our|private|local|vault) (?:notes?|
 const OTHER_ACTION = /\b(?:run|execute|unlock|lock|navigate|drive to|turn (?:on|off)|switch (?:on|off)|open (?:the |my )?(?:garage|door|browser|tab)|shell|terminal|command prompt|remote (?:tab|browser|device)|(?:other|another|different|new) (?:tab|browser|device)|on (?:the |my )?(?:tv|television|phone|mac mini|tesla|ps5|playstation)\b|(?:exit|enter|go) full[ -]?screen)\b/iu;
 const SEARCH_MEDIA_CUE = /\b(?:video|videos|movie|movies|film|films|song|songs|music|trailer|trailers|clip|clips|upload|uploads|youtube|podcast|podcasts|stream|streams)\b/iu;
 const CALL_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
+const CHOOSER_DISMISS_INTENT = /^(?:please\s+)?(?:back to chat|close results)(?:\s+please)?$/i;
+
+export function matchGeminiVideoChooserDismissIntent(text) {
+  if (typeof text !== 'string' || text.length > 160 || /[\x00-\x1f\x7f]/.test(text)) return false;
+  const normalized = text.normalize('NFKC').trim().replace(/\s+/g, ' ');
+  const line = normalized.replace(WAKE_PREFIX, '').replace(/[.!]+$/g, '').trim();
+  if (!line || LINK_OR_COMMAND.test(normalized) || LINK_OR_COMMAND.test(line)) return false;
+  return CHOOSER_DISMISS_INTENT.test(line);
+}
+
+const CHOOSER_ORDINAL_INTENT = /^(?:(?:please|can you|could you|would you)\s+)*(?:(?:play|pick|choose|select|watch)\s+(?:the\s+)?(first|1st|second|2nd|third|3rd)(?:\s+(?:one|video|option|result|match|choice))?|(?:the\s+)?(first|1st|second|2nd|third|3rd)\s+(?:one|video|option|result|match|choice)|(?:play|pick|choose|select|watch)\s+(?:option|number|video|result|choice)\s+(1|2|3|one|two|three))(?:\s+please)?$/i;
+const CHOOSER_ORDINAL_INDEX = Object.freeze({
+  first: 0, '1st': 0, '1': 0, one: 0,
+  second: 1, '2nd': 1, '2': 1, two: 1,
+  third: 2, '3rd': 2, '3': 2, three: 2,
+});
+
+export function matchGeminiVideoChooserOrdinalIntent(text) {
+  if (typeof text !== 'string' || text.length > 160 || /[\x00-\x1f\x7f]/.test(text)) return null;
+  const normalized = text.normalize('NFKC').trim().replace(/\s+/g, ' ');
+  const line = normalized.replace(WAKE_PREFIX, '').replace(/[.!]+$/g, '').trim();
+  if (!line || /\?$/.test(line) || LINK_OR_COMMAND.test(normalized) || LINK_OR_COMMAND.test(line) ||
+      PRIVATE_CONTEXT.test(line) || OTHER_ACTION.test(line) ||
+      CONTROL_NEGATION.test(line) || CONTROL_COMPOUND.test(line)) {
+    return null;
+  }
+  const match = line.match(CHOOSER_ORDINAL_INTENT);
+  if (!match) return null;
+  const token = (match[1] || match[2] || match[3] || '').toLowerCase();
+  return Object.hasOwn(CHOOSER_ORDINAL_INDEX, token) ? CHOOSER_ORDINAL_INDEX[token] : null;
+}
+
+export const DEFAULT_GEMINI_SEEK_SECONDS = 10;
+export const MAX_GEMINI_SEEK_SECONDS = 300;
+const CONTROL_NEGATION = /\b(?:don'?t|do not|not|never|no|cancel|abort|avoid|without)\b/i;
+const CONTROL_COMPOUND = /\b(?:and|then|also|plus)\b|[,;]/i;
+const PAUSE_CONTROL_INTENT = /^(?:(?:please|can you|could you|would you)\s+)*(?:pause|pause (?:the )?(?:video|player|playback))(?:\s+please)?$/i;
+const RESUME_CONTROL_INTENT = /^(?:(?:please|can you|could you|would you)\s+)*(?:resume|unpause|continue|resume (?:the )?(?:video|player|playback))(?:\s+please)?$/i;
+const REWIND_CONTROL_INTENT = /^(?:(?:please|can you|could you|would you)\s+)*(?:rewind|go back|skip back(?:ward)?|jump back)(?:\s+(?:by\s+)?(\d{1,3})\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes))?(?:\s+please)?$/i;
+const FORWARD_CONTROL_INTENT = /^(?:(?:please|can you|could you|would you)\s+)*(?:skip forward|fast forward|forward|jump forward|skip ahead)(?:\s+(?:by\s+)?(\d{1,3})\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes))?(?:\s+please)?$/i;
+
+function parseBoundedSeekSeconds(amountRaw, unitRaw) {
+  if (amountRaw === undefined) return DEFAULT_GEMINI_SEEK_SECONDS;
+  const amount = Number.parseInt(amountRaw, 10);
+  if (!Number.isInteger(amount) || amount <= 0) return null;
+  const isMinutes = typeof unitRaw === 'string' && /^m/i.test(unitRaw);
+  const seconds = isMinutes ? amount * 60 : amount;
+  if (seconds < 1 || seconds > MAX_GEMINI_SEEK_SECONDS) return null;
+  return seconds;
+}
+
+export function matchGeminiVideoPlaybackControlIntent(text) {
+  if (typeof text !== 'string' || text.length > 160 || /[\x00-\x1f\x7f]/.test(text)) return null;
+  const normalized = text.normalize('NFKC').trim().replace(/\s+/g, ' ');
+  const line = normalized.replace(WAKE_PREFIX, '').replace(/[.!]+$/g, '').trim();
+  if (!line || /\?$/.test(line) || LINK_OR_COMMAND.test(normalized) || LINK_OR_COMMAND.test(line) ||
+      PRIVATE_CONTEXT.test(line) || OTHER_ACTION.test(line) ||
+      CONTROL_NEGATION.test(line) || CONTROL_COMPOUND.test(line)) {
+    return null;
+  }
+  if (PAUSE_CONTROL_INTENT.test(line)) return Object.freeze({action: 'pause', args: Object.freeze({})});
+  if (RESUME_CONTROL_INTENT.test(line)) return Object.freeze({action: 'resume', args: Object.freeze({})});
+  const rewind = line.match(REWIND_CONTROL_INTENT);
+  if (rewind) {
+    const seconds = parseBoundedSeekSeconds(rewind[1], rewind[2]);
+    if (seconds === null) return null;
+    return Object.freeze({action: 'seek_relative', args: Object.freeze({delta_seconds: -seconds})});
+  }
+  const forward = line.match(FORWARD_CONTROL_INTENT);
+  if (forward) {
+    const seconds = parseBoundedSeekSeconds(forward[1], forward[2]);
+    if (seconds === null) return null;
+    return Object.freeze({action: 'seek_relative', args: Object.freeze({delta_seconds: seconds})});
+  }
+  return null;
+}
 
 export function parseGeminiOwnerVideoIntent(text) {
   if (typeof text !== 'string' || text.length > 220) return null;
@@ -75,6 +151,8 @@ export function createGeminiOwnerPlaybackRouter({
   privateQueryTtlMs = DEFAULT_PRIVATE_QUERY_TTL_MS,
   onPrivateQueryChange = null,
   routePreview,
+  routeChooserVoice = null,
+  routePlaybackControl = null,
   routeFullscreen,
 }) {
   let sessionId = null;
@@ -135,6 +213,14 @@ export function createGeminiOwnerPlaybackRouter({
     // only an older turn's pending prompt when a newer turn completes.
     if (pendingPrivate && pendingPrivate.turn.turnId !== turn.turnId) {
       clearPendingPrivateQuery();
+    }
+    // Route explicit spoken chooser dismissal before routeFullscreen's stale-turn
+    // cleanup cancels the active chooser.
+    if (typeof routeChooserVoice === 'function' && routeChooserVoice(turn) === true) {
+      return true;
+    }
+    if (typeof routePlaybackControl === 'function' && routePlaybackControl(turn) === true) {
+      return true;
     }
     // The fullscreen router also dismisses an outstanding native tap on
     // a subsequent owner turn that has no fullscreen intent.
@@ -217,6 +303,7 @@ export function createGeminiOwnerPlaybackRouter({
         signal: request.signal,
         callId: request.callId,
         turnId: request.turnId,
+        sessionId: request.sessionId,
       });
       if (!result || typeof result !== 'object' || typeof result.status !== 'string') {
         return {status: 'failed', code: 'playback_failed'};
