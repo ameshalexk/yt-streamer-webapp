@@ -1242,12 +1242,39 @@ export function validateObsidianUserQueryTranscript(text) {
 export function obsidianQueryEntailedByTranscript(query, ownerTranscript) {
   if (typeof query !== "string" || typeof ownerTranscript !== "string") return false;
   if (OBSIDIAN_SENSITIVE_QUERY_RE.test(query) || containsSensitiveObsidianContent(query)) return false;
+  if (!validateObsidianUserQueryTranscript(ownerTranscript).ok) return false;
+  if (OBSIDIAN_BROAD_EXPORT_RE.test(query)) return false;
   const queryTokens = extractObsidianContentTokens(query);
   if (queryTokens.length === 0 || queryTokens.length > 8) return false;
-  const ownerTokens = extractObsidianContentTokens(ownerTranscript);
-  return ownerTokens.length > 0 &&
-    ownerTokens.every(token => obsidianTermsPresent(queryTokens, [token])) &&
-    queryTokens.every(token => obsidianTermsPresent(ownerTokens, [token]));
+
+  // Only inherit topics inside an explicit lookup clause. Do not harvest words
+  // from a separate question or action elsewhere in the transcript.
+  const actionBoundary = /[.!?;](?=\s|$)|(?:,\s*(?:(?:and|then|also|but|or|plus)\s+)*|\s+(?:(?:and|then|also|but|or|plus)\s+)+)(?=(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:play|watch|turn|switch|tell|give|find|search|read|show|check|look\s+up|open|publish|send|email|share|move|delete|save|create|add|update|set|schedule|book|order|buy|remind|calculate|compare|explain|recommend|fetch|download|what|when|where|who|why|how|is|are)\b)/i;
+  const recency = /\b(?:latest|recent|newest)\b/gi;
+  const lookup = /^(?:please\s+)?(?:search(?:\s+for)?|find|check|read|open|look\s+up|pull\s+up|show(?:\s+me)?|summarize|retrieve|fetch)\s+/i;
+  const topicAfterSource = /^(?:my\s+|the\s+)?(?:obsidian(?:\s+(?:vault|notes?))?|vault|notes?)\s+(?:about|for|on|regarding|titled|named|called)\s+(.+)$/i;
+  const topicBeforeSource = /^(.+?)\s+(?:(?:obsidian\s+)?notes?(?:\s+(?:in|from)\s+(?:my\s+|the\s+)?(?:obsidian|vault))?|(?:in|from)\s+(?:my\s+|the\s+)?(?:obsidian|vault))$/i;
+  // Preserve exact matching for established wording that isn't part of this
+  // narrower syntax, but never fall back across separate action clauses.
+  const normalized = ownerTranscript.normalize("NFKC").trim().replace(LIGHT_WAKE_PREFIX_RE, "");
+  const clauses = normalized.split(actionBoundary).map(clause => clause.trim()).filter(Boolean);
+  const exactTokens = (left, right) => left.length > 0 && right.length > 0 &&
+    obsidianTermsPresent(left, right) && obsidianTermsPresent(right, left);
+  return clauses.some(clause => {
+    if (!validateObsidianUserQueryTranscript(clause).ok) return false;
+    const exactOwner = extractObsidianContentTokens(clause);
+    if (!/\b(?:and|or|then|also|but|plus)\b/i.test(clause) && exactTokens(exactOwner, queryTokens)) return true;
+    const request = clause.replace(/^(?:can|could|would)\s+you\s+/i, "").replace(recency, " ").replace(/\s+/g, " ").trim();
+    if (!lookup.test(request)) return false;
+    const body = request.replace(lookup, "").trim();
+    const topic = topicAfterSource.exec(body)?.[1] || topicBeforeSource.exec(body)?.[1];
+    if (!topic) return false;
+    const selected = extractObsidianContentTokens(query.replace(recency, " "));
+    if (!selected.length) return false;
+    const topics = topic.split(/\s+(?:and|or)\s+/i);
+    return exactTokens(extractObsidianContentTokens(topic), selected) ||
+      topics.some(part => exactTokens(extractObsidianContentTokens(part), selected));
+  });
 }
 
 /**
