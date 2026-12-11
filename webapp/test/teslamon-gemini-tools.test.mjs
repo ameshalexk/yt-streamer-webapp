@@ -987,3 +987,94 @@ test("Obsidian authorization excludes unrelated clauses and preserves private lo
   for (const [query, transcript] of candidates)
     assert.equal(obsidianQueryEntailedByTranscript(query, transcript), false);
 });
+
+test("live light scopes dispatch one exact named bulb, a discovered room, or the bounded home set", async () => {
+  const active = {
+    "Game Room Bulb 1": "light.bulb_1",
+    "Screen Accent 2": "light.hue_bar",
+    "Kitchen Lamp": "light.kitchen_lamp",
+    ...Object.fromEntries(Array.from({ length: 79 }, (_, i) => ["Upstairs Fixture " + i, "light.fixture_" + i])),
+  };
+  const knownIds = Object.values(active);
+  const current = Object.fromEntries(knownIds.map(id => [id, "on"]));
+  current["light.fixture_78"] = "unavailable";
+  const commands = [];
+  let roomMembers = ["light.bulb_1", "light.hue_bar", "light.not_authorized"];
+  const executor = createTeslaMonGeminiToolExecutor({
+    enabled: true, haLightWriteEnabled: true, haLightScopesEnabled: true,
+    haLightWriteConfig: active, now: () => BASE_NOW,
+    authorizePrincipal: principal => principal?.subject === "owner-amesh",
+    callHA: async (name, args) => {
+      if (name === "list_entities") return {
+        offset: args.offset, has_more: false,
+        items: [
+          { entity_id: "light.room_group", friendly_name: "Gaming Room" },
+          { entity_id: "light.hue_bar", friendly_name: "Screen Accent Two", area: null },
+          { entity_id: "light.kitchen_lamp", friendly_name: "Kitchen Lamp", area: "Kitchen" },
+        ],
+      };
+      if (name === "get_entity_state") {
+        const row = id => id === "light.room_group"
+          ? { entity_id: id, state: "on", attributes: { entity_id: roomMembers } }
+          : { entity_id: id, state: current[id], attributes: {} };
+        if (!Array.isArray(args.entity_id)) return { data: row(args.entity_id) };
+        return { data: { states: Object.fromEntries(args.entity_id.map(id => [id, row(id)])) } };
+      }
+      assert.equal(name, "control_light");
+      assert.equal(args.confirm, true);
+      assert.ok(args.entity_ids.length <= 10);
+      assert.ok(args.entity_ids.every(id => knownIds.includes(id)));
+      commands.push(args);
+      for (const id of args.entity_ids) current[id] = args.action === "turn_off" ? "off" : "on";
+      return { success: true };
+    },
+  });
+  const session = makeSession();
+  const call = (id, label, command = "turn_off") => ({
+    id, name: TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT, args: { label, command },
+  });
+  const owner = (id, ownerTranscript) => ({ turnId: id, ownerTranscript });
+  const run = async (request, turn, signature) => executor.executeToolCall(request, {
+    session, turn, ...(signature ? { confirmation: { confirmed: true, scopeSignature: signature } } : {}),
+  });
+
+  const single = call("single", "Screen Accent 2");
+  const singleTurn = owner("t1", "Hey Gemini, turn off Screen Accent Two");
+  const singlePending = await run(single, singleTurn);
+  assert.equal(singlePending.kind, "ha_light_write_confirmation_required");
+  assert.equal(commands.length, 0);
+  assert.equal((await run(single, singleTurn, singlePending.scopeSignature)).verified, true);
+  assert.deepEqual(commands[0].entity_ids, ["light.hue_bar"]);
+
+  const room = call("room", "Gaming Room Lights");
+  const roomTurn = owner("t2", "Turn off all the game room lights");
+  const roomPending = await run(room, roomTurn);
+  assert.equal(roomPending.entityCount, 2);
+  // Changed room membership cannot inherit an existing confirmation.
+  roomMembers = ["light.kitchen_lamp"];
+  assert.equal((await run(room, roomTurn, roomPending.scopeSignature)).ok, false);
+  assert.equal(commands.length, 1);
+  roomMembers = ["light.bulb_1", "light.hue_bar", "light.not_authorized"];
+  assert.equal((await run(room, roomTurn, roomPending.scopeSignature)).lightCount, 2);
+  assert.deepEqual(commands[1].entity_ids, ["light.bulb_1"]);
+
+  const home = call("home", "All Home Lights");
+  const homeTurn = owner("t3", "Turn off all the lights");
+  const homePending = await run(home, homeTurn);
+  assert.equal(homePending.entityCount, 82);
+  assert.equal(commands.length, 2);
+  const result = await run(home, homeTurn, homePending.scopeSignature);
+  assert.deepEqual(result, { ok: false, code: "lights_partially_applied", unavailableCount: 1, verifiedCount: 81 });
+  assert.equal(current["light.fixture_78"], "unavailable");
+  assert.ok(commands.slice(2).every(c => c.action === "turn_off"));
+  assert.ok(Object.entries(current).filter(([id]) => id !== "light.fixture_78").every(([, state]) => state === "off"));
+
+  for (const [id, label, transcript, action] of [
+    ["unsafe1", "Game Room Lights", "Turn off all the lights", "turn_off"],
+    ["unsafe2", "All Home Lights", "Turn off all the lights and unlock the door", "turn_off"],
+    ["unsafe3", "All Home Lights", "Turn on all the lights", "turn_on"],
+    ["unsafe4", "Kitchen Lamp", "Is the kitchen lamp off?", "turn_off"],
+  ]) {
+    assert.equal((await run(call(id, label, action), owner(id, transcript))).ok, false, id);
+  }
+});

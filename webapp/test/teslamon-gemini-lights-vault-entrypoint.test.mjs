@@ -175,7 +175,7 @@ test("real webapp/src/server.js entry point boots with synthetic HA lights + who
 
   // Health & static assets never leak vault root, notes, owner email, or entity IDs
   const indexHtml = await (await fetch(`http://127.0.0.1:${port}/`)).text();
-  assert.match(indexHtml, /teslamon-pet\.js\?v=20261210-aura-private-tool-feedback/);
+  assert.match(indexHtml, /teslamon-pet\.js\?v=20261211-aura-light-scopes/);
   const leakedCheck = JSON.stringify(healthRes) + indexHtml;
   for (const secret of [OWNER_EMAIL, synthVault, "SYNTHETIC_SERVER_NOTE_MARKER", "light.kitchen_main"]) {
     assert.equal(leakedCheck.includes(secret), false, `must not expose ${secret}`);
@@ -257,10 +257,7 @@ test("entry-point HTTP/WS + signed Access JWT flow blocks denied domains, vault 
             toolCall: { functionCalls: [{ id: "c-escape", name: TESLAMON_GEMINI_TOOL_NAMES.READ_OBSIDIAN_NOTE, args: { note_path: "notes/escape.md" } }] },
           })), { binary: true });
         } else if (scenario === "owner_full" && step === 2) {
-          // Turn 2: owner asks to set Living Room Lights to warm white at 70%
-          ws.send(Buffer.from(JSON.stringify({
-            serverContent: { inputTranscription: { text: "Set living room lights to warm white at 70%", finished: true } },
-          })), { binary: true });
+          // Provider may propose the tool before final speech. Wait surely; never authorize from a partial.
           ws.send(Buffer.from(JSON.stringify({
             toolCall: {
               functionCalls: [{
@@ -269,6 +266,9 @@ test("entry-point HTTP/WS + signed Access JWT flow blocks denied domains, vault 
                 args: { label: "Living Room Lights", command: "set_color_temp", color_temp_kelvin: 2700, brightness_pct: 70 },
               }],
             },
+          })), { binary: true });
+          ws.send(Buffer.from(JSON.stringify({
+            serverContent: { inputTranscription: { text: "Set living room lights to warm white at 70%", finished: true } },
           })), { binary: true });
         } else if (scenario === "owner_full" && step === 3) {
           // Turn 3: #208 single direct play_youtube_video path in same private session

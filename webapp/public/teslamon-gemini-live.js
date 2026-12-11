@@ -132,6 +132,7 @@ const PRIVATE_TOOL_REJECT_MESSAGES = Object.freeze({
     color_temp_out_of_range: 'That color temperature is out of range for this light. Try a warmer or cooler value.',
     device_unavailable: 'That light is currently unavailable. Try again in a moment.',
     device_change_not_confirmed: 'Couldn’t confirm the light changed. Check the light and try again.',
+    lights_partially_applied: 'Reachable lights were verified. Some lights were unavailable and were left alone.',
     action_confirmation_busy: 'Another light confirmation is already open. Confirm or cancel it first.',
     confirmation_expired: 'Light confirmation expired. Ask again if you still want to change it.',
   }),
@@ -1101,7 +1102,7 @@ export function createTeslaMonGeminiLiveClient({
           msg.colorTempKelvin < 1000 || msg.colorTempKelvin > 10000) return;
     } else if (msg.command === 'set_color_temp') return;
     if (hasRgb && hasColorTemp) return;
-    if (hasEntityCount && (!Number.isInteger(msg.entityCount) || msg.entityCount < 2 || msg.entityCount > 32)) return;
+    if (hasEntityCount && (!Number.isInteger(msg.entityCount) || msg.entityCount < 2 || msg.entityCount > (msg.label === 'All Home Lights' && msg.command === 'turn_off' ? 128 : 32))) return;
 
     const expiresAt = Math.min(msg.expiresAt, activeSessionExpiresAt);
     const remaining = expiresAt - now();
