@@ -12,7 +12,7 @@ REVISION = 'a' * 40
 REPO = 'ameshalexk/yt-streamer-webapp'
 
 
-@unittest.skipUnless(shutil.which('sha256sum'), 'requires sha256sum')
+@unittest.skipUnless(shutil.which('shasum'), 'requires shasum')
 class PublishSharedReleaseTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -30,7 +30,7 @@ class PublishSharedReleaseTests(unittest.TestCase):
             checksums += f'{hashlib.sha256(content).hexdigest()}  {name}\n'
         (self.dist / 'SHA256SUMS').write_text(checksums)
         (self.dist / 'manifest.json').write_text(json.dumps({'revision': REVISION}))
-        metadata = subprocess.check_output(['sha256sum', 'manifest.json', 'SHA256SUMS'], cwd=self.dist)
+        metadata = subprocess.check_output(['shasum', '-a', '256', 'manifest.json', 'SHA256SUMS'], cwd=self.dist)
         gh = directory / 'gh'
         gh.write_text('''#!/usr/bin/env python3
 import json
