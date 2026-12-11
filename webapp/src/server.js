@@ -2481,6 +2481,7 @@ app.post('/api/teslamon/capabilities',verifyTeslaMonVoiceRequest,(req,res)=>{
     codexAvailable:teslamonCodex.available,
     geminiLiveAvailable:geminiCaps.available,
     geminiLiveGoogleSearchAvailable:geminiCaps.googleSearchAvailable,
+    geminiLiveBrowserConversationAvailable:geminiCaps.browserConversationAvailable,
     geminiLiveModels:geminiCaps.models,
     geminiLiveDefaultModel:geminiCaps.defaultModel,
     geminiLiveDefaultThinkingLevel:geminiCaps.defaultThinkingLevel,
