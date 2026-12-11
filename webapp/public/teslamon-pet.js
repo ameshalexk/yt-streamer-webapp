@@ -6,7 +6,7 @@ import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslam
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
 import {parseTeslaMonVideoUrl} from './teslamon-video-url.js?v=20261105-universal1';
 import {createTeslaMonAura,createTeslaMonCommandPreviewView} from './teslamon-aura.js?v=20261210-aura-voice-navigation';
-import {createTeslaMonCloudWake} from './teslamon-cloud-wake.js?v=20261207-voice-mode1';
+import {createTeslaMonCloudWake} from './teslamon-cloud-wake.js?v=20261210-aura-private-tool-feedback';
 import {createTeslaMonCommandPreview} from './teslamon-command-preview.js?v=20261210-aura-voice-navigation';
 import {createTeslaMonAutoSend} from './teslamon-auto-send.js';
 import {createTeslaMonCapture} from './teslamon-capture.js?v=20261204-command-preview';
@@ -15,7 +15,7 @@ import {
   GEMINI_COMMAND_STT_MODEL_ID,
   createTeslaMonGeminiCommandSttCapture,
   formatGeminiCommandSttError,
-} from './teslamon-gemini-command-stt.js?v=20261207-voice-mode1';
+} from './teslamon-gemini-command-stt.js?v=20261210-aura-private-tool-feedback';
 import {
   GEMINI_LIVE_MODEL_3_8,
   GEMINI_LIVE_MODEL_4,
@@ -25,7 +25,7 @@ import {
   isAllowedGeminiFullscreenLocation,
   renderGeminiGroundingList,
   normalizeGeminiLiveCapabilities,
-} from './teslamon-gemini-live.js?v=20261209-aura-lights-vault';
+} from './teslamon-gemini-live.js?v=20261210-aura-private-tool-feedback';
 import {createTeslaMonLocalStt} from './teslamon-local-stt.js?v=20261204-command-preview';
 import {bindTeslaMonCaptureButton} from './teslamon-capture-binding.js?v=20261208-aura-playback-feedback';
 import {createTeslaMonHandsFree} from './teslamon-handsfree.js?v=20261207-voice-mode1';
@@ -423,6 +423,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       state:geminiLiveClient?.state||'idle',
       detail:geminiLiveClient?.detail||'',
       playbackRetry:geminiLiveClient?.playbackRetry||'',
+      privateToolRetry:geminiLiveClient?.privateToolRetry||'',
       playbackFeedback:geminiLiveClient?.playbackFeedback||'',
       connected:Boolean(geminiLiveClient?.connected),
       parkedAcknowledged:Boolean(geminiLiveClient?.parkedAcknowledged),
@@ -449,7 +450,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       :phase==='idle'&&current.mode==='handsfree'&&current.parkedAcknowledged
         ?'Hands-Free Armed'
         :(GEMINI_BADGE_LABELS[phase]||'Idle');
-    geminiState.dataset.kind=phase==='error'||current.playbackRetry?'warn':(phase==='listening'||phase==='responding'||phase==='ready')?'ok':'info';
+    geminiState.dataset.kind=phase==='error'||current.playbackRetry||current.privateToolRetry?'warn':(phase==='listening'||phase==='responding'||phase==='ready')?'ok':'info';
     if(geminiSessionHelp){
       const choice=current.sessionChoice||(geminiCapabilities.privateToolsAvailable?'private'
         :geminiCapabilities.googleSearchAvailable?'search':'conversation');
@@ -520,7 +521,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       return;
     }
     const legacyBusy=isLegacyVoiceCommandActive();
-    geminiState.textContent=(phase==='error'&&current.detail)||current.playbackRetry||current.playbackFeedback||
+    geminiState.textContent=(phase==='error'&&current.detail)||current.playbackRetry||current.privateToolRetry||current.playbackFeedback||
       cloudWakeStatus||geminiCommandPrompt|| (geminiHandsFreePending
       ?'Requesting microphone permission for Gemini cloud wake…'
       :(current.detail||(current.parkedAcknowledged
@@ -887,7 +888,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         :voiceMode==='local'?(handsFree?.enabled?'Turn wake off':'Turn wake on'):'',
       micDisabled:voiceMode==='gemini'?!cloudReady:!voiceAvailable,
       status:voiceMode==='gemini'&&(isGeminiLiveActive()||geminiLiveClient?.state==='error'||
-        geminiLiveClient?.playbackRetry||geminiLiveClient?.playbackFeedback)?geminiState.textContent:note,
+        geminiLiveClient?.playbackRetry||geminiLiveClient?.privateToolRetry||geminiLiveClient?.playbackFeedback)?geminiState.textContent:note,
       fullscreenFallback:voiceMode==='gemini'&&Boolean(geminiFullscreenFallback),
     });
   }

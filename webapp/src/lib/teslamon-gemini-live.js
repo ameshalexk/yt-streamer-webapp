@@ -209,6 +209,33 @@ const PLAYBACK_OWNER_RETRY_CODES = new Set([
   "owner_request_unverified",
   "query_not_authorized_by_owner",
 ]);
+const PRIVATE_TOOL_REJECT_NOTICE_CODES = Object.freeze({
+  home_light: new Set([
+    "intent_not_confirmed",
+    "unknown_light_label",
+    "unsupported_light_command",
+    "unsupported_light_capability",
+    "color_temp_out_of_range",
+    "device_unavailable",
+    "device_change_not_confirmed",
+    "action_confirmation_busy",
+    "confirmation_expired",
+  ]),
+  obsidian: new Set([
+    "intent_not_confirmed",
+    "broad_export_forbidden",
+    "one_tool_call_at_a_time",
+    "note_not_found",
+    "path_not_allowed",
+    "sensitive_content_blocked",
+    "obsidian_export_root_required",
+  ]),
+});
+const privateToolFeedbackCategory = (toolName) => {
+  if (toolName === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT) return "home_light";
+  if (isObsidianTool(toolName)) return "obsidian";
+  return null;
+};
 
 const SYSTEM_INSTRUCTION_TEXT = [
   "You are a concise, helpful voice assistant for parked use in TeslaMon.",
@@ -2530,6 +2557,31 @@ export function createTeslaMonGeminiLiveRelay({
       }
     };
 
+    const emitPrivateToolRejected = (category, code, expectedTurnId = null) => {
+      const allowedCodes = category ? PRIVATE_TOOL_REJECT_NOTICE_CODES[category] : null;
+      if (!allowedCodes || typeof code !== "string" || !allowedCodes.has(code)) return false;
+      if (
+        session.closed ||
+        !session.privateToolsEnabled ||
+        session.googleSearch ||
+        !session.toolContext ||
+        now() >= session.accessExpiresAt ||
+        session.state !== "responding" ||
+        session.turnInterrupted ||
+        typeof session.turnId !== "string" ||
+        !session.turnId ||
+        session.turnAudioBytes <= 0
+      ) {
+        return false;
+      }
+      if (expectedTurnId !== null && session.turnId !== expectedTurnId) return false;
+      return sendJson(
+        clientWs,
+        { type: "private_tool_rejected", turnId: session.turnId, category, code },
+        limits.maxBufferedBytes,
+      );
+    };
+
     const sendObsidianSessionRejection = (calls, code) => {
       const ctx = session.toolContext;
       if (!ctx || session.googleSearch || ![...ctx.allowedToolNames].some(isObsidianTool)) return false;
@@ -2552,6 +2604,7 @@ export function createTeslaMonGeminiLiveRelay({
       }
       for (const call of fresh) trackBoundedId(ctx.handledCallIds, call.id);
       emitDiagnostic("tool_call_rejected", { code, count: fresh.length });
+      emitPrivateToolRejected("obsidian", code);
       if (session.state === "responding") resetResponseTimer();
       return true;
     };
@@ -2606,6 +2659,7 @@ export function createTeslaMonGeminiLiveRelay({
         const ctx = session.toolContext;
         if (ctx) trackBoundedId(ctx.handledCallIds, pending.callId);
         sendToolResponse(pending.callId, pending.call.name, { ok: false, code: sendUpstreamCode });
+        emitPrivateToolRejected(privateToolFeedbackCategory(pending.call.name), sendUpstreamCode, pending.turnId);
         emitDiagnostic("tool_call", {
           tool: pending.call.name,
           ok: false,
@@ -2777,6 +2831,7 @@ export function createTeslaMonGeminiLiveRelay({
         if (!session.closed && ctx && !ctx.cancelledCallIds.has(pending.callId)) {
           trackBoundedId(ctx.handledCallIds, pending.callId);
           sendToolResponse(pending.callId, pending.call.name, { ok: false, code: "confirmation_expired" });
+          emitPrivateToolRejected(privateToolFeedbackCategory(pending.call.name), "confirmation_expired", pending.turnId);
           emitDiagnostic("tool_call", {
             tool: pending.call.name,
             ok: false,
@@ -2888,6 +2943,9 @@ export function createTeslaMonGeminiLiveRelay({
         }, pending);
         sendJson(clientWs, resolved, limits.maxBufferedBytes);
         sendToolResponse(pending.callId, pending.call.name, safeResult);
+        if (safeResult.ok !== true) {
+          emitPrivateToolRejected(privateToolFeedbackCategory(pending.call.name), safeResult.code, pending.turnId);
+        }
         emitDiagnostic("tool_call", {
           tool: pending.call.name,
           ok: safeResult.ok === true,
@@ -2952,6 +3010,7 @@ export function createTeslaMonGeminiLiveRelay({
       ) {
         trackBoundedId(ctx.handledCallIds, call.id);
         sendToolResponse(call.id, call.name, { ok: false, code: "intent_not_confirmed" });
+        emitPrivateToolRejected("home_light", "intent_not_confirmed");
         emitDiagnostic("tool_call", { tool: call.name, ok: false, code: "intent_not_confirmed" });
         return;
       }
@@ -3085,6 +3144,7 @@ export function createTeslaMonGeminiLiveRelay({
           ) {
             trackBoundedId(ctx.handledCallIds, call.id);
             sendToolResponse(call.id, call.name, { ok: false, code: "action_confirmation_busy" });
+            emitPrivateToolRejected("home_light", "action_confirmation_busy", turnSnapshot.turnId);
             emitDiagnostic("tool_call", {
               tool: call.name,
               ok: false,
@@ -3148,6 +3208,9 @@ export function createTeslaMonGeminiLiveRelay({
         }
         trackBoundedId(ctx.handledCallIds, call.id);
         sendToolResponse(call.id, call.name, safeResult);
+        if (safeResult.ok !== true) {
+          emitPrivateToolRejected(privateToolFeedbackCategory(call.name), safeResult.code, turnSnapshot?.turnId ?? "");
+        }
         emitDiagnostic("tool_call", {
           tool: call.name,
           ok: safeResult.ok === true,

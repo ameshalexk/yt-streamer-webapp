@@ -175,7 +175,7 @@ test("real webapp/src/server.js entry point boots with synthetic HA lights + who
 
   // Health & static assets never leak vault root, notes, owner email, or entity IDs
   const indexHtml = await (await fetch(`http://127.0.0.1:${port}/`)).text();
-  assert.match(indexHtml, /teslamon-pet\.js\?v=20261210-aura-voice-navigation/);
+  assert.match(indexHtml, /teslamon-pet\.js\?v=20261210-aura-private-tool-feedback/);
   const leakedCheck = JSON.stringify(healthRes) + indexHtml;
   for (const secret of [OWNER_EMAIL, synthVault, "SYNTHETIC_SERVER_NOTE_MARKER", "light.kitchen_main"]) {
     assert.equal(leakedCheck.includes(secret), false, `must not expose ${secret}`);
@@ -483,11 +483,24 @@ test("entry-point HTTP/WS + signed Access JWT flow blocks denied domains, vault 
 
   // Turn 1: Obsidian escape + search + .obsidian block
   ws.send(JSON.stringify({ type: "turn_start" }));
-  assert.equal((await inbox.next()).data.type, "listening");
+  const listen1 = await inbox.next();
+  assert.equal(listen1.data.type, "listening");
   ws.send(Buffer.alloc(640, 1), { binary: true });
   ws.send(JSON.stringify({ type: "turn_end" }));
   assert.equal((await inbox.next()).data.type, "responding");
   assert.equal((await inbox.next()).data.type, "transcript"); // user
+  assert.deepEqual((await inbox.next()).data, {
+    type: "private_tool_rejected",
+    turnId: listen1.data.turnId,
+    category: "obsidian",
+    code: "intent_not_confirmed",
+  });
+  assert.deepEqual((await inbox.next()).data, {
+    type: "private_tool_rejected",
+    turnId: listen1.data.turnId,
+    category: "obsidian",
+    code: "path_not_allowed",
+  });
   assert.equal((await inbox.next()).data.type, "transcript"); // assistant
   assert.equal((await inbox.next()).data.type, "turn_complete");
 

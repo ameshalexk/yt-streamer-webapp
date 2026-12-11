@@ -4,7 +4,7 @@
 // never uploads wake monitoring or idle audio, never stores audio/transcripts
 // persistently, and never holds an API key in the browser.
 import { requestTeslaMicrophone } from './teslamon-capture.js?v=20261204-command-preview';
-import { createPcm16Resampler } from './teslamon-gemini-live.js?v=20261207-gemini-live1';
+import { createPcm16Resampler } from './teslamon-gemini-live.js?v=20261210-aura-private-tool-feedback';
 
 export const GEMINI_COMMAND_STT_MODEL_ID = 'gemini-3.5-transcribe-live';
 export const GEMINI_COMMAND_STT_LABEL = 'Gemini transcription · sends spoken commands to Google';

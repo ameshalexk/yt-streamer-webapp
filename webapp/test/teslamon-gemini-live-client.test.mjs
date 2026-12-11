@@ -2410,3 +2410,77 @@ for (const [model, thinkingLevel] of [
     });
   }
 }
+
+test("private_tool_rejected requires exact fields, active private owner turn, and clears on new turn or disconnect", async t => {
+  const f = privateSessionFixture();
+  const { client, documentObj } = f;
+  t.after(() => client.dispose());
+  client.setCapabilities({ privateToolsAvailable: true, lightWriteAvailable: true });
+  const socket = await f.connect();
+
+  // Ignored before turn starts and while listening
+  socket.emitJson({ type: "private_tool_rejected", turnId: "t_1_priv", category: "obsidian", code: "broad_export_forbidden" });
+  assert.equal(client.privateToolRetry, "");
+  socket.emitJson({ type: "listening", turnId: "t_1_priv" });
+  socket.emitJson({ type: "private_tool_rejected", turnId: "t_1_priv", category: "home_light", code: "unknown_light_label" });
+  assert.equal(client.privateToolRetry, "", "no retry banner while listening");
+
+  client.release();
+  socket.emitJson({ type: "responding", turnId: "t_1_priv" });
+
+  // Stale, unknown, malformed, or extra-field payloads are ignored
+  for (const bad of [
+    { type: "private_tool_rejected", turnId: "t_stale", category: "home_light", code: "unknown_light_label" },
+    { type: "private_tool_rejected", turnId: "t_1_priv", category: "home_light", code: "unknown_light_label", transcript: "secret" },
+    { type: "private_tool_rejected", turnId: "t_1_priv", category: "obsidian", code: "note_not_found", path: "/vault/secret.md" },
+    { type: "private_tool_rejected", turnId: "t_1_priv", category: "locks", code: "intent_not_confirmed" },
+    { type: "private_tool_rejected", turnId: "t_1_priv", category: "obsidian", code: "session_entitlement_lost" },
+    { type: "private_tool_rejected", turnId: "t_1_priv", category: "obsidian" },
+  ]) {
+    socket.emitJson(bad);
+  }
+  assert.equal(client.privateToolRetry, "");
+
+  // Hidden document rejects notice
+  documentObj.hidden = true;
+  socket.emitJson({ type: "private_tool_rejected", turnId: "t_1_priv", category: "home_light", code: "unknown_light_label" });
+  assert.equal(client.privateToolRetry, "");
+  documentObj.hidden = false;
+
+  // Valid current-turn home_light and obsidian notices show concise safe copy
+  socket.emitJson({ type: "private_tool_rejected", turnId: "t_1_priv", category: "home_light", code: "unknown_light_label" });
+  assert.match(client.privateToolRetry, /allowed list/i);
+  assert.doesNotMatch(client.privateToolRetry, /light\.[a-z_]|secret|vault/i);
+
+  socket.emitJson({ type: "private_tool_rejected", turnId: "t_1_priv", category: "obsidian", code: "broad_export_forbidden" });
+  assert.match(client.privateToolRetry, /specific Obsidian topic/i);
+
+  // Persists across turn_complete so the user can read it, then clears on next turn
+  socket.emitJson({ type: "turn_complete", turnId: "t_1_priv", turnsRemaining: 5 });
+  assert.match(client.privateToolRetry, /specific Obsidian topic/i);
+
+  const nextStart = client.start();
+  await flushMicrotasks();
+  assert.equal(await nextStart, true);
+  socket.emitJson({ type: "listening", turnId: "t_2_priv" });
+  assert.equal(client.privateToolRetry, "", "clears when a new turn starts");
+
+  // Clears on disconnect
+  client.release();
+  socket.emitJson({ type: "responding", turnId: "t_2_priv" });
+  socket.emitJson({ type: "private_tool_rejected", turnId: "t_2_priv", category: "obsidian", code: "note_not_found" });
+  assert.match(client.privateToolRetry, /No matching Obsidian note/i);
+  socket.emitClose(1006, "");
+  assert.equal(client.privateToolRetry, "", "clears on disconnect");
+
+  // Non-private session ignores private_tool_rejected
+  const nonPriv = privateSessionFixture();
+  t.after(() => nonPriv.client.dispose());
+  nonPriv.client.setCapabilities({ privateToolsAvailable: false, googleSearchAvailable: false });
+  const npSocket = await nonPriv.connect();
+  npSocket.emitJson({ type: "listening", turnId: "t_1_np" });
+  nonPriv.client.release();
+  npSocket.emitJson({ type: "responding", turnId: "t_1_np" });
+  npSocket.emitJson({ type: "private_tool_rejected", turnId: "t_1_np", category: "obsidian", code: "note_not_found" });
+  assert.equal(nonPriv.client.privateToolRetry, "");
+});
