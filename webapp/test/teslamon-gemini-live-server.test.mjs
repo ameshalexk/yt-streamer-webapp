@@ -2252,6 +2252,108 @@ test("hands-free Obsidian waits for the final owner transcript and continues aft
   assert.equal((await once(client, "close"))[0], 1000);
 });
 
+test("working completion evidence must be explicit and consistent on that provider frame", () => {
+  const completion = ({ top, inner } = {}) => extractGeminiLiveServerEvents({
+    ...(top === undefined ? {} : { interactionStatus: top }),
+    serverContent: { turnComplete: true, ...(inner === undefined ? {} : { interactionStatus: inner }) },
+  }).at(-1);
+  assert.deepEqual(completion({ inner: "IN_PROGRESS" }), { kind: "turn_complete", working: true });
+  assert.deepEqual(completion({ top: "IN_PROGRESS", inner: "IDLE" }), { kind: "turn_complete" });
+  assert.deepEqual(completion({ top: "IN_PROGRESS", inner: "unknown" }), { kind: "turn_complete" });
+  assert.deepEqual(completion({ inner: "IDLE" }), { kind: "turn_complete" });
+  assert.deepEqual(completion(), { kind: "turn_complete" });
+});
+
+test("Gemini 4 Medium Obsidian defers an explicit working completion without accepting partial speech", { timeout: 6000 }, async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "gemini-obsidian-fixture-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, "Apollo Media.md"), "# Apollo Media\nA fixture planning note for Apollo Media.\n");
+  const responses = [];
+  let peer;
+  let setup;
+  let sawAudio;
+  const audioReceived = new Promise(resolve => { sawAudio = resolve; });
+  const send = (payload) => peer.send(Buffer.from(JSON.stringify(payload)), { binary: true });
+  const upstream = await startMockGeminiUpstream(t, ws => {
+    peer = ws;
+    ws.on("message", raw => {
+      const msg = JSON.parse(String(raw));
+      if (msg.setup) { setup = msg.setup; send({ setupComplete: {} }); }
+      if (msg.realtimeInput?.audio) sawAudio();
+      if (msg.toolResponse) {
+        responses.push(...msg.toolResponse.functionResponses);
+        if (msg.toolResponse.functionResponses.some(x => ["topic", "unfinished"].includes(x.id))) {
+          send({ serverContent: { interactionStatus: "IDLE", turnComplete: true } });
+        }
+      }
+    });
+  });
+  const h = await startRelayHarness(t, {
+    enabled: true, upstreamUrl: upstream.url,
+    readOnlyTools: {
+      enabled: true, obsidianEnabled: true,
+      ownerPrincipal: { subject: "owner-sub", issuer: ISSUER },
+      obsidianConfig: { mode: "active_vault_search", vaultRoot: root },
+    },
+  });
+  const session = await h.requestSession({
+    token: mintJwt({ sub: "owner-sub" }),
+    body: { parkedAcknowledged: true, privateTools: true, mode: "handsfree", model: "models/gemini-4-live", thinkingLevel: "medium" },
+  });
+  assert.equal(session.status, 200);
+  const client = h.openClientWs();
+  const inbox = collectMessages(client);
+  await once(client, "open");
+  client.send(JSON.stringify({ type: "auth", ticket: session.body.ticket, parkedAcknowledged: true }));
+  assert.equal((await inbox.next()).data.type, "ready");
+  assert.equal(setup.model, "models/gemini-4-live");
+  assert.equal(setup.generationConfig.thinkingConfig.thinkingLevel, "MEDIUM");
+
+  const search = (id, query) => ({ id, name: "search_obsidian_notes", args: { query } });
+  send({ toolCall: { functionCalls: [search("batch_a", "Apollo Media"), search("batch_b", "Garden Planning")] } });
+  client.send(JSON.stringify({ type: "turn_start" }));
+  assert.equal((await inbox.next()).data.type, "listening");
+  client.send(Buffer.from([1, 0, 1, 0]), { binary: true });
+  await audioReceived;
+
+  send({ serverContent: { inputTranscription: { text: "Find the latest Apollo Media", finished: false } } });
+  send({ toolCall: { functionCalls: [search("topic", "Apollo Media")] } });
+  send({ serverContent: { interactionStatus: "IN_PROGRESS", turnComplete: true } });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(responses.some(x => x.id === "topic"), false);
+  send({ serverContent: {
+    inputTranscription: { text: "Find the latest Apollo Media and Garden Planning notes in Obsidian", finished: true },
+  } });
+  let finished = false;
+  for (let i = 0; i < 8; i++) {
+    const { data } = await inbox.next();
+    assert.notEqual(data.type, "error");
+    if (data.type === "turn_complete") { finished = true; break; }
+  }
+  assert.equal(finished, true);
+  for (const id of ["batch_a", "batch_b"])
+    assert.deepEqual(responses.find(x => x.id === id)?.response, { ok: false, code: "one_tool_call_at_a_time" });
+  assert.equal(responses.find(x => x.id === "topic")?.response?.ok, true);
+  assert.match(JSON.stringify(responses.find(x => x.id === "topic")), /Apollo Media/);
+  client.send(JSON.stringify({ type: "turn_start" }));
+  assert.equal((await inbox.next()).data.type, "listening");
+  client.send(Buffer.from([1, 0, 1, 0]), { binary: true });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  send({ serverContent: { inputTranscription: { text: "Find the latest Apollo Media notes in Obsidian" } } });
+  send({ toolCall: { functionCalls: [search("unfinished", "Apollo Media")] } });
+  send({ serverContent: { interactionStatus: "IN_PROGRESS", turnComplete: true } });
+  let refused = false;
+  for (let i = 0; i < 8; i++) {
+    const { data } = await inbox.next();
+    assert.notEqual(data.type, "error");
+    if (data.type === "turn_complete") { refused = true; break; }
+  }
+  assert.equal(refused,true);
+  assert.deepEqual(responses.find(x => x.id === "unfinished")?.response, { ok: false, code: "intent_not_confirmed" });
+  client.send(JSON.stringify({ type: "stop" }));
+  assert.equal((await once(client, "close"))[0], 1000);
+});
+
 test("private_tool_rejected emits allowlisted codes only on active owner turn without payload leakage", { timeout: 6000 }, async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "gemini-priv-feedback-fixture-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -2382,6 +2484,287 @@ test("private_tool_rejected emits allowlisted codes only on active owner turn wi
   assert.deepEqual(toolResponses.find(r => r.id === "light_bad")?.response, { ok: false, code: "unknown_light_label" });
   assert.deepEqual(toolResponses.find(r => r.id === "obs_broad")?.response, { ok: false, code: "broad_export_forbidden" });
 
+  client.send(JSON.stringify({ type: "stop" }));
+  assert.equal((await once(client, "close"))[0], 1000);
+});
+
+test("parked home light summary reports mixed room counts and accepts a late final room command", { timeout: 15000 }, async (t) => {
+  const responses = new Map(); let peer; let setup; let audioCount=0;
+  const send = payload => peer.send(JSON.stringify(payload));
+  const up=await startMockGeminiUpstream(t, ws => {
+    peer=ws; ws.on("message", raw => {
+      const m=JSON.parse(String(raw));
+      if(m.setup){setup=m.setup;send({setupComplete:{}})}
+      if(m.realtimeInput?.audio) audioCount++;
+      for(const f of m.toolResponse?.functionResponses??[]) responses.set(f.id,f.response)
+    })
+  });
+  const inventory=Array.from({length:5},(_,i)=>({entity_id:"light.gaming_"+(i+1),friendly_name:"Gaming Light "+(i+1),area:"Gaming Room",state:i<3?"on":"off"}));
+  const haCalls=[];
+  const h=await startRelayHarness(t,{upstreamUrl:up.url,readOnlyTools:{
+    enabled:true,haEnabled:true,haLightWriteEnabled:true,
+    ownerPrincipal:{subject:"owner-sub",issuer:ISSUER},
+    haConfig:{"Gaming Light 1":"light.gaming_1"},
+    haLightWriteConfig:Object.fromEntries(inventory.map(x=>[x.friendly_name,x.entity_id])),
+    callHA: async (name,args)=>{
+      haCalls.push([name,args]);
+      if(name==="list_entities")return {offset:0,has_more:false,items:inventory};
+      if(name==="get_entity_state"){
+        if(Array.isArray(args.entity_id))return {states:Object.fromEntries(inventory.filter(x=>args.entity_id.includes(x.entity_id)).map(x=>[x.entity_id,x]))};
+        return inventory.find(x=>x.entity_id===args.entity_id);
+      }
+      if (name === "control_light") {
+      assert.deepEqual(args, { entity_ids: ["light.gaming_1", "light.gaming_2", "light.gaming_3"], action: "turn_off", confirm: true });
+      for (const item of inventory) if (args.entity_ids.includes(item.entity_id)) item.state = "off";
+      return { success: true };
+    }
+    throw Error("Unexpected synthetic Home Assistant request");
+    }
+  }});
+  const sess=await h.requestSession({token:mintJwt(),body:{parkedAcknowledged:true,privateTools:true,mode:"handsfree"}});
+  assert.equal(sess.status,200);
+  const c=h.openClientWs(), inbox=collectMessages(c);
+  await once(c,"open");
+  c.send(JSON.stringify({type:"auth",ticket:sess.body.ticket,parkedAcknowledged:true}));
+  assert.equal((await inbox.next()).data.type,"ready");
+  assert.ok(setup.tools[0].functionDeclarations
+    .find(x => x.name === "get_home_entity_status").parameters.properties.label.enum.includes("All Home Lights"));
+  async function start() {
+    const n=audioCount;
+    c.send(JSON.stringify({type:"turn_start"}));
+    assert.equal((await inbox.next()).data.type,"listening");
+    c.send(Buffer.from([1,0,2,0]),{binary:true});
+    while(audioCount===n) await new Promise(r=>setTimeout(r,5));
+  }
+  const final=text=>send({serverContent:{inputTranscription:{text,finished:true}}});
+  const tool=(id,name,args)=>send({toolCall:{functionCalls:[{id,name,args}]}});
+  async function collectUntil(types){
+    for(let i=0;i<16;i++){const {data}=await inbox.next(3000); if(types.includes(data.type))return data}
+    throw Error("response not found");
+  }
+  async function finish(){
+    send({serverContent:{turnComplete:true}});
+    await collectUntil(["turn_complete"]);
+  }
+  async function response(id){
+    for(let i=0;i<200;i++){if(responses.has(id))return responses.get(id);await new Promise(r=>setTimeout(r,5))}
+    throw Error("missing "+id)
+  }
+  await start();
+  final("what are lights are there in my home");
+  tool("read","get_home_entity_status",{label:"All Home Lights"});
+  const summary = await response("read");
+  assert.equal(summary.ok,true);
+  assert.deepEqual(summary.rooms,[{room:"Gaming Room",on:3,off:2,unknown:0,total:5}]);
+  await finish();
+  await start();
+  tool("write_late","control_home_light",{label:"Game Room Lights",command:"turn_off"});
+  await new Promise(r=>setTimeout(r,900));
+  final("turn off the game room lights");
+  const late=await collectUntil(["action_confirm_request","private_tool_rejected"]);
+  assert.equal(late.type,"action_confirm_request");
+  assert.equal(late.entityCount,5);
+  c.send(JSON.stringify({type:"action_cancel",token:late.token}));
+  await collectUntil(["action_confirm_resolved"]);
+  await finish();
+  await start();
+  final("turn off the game room lights");
+  tool("write_on_time","control_home_light",{label:"Game Room Lights",command:"turn_off"});
+  const onTime=await collectUntil(["action_confirm_request","private_tool_rejected"]);
+  assert.equal(onTime.type,"action_confirm_request"); assert.equal(onTime.entityCount,5);
+  if(onTime.type==="action_confirm_request"){
+    c.send(JSON.stringify({type:"action_cancel",token:onTime.token})); await collectUntil(["action_confirm_resolved"]);
+  }
+  await finish();
+
+  await start();
+  final("what lights are on");
+  tool("read_on","get_home_entity_status",{label:"All Home Lights"});
+  assert.equal((await response("read_on")).totals.on,3);
+  tool("same_turn","control_home_light",{label:"Game Room Lights",command:"turn_off"});
+  assert.deepEqual(await response("same_turn"),{ok:false,code:"light_requires_clean_turn"});
+  await finish();
+
+  await start();
+  tool("missing_final","control_home_light",{label:"Game Room Lights",command:"turn_off"});
+  await finish();
+  assert.deepEqual(await response("missing_final"),{ok:false,code:"light_transcript_incomplete"});
+
+  await start();
+  final("turn off the Gaming Light 1");
+  tool("named","control_home_light",{label:"Gaming Light 1",command:"turn_off"});
+  const named=await collectUntil(["action_confirm_request","private_tool_rejected"]);
+  assert.equal(named.type,"action_confirm_request");
+  assert.equal(named.label,"Gaming Light 1");
+  c.send(JSON.stringify({type:"action_cancel",token:named.token}));
+  await collectUntil(["action_confirm_resolved"]);
+  await finish();
+  assert.equal(haCalls.filter(c=>c[0]==="control_light").length,0);
+
+  await start();
+  final("turn off the gaming room lights");
+  tool("verify_room","control_home_light",{label:"Gaming Room Lights",command:"turn_off"});
+  const room=await collectUntil(["action_confirm_request","private_tool_rejected"]);
+  assert.equal(room.type,"action_confirm_request");
+  assert.equal(haCalls.filter(c=>c[0]==="control_light").length,0);
+  c.send(JSON.stringify({type:"action_confirm",token:room.token}));
+  const resolved = await collectUntil(["action_confirm_resolved"]);
+  assert.equal(resolved.status,"applied");
+  const verified = await response("verify_room");
+  assert.equal(verified.verified,true);
+  assert.equal(verified.lightCount,5);
+  assert.ok(inventory.every(x=>x.state==="off"));
+  assert.equal(haCalls.filter(c=>c[0]==="control_light").length,1);
+  await finish();
+
+  c.send(JSON.stringify({type:"stop"})); await once(c,"close");
+});
+
+test("Gemini 4 Medium parked owner uses one provider-bounded audio utterance without a second light approval", { timeout: 12000 }, async (t) => {
+  const vault = await fs.mkdtemp(path.join(os.tmpdir(), "gemini-owner-boundary-"));
+  t.after(() => fs.rm(vault, { recursive: true, force: true }));
+  await fs.writeFile(path.join(vault, "YT Streamer.md"), "# YT Streamer\nVerified synthetic update for the test.\n");
+  let peer;
+  let audioFrames = 0;
+  const replies = new Map();
+  const send = (frame) => peer.send(JSON.stringify(frame));
+  const upstream = await startMockGeminiUpstream(t, ws => {
+    peer = ws;
+    ws.on("message", raw => {
+      const msg = JSON.parse(String(raw));
+      if (msg.setup) send({ setupComplete: {} });
+      if (msg.realtimeInput?.audio) audioFrames++;
+      for (const response of msg.toolResponse?.functionResponses ?? []) {
+        replies.set(response.id, response.response);
+        if (response.id !== "note") send({ serverContent: { interactionStatus: "IDLE", turnComplete: true } });
+      }
+    });
+  });
+  const devices = [
+    { entity_id: "light.fixture_game", friendly_name: "Game Lamp", area: "Gaming Room", state: "on" },
+    { entity_id: "light.fixture_kitchen", friendly_name: "Kitchen Lamp", area: "Kitchen", state: "on" },
+  ];
+  const writes = [];
+  const harness = await startRelayHarness(t, {
+    enabled: true, upstreamUrl: upstream.url, readOnlyTools: {
+      enabled: true, obsidianEnabled: true, haLightWriteEnabled: true,
+      ownerPrincipal: { subject: "owner-sub", issuer: ISSUER },
+      obsidianConfig: { mode: "active_vault_search", vaultRoot: vault },
+      haLightWriteConfig: { "Game Lamp": "light.fixture_game", "Kitchen Lamp": "light.fixture_kitchen" },
+      callHA: async (name, args) => {
+        if (name === "list_entities") return { offset: 0, has_more: false, items: devices };
+        if (name === "get_entity_state") return {
+          states: Object.fromEntries(devices.filter(d => args.entity_id.includes(d.entity_id)).map(d => [d.entity_id, d])),
+        };
+        assert.equal(name, "control_light");
+        writes.push(args);
+        for (const d of devices) if (args.entity_ids.includes(d.entity_id)) d.state = "off";
+        return { success: true };
+      },
+    },
+  });
+  const ticket = await harness.requestSession({
+    token: mintJwt(),
+    body: { parkedAcknowledged: true, privateTools: true, mode: "handsfree",
+      model: "models/gemini-4-live", thinkingLevel: "medium" },
+  });
+  assert.equal(ticket.status, 200);
+  const client = harness.openClientWs();
+  const inbox = collectMessages(client);
+  await once(client, "open");
+  client.send(JSON.stringify({ type: "auth", ticket: ticket.body.ticket, parkedAcknowledged: true }));
+  assert.equal((await inbox.next()).data.type, "ready");
+
+  let seconds = 0;
+  const begin = async () => {
+    const previousFrames = audioFrames;
+    client.send(JSON.stringify({ type: "turn_start" }));
+    assert.equal((await inbox.next()).data.type, "listening");
+    for (let i = 0; i < 2; i++) client.send(Buffer.alloc(16_000), { binary: true });
+    for (let i = 0; audioFrames < previousFrames + 2 && i < 100; i++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.equal(audioFrames, previousFrames + 2);
+    return seconds++;
+  };
+  const vad = (type, offset) => send({ voiceActivity: { type, audioOffset: offset.toFixed(3) + "s" } });
+  const owner = (text, extra = {}) => send({ serverContent: { inputTranscription: { text, ...extra } } });
+  const lightCall = id => send({ toolCall: { functionCalls: [
+    { id, name: "control_home_light", args: { label: "Game Room Lights", command: "turn_off" } },
+  ] } });
+  const finish = async (id) => {
+    for (let i = 0; i < 15; i++) {
+      const { data } = await inbox.next(3800);
+      assert.notEqual(data.type, "error");
+      assert.notEqual(data.type, "action_confirm_request");
+      if (data.type === "turn_complete") {
+        assert.ok(replies.has(id), id);
+        return replies.get(id);
+      }
+    }
+    assert.fail("turn did not complete: " + id);
+  };
+
+  let t0 = await begin();
+  vad("ACTIVITY_START", t0 + 0.10);
+  owner("Can you find the latest updates in Obsidian notes about YT Streamer?");
+  send({ toolCall: { functionCalls: [
+    { id: "note", name: "search_obsidian_notes", args: { query: "YT Streamer" } },
+  ] } });
+  send({ serverContent: { interactionStatus: "IN_PROGRESS", turnComplete: true } });
+  vad("ACTIVITY_END", t0 + 0.8);
+  for (let i = 0; i < 100 && !replies.has("note"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  const note = replies.get("note");
+  assert.equal(note?.ok, true, JSON.stringify(note));
+  assert.match(JSON.stringify(note), /YT Streamer/);
+  send({ serverContent: { interactionStatus: "IN_PROGRESS", turnComplete: true } });
+  lightCall("after_note");
+  assert.deepEqual(await finish("after_note"), { ok: false, code: "light_requires_clean_turn" });
+  assert.equal(writes.length, 0);
+
+  t0 = await begin();
+  vad("ACTIVITY_START", t0 + 0.10);
+  send({ serverContent: { interimInputTranscription: { text: "turn off the game room lights", finished: true } } });
+  vad("ACTIVITY_END", t0 + 0.8);
+  lightCall("interim");
+  assert.equal((await finish("interim")).ok, false);
+
+  t0 = await begin();
+  vad("ACTIVITY_START", t0 + 0.10);
+  owner("turn off the game room lights");
+  vad("ACTIVITY_END", t0 + 0.8);
+  owner("don't turn off the game room lights");
+  lightCall("correction");
+  assert.equal((await finish("correction")).ok, false);
+
+  t0 = await begin();
+  vad("ACTIVITY_START", t0 - 0.80);
+  owner("turn off the game room lights");
+  vad("ACTIVITY_END", t0 - 0.20);
+  lightCall("stale");
+  assert.equal((await finish("stale")).ok, false);
+
+  t0 = await begin();
+  vad("ACTIVITY_START", t0 + 0.1);
+  owner("turn off the game room lights");
+  vad("ACTIVITY_END", t0 + 0.5);
+  vad("ACTIVITY_START", t0 + 0.6);
+  vad("ACTIVITY_END", t0 + 0.8);
+  lightCall("overlap");
+  assert.equal((await finish("overlap")).ok, false);
+  assert.equal(writes.length, 0);
+
+  t0 = await begin();
+  vad("ACTIVITY_START", t0 + 0.1);
+  owner("turn off the game room lights");
+  vad("ACTIVITY_END", t0 + 0.8);
+  await new Promise(resolve => setTimeout(resolve, 220));
+  send({ serverContent: { interactionStatus: "IN_PROGRESS", turnComplete: true } });
+  lightCall("room");
+  const result = await finish("room");
+  assert.equal(result.verified, true);
+  assert.deepEqual(writes, [{ entity_ids: ["light.fixture_game"], action: "turn_off", confirm: true }]);
+  assert.equal(devices[1].state, "on");
   client.send(JSON.stringify({ type: "stop" }));
   assert.equal((await once(client, "close"))[0], 1000);
 });

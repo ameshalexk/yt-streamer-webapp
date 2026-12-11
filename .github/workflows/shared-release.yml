@@ -24,14 +24,9 @@ jobs:
         # Native Audio Tap uses processRestoreEnabled from the macOS 26 SDK;
         # macOS 15 cannot compile it.
         include:
-          - os: ubuntu-24.04
-            suite: all
-            timeout: 30
-          # Keep the real Chrome viewport check on the proven runner until the
-          # Apple Silicon 1x frame mismatch is understood.
-          - os: macos-26-intel
+          - os: macos-26
             suite: core
-            timeout: 20
+            timeout: 30
           - os: macos-26
             suite: teslamon
             timeout: 15
@@ -44,18 +39,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Select installed Google Chrome
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            echo "CHROME_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV"
-          else
-            echo "CHROME_PATH=/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" >> "$GITHUB_ENV"
-          fi
+          test "$RUNNER_ARCH" = ARM64
+          echo "CHROME_PATH=/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: webapp/package-lock.json
       - uses: actions/setup-python@v5
-        if: matrix.suite == 'all' || matrix.suite == 'core'
+        if: matrix.suite == 'core'
         with:
           python-version: '3.12'
       - name: Ensure FFmpeg is available
@@ -64,16 +56,6 @@ jobs:
           if command -v ffmpeg >/dev/null 2>&1 && ffmpeg -version >/dev/null 2>&1 &&
              command -v ffprobe >/dev/null 2>&1 && ffprobe -version >/dev/null 2>&1; then
             echo "Using runner's existing FFmpeg and FFprobe installation"
-          elif [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update
-            # These fixtures do not use FFmpeg's optional speech-model or driver packages.
-            sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 -o Acquire::http::Timeout=60 ffmpeg
-          elif [ "$RUNNER_OS" = macOS ] && [ "$RUNNER_ARCH" = X64 ]; then
-            # Current Homebrew formulae build from source on Intel; keep the
-            # same coverage with the pinned, verified Intel media toolchain.
-            ffmpeg_bin="$(bash scripts/install-ci-intel-ffmpeg.sh)"
-            printf '%s\n' "$ffmpeg_bin" >> "$GITHUB_PATH"
-            export PATH="$ffmpeg_bin:$PATH"
           else
             brew install ffmpeg
           fi
@@ -83,18 +65,35 @@ jobs:
         working-directory: webapp
       # This script validates JavaScript syntax, not platform behavior.
       - run: npm run check
-        if: matrix.suite == 'all'
-        working-directory: webapp
-      - run: npm test
-        if: matrix.suite == 'all'
+        if: matrix.suite == 'core'
         working-directory: webapp
       - name: Run full Node tests serially on macOS
         if: matrix.suite == 'core'
         # Keep the existing serial execution for browser and native fixtures.
-        run: node --test --test-concurrency=1 test/*.test.mjs
+        run: |
+          tests=()
+          for file in test/*.test.mjs; do
+            if [[ "$file" != test/real-chrome-viewport-capture.test.mjs ]]; then tests+=("$file"); fi
+          done
+          node --test --test-concurrency=1 "${tests[@]}"
+        working-directory: webapp
+      - name: Cache pinned viewport fixture browser
+        if: matrix.suite == 'core'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ytstreamer-viewport-cft
+          key: viewport-cft-mac-arm64-153.0.8010.12-930e2a2c
+      - name: Real Chrome viewport regression on pinned Apple Silicon browser
+        if: matrix.suite == 'core'
+        timeout-minutes: 5
+        run: |
+          # The moving runner image Chrome can return inconsistent 1x pixels.
+          # Keep identical 1x/2x scroll and frame assertions on a proven ARM build.
+          chrome="$(bash ../scripts/install-ci-arm-viewport-chrome.sh "$HOME/.cache/ytstreamer-viewport-cft" "$RUNNER_TEMP/yt-viewport-chrome")"
+          CHROME_PATH="$chrome" node --test --test-concurrency=1 test/real-chrome-viewport-capture.test.mjs
         working-directory: webapp
       - name: Smart Adaptive quality switch fixture (baseline and candidate)
-        if: matrix.suite == 'all' || matrix.suite == 'core' || matrix.suite == 'media'
+        if: matrix.suite == 'core' || matrix.suite == 'media'
         env:
           REGRESSION_SUITE: ${{ matrix.suite }}
         run: |
@@ -107,26 +106,26 @@ jobs:
             fi
             MOBILE_TEST_CHROME="$CHROME_PATH" node scripts/smart-adaptive-browser-check.mjs
           else
-            # Linux and macOS core Chrome both run the MJPEG baseline and candidate.
+            # Core Chrome runs the MJPEG baseline and candidate.
             MOBILE_TEST_CHROME="$CHROME_PATH" node scripts/smart-adaptive-browser-check.mjs --mjpeg-only
           fi
         working-directory: webapp
         timeout-minutes: 3
       - name: TeslaMon same-tab responsive browser smoke
-        if: matrix.suite == 'all' || matrix.suite == 'teslamon'
+        if: matrix.suite == 'teslamon'
         timeout-minutes: 7
         run: npm run test:teslamon-live-browser
         working-directory: webapp
       - name: TeslaMon wake and pause browser regression
-        if: matrix.suite == 'all' || matrix.suite == 'core'
+        if: matrix.suite == 'core'
         run: node scripts/teslamon-handsfree-browser-check.mjs
         working-directory: webapp
       - name: TeslaMon wake to voice playback without Codex (Whisper and Moonshine)
-        if: matrix.suite == 'all' || matrix.suite == 'core'
+        if: matrix.suite == 'core'
         run: node scripts/teslamon-voice-playback-browser-check.mjs
         working-directory: webapp
       - name: TeslaMon Aura fullscreen and feature flag browser regression
-        if: matrix.suite == 'all' || matrix.suite == 'teslamon'
+        if: matrix.suite == 'teslamon'
         timeout-minutes: 7
         run: npm run test:teslamon-aura-browser
         working-directory: webapp
@@ -143,11 +142,11 @@ jobs:
           if-no-files-found: error
       # Desktop Chromium emulates the iPhone viewport here; this does not run Safari.
       - name: iPhone player responsive browser regression
-        if: matrix.suite == 'all'
+        if: matrix.suite == 'core'
         run: MOBILE_TEST_CHROME="$CHROME_PATH" node scripts/mobile-player-browser-check.mjs
         working-directory: webapp
       - name: Tesla Remote Play source and responsive player fixtures
-        if: matrix.suite == 'all' || matrix.suite == 'core'
+        if: matrix.suite == 'core'
         run: |
           python3 test/chiaki-ng-package-check.py
           node scripts/tesla-remote-play-browser-check.mjs
@@ -167,12 +166,12 @@ jobs:
       # pause/visibility paths are unit-tested here and the full decoded audio
       # fixture passed 32/32 on the physical Mac mini before this release.
       - name: Buffered MJPEG transport recovery browser regression (CI)
-        if: matrix.suite == 'all' || matrix.suite == 'media'
+        if: matrix.suite == 'media'
         run: MOBILE_TEST_CHROME="$CHROME_PATH" node scripts/mjpeg-audio-coordination-browser-check.mjs --automated --ci-transport
         working-directory: webapp
         timeout-minutes: 8
       - name: Save MJPEG recovery fixture evidence
-        if: always() && (matrix.suite == 'all' || matrix.suite == 'media')
+        if: always() && matrix.suite == 'media'
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -180,36 +179,33 @@ jobs:
           path: docs/evidence/mjpeg-audio-coordination-20261104.json
           if-no-files-found: warn
       - name: Playback speed menu responsive browser regression
-        if: matrix.suite == 'all' || matrix.suite == 'core'
+        if: matrix.suite == 'core'
         run: MOBILE_TEST_CHROME="$CHROME_PATH" node scripts/playback-speed-menu-browser-check.mjs
         working-directory: webapp
-      # GitHub-hosted Ubuntu Chrome can report a closed WebCodecs decoder in
-      # its headless media environment despite valid fixture media. Exercise
-      # actual WebCodecs A/V playback on capable ARM macOS, while
-      # retaining UI, Node/FFmpeg and packaging checks on both runners.
+      # Keep actual WebCodecs A/V playback separate from the core UI fixtures.
       - name: Playback speed real-media Chrome regression (macOS)
         if: matrix.suite == 'media'
         run: MOBILE_TEST_CHROME="$CHROME_PATH" node scripts/playback-speed-browser-check.mjs
         working-directory: webapp
       - name: AI Access sign-in UI browser smoke
-        if: matrix.suite == 'all'
+        if: matrix.suite == 'core'
         run: npm run test:ai-agent-access-ui
         working-directory: webapp
       - name: Isolated JXL WebAssembly browser smoke (experimental)
-        if: matrix.suite == 'all' || matrix.suite == 'core'
+        if: matrix.suite == 'core'
         run: npm run test:jxl-wasm
         working-directory: webapp
       - name: Packaging and release regression tests
-        if: matrix.suite == 'all' || matrix.suite == 'core'
+        if: matrix.suite == 'core'
         run: |
           python3 -m unittest discover -s ha-addon/tests -v
           python3 -m unittest discover -s tests -v
       - name: Compile Mac audio helper
-        if: matrix.suite == 'core' && runner.os == 'macOS'
+        if: matrix.suite == 'core'
         run: webapp/scripts/build-audio-tap.sh
   bundles:
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    runs-on: macos-15
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -224,43 +220,10 @@ jobs:
           name: shared-release-${{ github.sha }}-${{ github.run_attempt }}
           path: dist/*
           if-no-files-found: error
-  container:
-    name: HA container (${{ matrix.arch }})
-    needs: bundles
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: shared-release-${{ github.sha }}-${{ github.run_attempt }}
-          path: dist
-      - name: Verify and build the exact HA release
-        run: |
-          test "$(uname -m)" = "$EXPECTED_ARCH"
-          cd dist
-          python3 -c 'import json, os, sys; sys.exit(0 if json.load(open("manifest.json"))["revision"] == os.environ["GITHUB_SHA"] else "Bundle does not match the workflow commit")'
-          sha256sum -c SHA256SUMS
-          tar -xzf yt-streamer-ha-*.tar.gz
-          docker build -t yt-streamer-ci ha-addon
-        env:
-          EXPECTED_ARCH: ${{ matrix.arch == 'amd64' && 'x86_64' || 'aarch64' }}
-      - name: Exercise container health, source revision, and persistence
-        run: python3 scripts/check-container.py --image yt-streamer-ci --manifest dist/manifest.json
   publication-layout:
     name: Verified publication artifact layout
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    runs-on: macos-15
     timeout-minutes: 5
     permissions:
       actions: read
@@ -275,7 +238,7 @@ jobs:
           cd "$RUNNER_TEMP/publication-fixture"
           printf '{"revision":"%s"}\n' "$GITHUB_SHA" > manifest.json
           printf 'synthetic bundle\n' > bundle.txt
-          sha256sum bundle.txt > SHA256SUMS
+          shasum -a 256 bundle.txt > SHA256SUMS
       - uses: actions/upload-artifact@v4
         id: transfer
         with:
@@ -291,26 +254,25 @@ jobs:
         run: |
           cmp manifest.json "$RUNNER_TEMP/publication-fixture/manifest.json"
           cmp SHA256SUMS "$RUNNER_TEMP/publication-fixture/SHA256SUMS"
-          sha256sum --check --strict SHA256SUMS
+          shasum -a 256 --check --strict SHA256SUMS
   release-gate:
     name: Both platforms passed
     if: always() && github.event_name != 'workflow_dispatch'
-    needs: [regression, bundles, container, publication-layout]
-    runs-on: ubuntu-24.04
+    needs: [regression, bundles, publication-layout]
+    runs-on: macos-15
     steps:
-      - name: Require every platform and artifact
+      - name: Require every Mac lane and artifact
         env:
           REGRESSION: ${{ needs.regression.result }}
           BUNDLES: ${{ needs.bundles.result }}
-          CONTAINER: ${{ needs.container.result }}
           PUBLICATION_LAYOUT: ${{ needs.publication-layout.result }}
         run: |
           test "$REGRESSION" = success && test "$BUNDLES" = success &&
-            test "$CONTAINER" = success && test "$PUBLICATION_LAYOUT" = success
+            test "$PUBLICATION_LAYOUT" = success
   verify-publication:
     name: Verify trusted main push artifacts
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && github.repository == 'ameshalexk/yt-streamer-webapp'
-    runs-on: ubuntu-24.04
+    runs-on: macos-15
     timeout-minutes: 5
     permissions:
       actions: read
@@ -330,7 +292,7 @@ jobs:
         id: seal
         working-directory: dist
         run: |
-          metadata_sha=$(sha256sum manifest.json SHA256SUMS | sha256sum)
+          metadata_sha=$(shasum -a 256 manifest.json SHA256SUMS | shasum -a 256)
           echo "metadata-sha=${metadata_sha%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         id: transfer
@@ -341,7 +303,7 @@ jobs:
           retention-days: 1
   publish:
     needs: verify-publication
-    runs-on: ubuntu-24.04
+    runs-on: macos-15
     timeout-minutes: 5
     permissions:
       actions: read

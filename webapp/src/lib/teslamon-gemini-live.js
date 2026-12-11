@@ -31,6 +31,7 @@ import { matchesVerifiedAccessEmail } from "./ai-media-agent-trusted-browser-flo
 import { GEMINI_API_KEY_PATTERN, loadGeminiLiveApiKey } from "./teslamon-gemini-credential.js";
 import {
   OBSIDIAN_MODES,
+  HA_LIGHT_SUMMARY_LABEL,
   TESLAMON_GEMINI_TOOL_NAMES,
   createTeslaMonGeminiToolExecutor,
   verifySessionEntitlement,
@@ -210,9 +211,14 @@ const PLAYBACK_OWNER_RETRY_CODES = new Set([
   "owner_request_unverified",
   "query_not_authorized_by_owner",
 ]);
+const HA_LIGHT_FINAL_TRANSCRIPT_WAIT_MS = 2_000;
+const PROVIDER_AUDIO_SETTLE_MS = 180;
+const GEMINI_INPUT_PCM_BYTES_PER_SECOND = 32_000;
 const PRIVATE_TOOL_REJECT_NOTICE_CODES = Object.freeze({
   home_light: new Set([
     "intent_not_confirmed",
+    "light_transcript_incomplete",
+    "light_requires_clean_turn",
     "unknown_light_label",
     "unsupported_light_command",
     "unsupported_light_capability",
@@ -294,6 +300,7 @@ function buildToolsSystemInstruction(declaredToolNames) {
     capabilities.push("read-only Home Assistant status for explicitly configured lights/climate labels");
   }
   if (names.has(TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT)) {
+    parts.push("For an explicit light command, call control_home_light directly using the light or room the owner said. Do not fetch status or call another tool first: the relay resolves approved targets itself. Do not say a light changed until the tool verifies it. If light_transcript_incomplete or light_requires_clean_turn is returned, ask the owner to repeat the light command by itself in a new turn.");
     capabilities.push("Home Assistant light control (turn_on, turn_off, set_brightness 1-100%, set_color RGB, or set_color_temp kelvin as supported — ONLY for explicitly configured light labels or verified physical room light sets when the owner explicitly asks in the current turn)");
   }
   if (names.has(TESLAMON_GEMINI_TOOL_NAMES.GET_TESLA_CHARGING_STATUS)) {
@@ -344,19 +351,19 @@ export function resolveGeminiLiveModelConfigFromEnv(env = process.env) {
   const rawModel = typeof env?.TESLAMON_GEMINI_LIVE_DEFAULT_MODEL === "string" &&
     env.TESLAMON_GEMINI_LIVE_DEFAULT_MODEL.trim()
     ? env.TESLAMON_GEMINI_LIVE_DEFAULT_MODEL.trim()
-    : TESLAMON_GEMINI_LIVE_MODEL;
+    : TESLAMON_GEMINI_LIVE_MODEL_4;
   const rawThinking = typeof env?.TESLAMON_GEMINI_LIVE_DEFAULT_THINKING_LEVEL === "string" &&
     env.TESLAMON_GEMINI_LIVE_DEFAULT_THINKING_LEVEL.trim()
     ? env.TESLAMON_GEMINI_LIVE_DEFAULT_THINKING_LEVEL.trim()
-    : "off";
+    : rawModel === TESLAMON_GEMINI_LIVE_MODEL_4 ? "medium" : "off";
   const check = normalizeGeminiLiveModelAndThinking({
     model: rawModel,
     thinkingLevel: rawThinking,
   });
   if (!check.ok) {
     return Object.freeze({
-      defaultModel: TESLAMON_GEMINI_LIVE_MODEL,
-      defaultThinkingLevel: "off",
+      defaultModel: TESLAMON_GEMINI_LIVE_MODEL_4,
+      defaultThinkingLevel: "medium",
     });
   }
   return Object.freeze({
@@ -1524,6 +1531,13 @@ export function extractGeminiLiveServerEvents(
     events.push({ kind: "go_away" });
   }
 
+  const vad = message.voiceActivity;
+  if (isPlainObject(vad) && (vad.type === "ACTIVITY_START" || vad.type === "ACTIVITY_END") &&
+      typeof vad.audioOffset === "string" && /^\d{1,4}(?:\.\d{1,9})?s$/.test(vad.audioOffset)) {
+    events.push({ kind: "provider_voice_boundary", phase: vad.type,
+      offsetBytes: Math.round(Number(vad.audioOffset.slice(0, -1)) * GEMINI_INPUT_PCM_BYTES_PER_SECOND) });
+  }
+
   const topStatus = extractInteractionStatus(message.interactionStatus);
   if (topStatus) {
     events.push({ kind: "interaction_status", status: topStatus });
@@ -1588,7 +1602,13 @@ export function extractGeminiLiveServerEvents(
     }
 
     if (content.turnComplete === true) {
-      postToolEvents.push({ kind: "turn_complete" });
+      // This must be an explicit marker on this frame, not the last cached status.
+      // A missing, unknown, or contradictory marker is an ordinary completion.
+      const completionMarkers = [message.interactionStatus, content.interactionStatus]
+        .filter(marker => marker !== undefined);
+      const working = completionMarkers.length > 0 &&
+        completionMarkers.every(marker => extractInteractionStatus(marker) === "in_progress");
+      postToolEvents.push({ kind: "turn_complete", ...(working ? { working: true } : {}) });
     }
   }
 
@@ -1998,6 +2018,10 @@ export function createTeslaMonGeminiLiveRelay({
       groundedTurns: 0,
       turnGrounded: false,
       turnAudioBytes: 0,
+      providerSpeechProof: null,
+      privateToolHandledThisTurn: false,
+      providerLastEndOffset: -1,
+      turnLastVoicedInputOffset: -1,
       turnOutputBytes: 0,
       turnSpeechDetected: false,
       turnVoicedFrames: 0,
@@ -2641,12 +2665,67 @@ export function createTeslaMonGeminiLiveRelay({
       return true;
     };
 
-    const getFinalizedPrivateTranscript = () =>
-      session.state === "responding" && session.turnId && session.turnAudioBytes > 0 &&
-      session.turnTranscriptFinalized && !session.turnTranscriptTruncated &&
-      !session.turnInterrupted && !session.turnAnyGrounding
-        ? session.turnOwnerTranscript
-        : "";
+    const ownerHandsFreePrivate = () => session.model === TESLAMON_GEMINI_LIVE_MODEL_4 &&
+      session.thinkingLevel === "medium" && session.mode === "handsfree" &&
+      session.sessionScope === "parked" && session.parkedAcknowledged &&
+      session.privateToolsEnabled && Boolean(session.toolContext) && !session.googleSearch;
+    const proofMatchesTurn = () => ownerHandsFreePrivate() && session.providerSpeechProof?.turnId === session.turnId;
+    const getFinalizedPrivateTranscript = () => {
+      if (session.state !== "responding" || !session.turnId || session.turnAudioBytes <= 0 ||
+          session.turnTranscriptTruncated || session.turnInterrupted || session.turnAnyGrounding) return "";
+      const proof = proofMatchesTurn() ? session.providerSpeechProof : null;
+      if (proof?.blocked) return "";
+      if (session.turnTranscriptFinalized) return session.turnOwnerTranscript;
+      return proof?.ready ? proof.text : "";
+    };
+
+    const refreshProviderSpeechProof = () => {
+      clearTimer("providerSpeechStable");
+      const proof = proofMatchesTurn() ? session.providerSpeechProof : null;
+      if (!proof || proof.blocked || !proof.text || proof.startOffset === null || proof.endOffset === null) return;
+      // Permit frame rounding, not additional voiced input beyond this segment.
+      if (session.turnLastVoicedInputOffset > proof.endOffset + 3_200) {
+        proof.blocked = true;
+        proof.ready = false;
+        return;
+      }
+      if (proof.ready) return;
+      session.timers.providerSpeechStable = setTimeout(() => {
+        if (!proofMatchesTurn() || session.providerSpeechProof !== proof || proof.blocked ||
+            session.closed || session.turnInterrupted || session.turnAnyGrounding) return;
+        proof.ready = true;
+        settlePrivateTool();
+      }, PROVIDER_AUDIO_SETTLE_MS);
+      session.timers.providerSpeechStable.unref?.();
+    };
+
+    const observeProviderVoiceBoundary = ({ phase, offsetBytes }) => {
+      if (!proofMatchesTurn() || session.turnAudioBytes <= 0 ||
+          (session.state !== "listening" && session.state !== "responding")) return;
+      const proof = session.providerSpeechProof;
+      if (offsetBytes < proof.turnStartOffset || offsetBytes > session.sessionInputBytes + 640) return;
+      if (phase === "ACTIVITY_START") {
+        if (proof.startOffset === offsetBytes) return;
+        if (proof.startOffset !== null || offsetBytes <= session.providerLastEndOffset) {
+          proof.blocked = true;
+          proof.ready = false;
+          clearTimer("providerSpeechStable");
+          return;
+        }
+        proof.startOffset = offsetBytes;
+      } else if (proof.startOffset !== null && offsetBytes > proof.startOffset) {
+        if (proof.endOffset === offsetBytes) return;
+        if (proof.endOffset !== null) {
+          proof.blocked = true;
+          proof.ready = false;
+          clearTimer("providerSpeechStable");
+          return;
+        }
+        proof.endOffset = offsetBytes;
+        session.providerLastEndOffset = offsetBytes;
+        refreshProviderSpeechProof();
+      }
+    };
 
     const attachPendingActionFields = (targetObj, pending) => {
       if (pending.brightnessPct !== null && pending.brightnessPct !== undefined) {
@@ -2725,6 +2804,8 @@ export function createTeslaMonGeminiLiveRelay({
       clearPendingPlaybackAuth({ sendUpstreamCode: "owner_request_required" });
       clearPendingPlaybackTool({ notifyClientCode: "turn_ended", rearmResponse: false });
       clearTimer("response");
+      clearTimer("providerSpeechStable");
+      session.providerSpeechProof = null;
       session.playbackResponseTurnEnded = false;
       session.turnsCompleted += 1;
       session.state = "ready";
@@ -2822,7 +2903,7 @@ export function createTeslaMonGeminiLiveRelay({
       return cancelledDeferredTurn;
     };
 
-    const confirmPendingAction = (token) => {
+    const confirmPendingAction = (token, { handsFreeVoice = false } = {}) => {
       const pending = session.pendingActionConfirm;
       const ctx = session.toolContext;
       if (!pending || pending.token !== token) {
@@ -2979,7 +3060,8 @@ export function createTeslaMonGeminiLiveRelay({
           label: pending.label,
           command: pending.command,
         }, pending);
-        sendJson(clientWs, resolved, limits.maxBufferedBytes);
+        if (!handsFreeVoice) sendJson(clientWs, resolved, limits.maxBufferedBytes);
+        session.privateToolHandledThisTurn = true;
         sendToolResponse(pending.callId, pending.call.name, safeResult);
         if (safeResult.ok !== true) {
           emitPrivateToolRejected(privateToolFeedbackCategory(pending.call.name), safeResult.code, pending.turnId);
@@ -3001,6 +3083,7 @@ export function createTeslaMonGeminiLiveRelay({
       sendToolResponse(call.id, call.name, { ok: false, code });
       trackBoundedId(ctx.handledCallIds, call.id);
       emitPrivateToolRejected("home_light", code);
+      emitDiagnostic("tool_call", { tool: call.name, ok: false, code });
       return true;
     };
     let deferredPrivateTool = null;
@@ -3019,6 +3102,8 @@ export function createTeslaMonGeminiLiveRelay({
 
     const dispatchServerToolCall = (call) => {
       const ctx = session.toolContext;
+      const isLightSummary = call.name === TESLAMON_GEMINI_TOOL_NAMES.GET_HOME_STATUS &&
+        call.args?.label === HA_LIGHT_SUMMARY_LABEL;
       if (
         !ctx ||
         session.googleSearch ||
@@ -3057,25 +3142,32 @@ export function createTeslaMonGeminiLiveRelay({
         call.name === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT &&
         session.turnExternalToolData === true
       ) {
-        trackBoundedId(ctx.handledCallIds, call.id);
-        sendToolResponse(call.id, call.name, { ok: false, code: "intent_not_confirmed" });
-        emitPrivateToolRejected("home_light", "intent_not_confirmed");
-        emitDiagnostic("tool_call", { tool: call.name, ok: false, code: "intent_not_confirmed" });
+        rejectDeferredPrivateTool(call, "light_requires_clean_turn");
         return;
       }
 
-      const needsFinalOwnerTranscript = isObsidianTool(call.name) ||
+      const needsFinalOwnerTranscript = isObsidianTool(call.name) || isLightSummary ||
         call.name === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT;
       if (needsFinalOwnerTranscript && session.turnId && session.turnAudioBytes > 0 &&
-          !session.turnTranscriptFinalized && !session.turnInterrupted && !session.turnAnyGrounding) {
+          !getFinalizedPrivateTranscript() && !session.turnInterrupted && !session.turnAnyGrounding) {
         if (deferredPrivateTool) {
           if (deferredPrivateTool.call.id !== call.id)
             rejectDeferredPrivateTool(call, "one_tool_call_at_a_time");
           return;
         }
         deferredPrivateTool = { call, turnId: session.turnId };
-        session.timers.privateToolFinal = setTimeout(() => settlePrivateTool("intent_not_confirmed"), 750);
+        const isLightCall = call.name === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT;
+        // Gemini can propose a light action before its final same-turn transcript.
+        // This bounded grace period never accepts partial, stale, or grounded speech.
+        session.timers.privateToolFinal = setTimeout(
+          () => settlePrivateTool(isLightCall ? "light_transcript_incomplete" : "intent_not_confirmed"),
+          isLightCall ? HA_LIGHT_FINAL_TRANSCRIPT_WAIT_MS : 750,
+        );
         session.timers.privateToolFinal.unref?.();
+        return;
+      }
+      if (call.name === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT && !getFinalizedPrivateTranscript()) {
+        rejectDeferredPrivateTool(call, "light_transcript_incomplete");
         return;
       }
 
@@ -3095,7 +3187,7 @@ export function createTeslaMonGeminiLiveRelay({
         return;
       }
 
-      const requiresPrivateTranscript = [
+      const requiresPrivateTranscript = isLightSummary || [
         TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT,
         TESLAMON_GEMINI_TOOL_NAMES.SEARCH_OBSIDIAN_NOTES,
         TESLAMON_GEMINI_TOOL_NAMES.READ_OBSIDIAN_NOTE,
@@ -3104,6 +3196,8 @@ export function createTeslaMonGeminiLiveRelay({
         ? {
             turnId: session.turnId,
             ownerTranscript: requiresPrivateTranscript ? getFinalizedPrivateTranscript() : session.turnUserTranscript,
+            finalized: requiresPrivateTranscript
+              ? Boolean(getFinalizedPrivateTranscript()) : session.turnTranscriptFinalized === true,
           }
         : null;
 
@@ -3239,6 +3333,21 @@ export function createTeslaMonGeminiLiveRelay({
             timer: confirmTimer,
           };
 
+          if (ownerHandsFreePrivate() &&
+              (pendingConfirmation.command === "turn_on" || pendingConfirmation.command === "turn_off") &&
+              brightnessPct === null && rgbColor === null && colorTempKelvin === null) {
+            if (!proofMatchesTurn() || !session.providerSpeechProof.ready ||
+                getFinalizedPrivateTranscript() !== turnSnapshot.ownerTranscript) {
+              clearPendingActionConfirm({ sendUpstreamCode: "light_transcript_incomplete" });
+              rearmResponseTimerIfResponding();
+              return;
+            }
+            // The authenticated owner opted into voice-only on/off; still use
+            // the same exact-scope verification, revalidation, and readback.
+            confirmPendingAction(token, { handsFreeVoice: true });
+            return;
+          }
+
           const reqPayload = attachPendingActionFields({
             type: "action_confirm_request",
             token,
@@ -3259,6 +3368,7 @@ export function createTeslaMonGeminiLiveRelay({
           clearPendingPlaybackAuth({ sendUpstreamCode: "untrusted_context_blocked" });
         }
         trackBoundedId(ctx.handledCallIds, call.id);
+        if (requiresPrivateTranscript && turnSnapshot?.ownerTranscript) session.privateToolHandledThisTurn = true;
         sendToolResponse(call.id, call.name, safeResult);
         if (safeResult.ok !== true) {
           emitPrivateToolRejected(privateToolFeedbackCategory(call.name), safeResult.code, turnSnapshot?.turnId ?? "");
@@ -3405,6 +3515,12 @@ export function createTeslaMonGeminiLiveRelay({
             session.terminate(1001, "upstream_closing", "upstream_closing");
             return;
           }
+          if (event.kind === "provider_voice_boundary") {
+            const before = getFinalizedPrivateTranscript();
+            observeProviderVoiceBoundary(event);
+            if (before && !getFinalizedPrivateTranscript()) abortPrivateTurnCalls();
+            continue;
+          }
           if (event.kind === "interaction_status") {
             if (
               session.mode === "handsfree" &&
@@ -3433,6 +3549,7 @@ export function createTeslaMonGeminiLiveRelay({
           }
           if (event.kind === "interrupted") {
             session.turnInterrupted = true;
+            clearTimer("providerSpeechStable");
             settlePrivateTool("turn_interrupted");
             abortPrivateTurnCalls();
             completeCancelledPlaybackTurn ||= session.pendingPlaybackTool?.deferredTurnComplete === true;
@@ -3482,6 +3599,20 @@ export function createTeslaMonGeminiLiveRelay({
                   session.turnTranscriptFinalized = true;
                   if (session.mode === "handsfree" && session.state === "listening") {
                     enterHandsFreeResponding();
+                  }
+                }
+                // Only inputTranscription (not interimInputTranscription/model
+                // output) is emitted as a user transcript by the provider parser.
+                const proof = proofMatchesTurn() ? session.providerSpeechProof : null;
+                if (proof && proof.startOffset !== null && event.text.trim()) {
+                  const words = event.text.trim();
+                  if (proof.text !== null && words !== proof.text) {
+                    proof.blocked = true;
+                    proof.ready = false;
+                    clearTimer("providerSpeechStable");
+                  } else if (proof.text === null) {
+                    proof.text = words;
+                    refreshProviderSpeechProof();
                   }
                 }
                 if (event.final && deferredPrivateTool) settlePrivateTool();
@@ -3565,7 +3696,22 @@ export function createTeslaMonGeminiLiveRelay({
             continue;
           }
           if (event.kind === "turn_complete") {
-            settlePrivateTool("intent_not_confirmed");
+            const privateCallPending = session.privateToolHandledThisTurn ||
+              deferredPrivateTool?.turnId === session.turnId ||
+              [...(session.toolContext?.inFlightCalls.values() ?? [])].some(entry => entry.requiresPrivateTranscript) ||
+              // Working frames can precede the model's first tool proposal.
+              // A correlated current owner utterance keeps only this turn open.
+              (proofMatchesTurn() && Boolean(getFinalizedPrivateTranscript()));
+            if (event.working === true && session.model === TESLAMON_GEMINI_LIVE_MODEL_4 &&
+                session.thinkingActive && session.state === "responding" &&
+                session.turnId && !session.turnInterrupted && !session.turnAnyGrounding && privateCallPending) {
+              // Gemini 4 can emit an intermediate completion while still working.
+              // Keep the same turn and existing deadline, and only dispatch once
+              // trusted, finalized speech arrives. Never accept the current partial.
+              continue;
+            }
+            settlePrivateTool(deferredPrivateTool?.call.name === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT
+              ? "light_transcript_incomplete" : "intent_not_confirmed");
             if (session.state !== "responding") continue;
             if (session.pendingPlaybackAuth) {
               recheckPendingPlaybackAuth({ forceFinal: true });
@@ -3855,6 +4001,17 @@ export function createTeslaMonGeminiLiveRelay({
         session.turnTranscriptFinalized = false;
         session.turnAudioBytes += buf.byteLength;
         session.sessionInputBytes += buf.byteLength;
+        if (proofMatchesTurn() &&
+            computePcm16LeRms(buf) >= limits.handsFreeSpeechRmsThresholdMilli / 1000) {
+          session.turnLastVoicedInputOffset = session.sessionInputBytes;
+          const proof = session.providerSpeechProof;
+          if (proof.endOffset !== null && session.turnLastVoicedInputOffset > proof.endOffset + 3_200) {
+            proof.blocked = true;
+            proof.ready = false;
+            clearTimer("providerSpeechStable");
+            abortPrivateTurnCalls();
+          }
+        }
         if (session.mode === "handsfree" && !session.turnSpeechDetected) {
           const rms = computePcm16LeRms(buf);
           const threshold = limits.handsFreeSpeechRmsThresholdMilli / 1000;
@@ -3984,6 +4141,13 @@ export function createTeslaMonGeminiLiveRelay({
         session.turnEndReceived = false;
         session.turnsStarted += 1;
         session.turnId = `t_${session.turnsStarted}_${randomBytes(4).toString("hex")}`;
+        clearTimer("providerSpeechStable");
+        session.providerSpeechProof = ownerHandsFreePrivate() ? {
+          turnId: session.turnId, turnStartOffset: session.sessionInputBytes,
+          startOffset: null, endOffset: null, text: null, ready: false, blocked: false,
+        } : null;
+        session.turnLastVoicedInputOffset = -1;
+        session.privateToolHandledThisTurn = false;
         session.turnUserTranscript = "";
         session.turnOwnerTranscript = "";
         session.turnTranscriptFinalized = false;

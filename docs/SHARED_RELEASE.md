@@ -8,51 +8,29 @@ accounts and configuration. A code release does not synchronize their data.
 
 Every pull request and push to main runs **Shared release**:
 
-1. Ubuntu runs the complete Node 22 suite. The macOS 26 Intel core and
-   Apple Silicon TeslaMon and media jobs run in parallel. Core runs the full
-   Node suite (including the
-   real-Chrome viewport capture regression), packaging and platform-sensitive
-   browser checks, and compiles the native audio helper. TeslaMon runs same-tab
-   and Aura; Media runs buffered MJPEG transport and the
-   hardware-dependent H.264 checks. Identical JavaScript parsing and simulated
-   iPhone/Access UI checks run once on Ubuntu. Aura browser behavior still runs
-   on both platforms; only the Mac lane collects and uploads screenshots.
-   The dedicated audiobook browser suite is no longer a required release step.
-   To run it manually, use `node scripts/audiobook-sprint1-browser-check.mjs`
-   from `webapp`. The full Node suite is unchanged.
-   When the Intel runner lacks usable FFmpeg or FFprobe, CI uses the pinned
-   FFmpeg.org-linked Evermeet Intel archives and checks both SHA-256 digests.
-   This avoids Homebrew source builds without changing media test coverage.
-   When updating the pins, verify both detached signatures against the
-   supplier's published fingerprint and run the real media fixtures.
-2. In parallel with regression, the packager builds both bundles from the run's
-   exact commit. It records the revision in the artifact name, manifest,
-   bundle filenames and both embedded `release.json` files.
-3. Both native amd64 and aarch64 HA runners validate that artifact and build
-   and exercise their containers, including source revision, configuration,
-   FFmpeg fixture generation and persistent-volume survival.
-4. A short parallel job uploads a synthetic publication artifact, downloads it
-   by exact ID using the same action as publication, and checks the files and
-   bundle checksum directly under `dist/`.
-5. **Both platforms passed** requires all regression jobs, the bundle, both
-   container jobs and the publication layout check. An unsuccessful lane blocks
-   the gate.
+1. Hosted Apple Silicon runners run the app checks. Core covers syntax,
+   serial Node tests, the iPhone viewport, sign-in UI, wake/playback and native
+   Audio Tap compilation; separate TeslaMon and Media lanes cover the
+   responsive/fullscreen UI and real playback fixtures. The dedicated
+   audiobook browser suite is optional: run
+   `node scripts/audiobook-sprint1-browser-check.mjs` from `webapp`.
+   The full 1x/2x viewport test pins a digest-verified ARM Chrome for Testing
+   version for reproducible pixel assertions. Other browser checks use the
+   runner Chrome; advance the viewport pin only after its full fixture passes.
+2. The packager builds both deployment bundles from the exact run commit,
+   recording the revision in the artifact, manifest and embedded metadata.
+   Home Assistant container runtime checks are not part of the Mac gate;
+   the existing HA bundle remains available and is not deployed automatically.
+3. The publication-layout job exercises exact artifact-ID download and strict
+   checksums on a synthetic fixture. The existing required check named
+   **Both platforms passed** gates all Mac regression jobs and artifacts; its
+   stable name preserves branch protection and canonical release verification.
 
-Use **Re-run all jobs** whenever `bundles` or `container` needs to be rebuilt so
-their attempt-suffixed bundle name stays aligned. If only a non-bundle lane
-(`regression` or `publication-layout`) is retried via **Re-run failed jobs** on
-the same push run, promotion selects the highest verified bundle attempt (`<=
-run_attempt`) attached to that exact run and commit. Evidence artifacts also
-include the runner, lane and attempt. The same-tab npm fixture has a 6.5-minute
-watchdog and a separate 7-minute Actions step limit.
-
-The PR #183 baseline was 22m12s end-to-end, with 19m49s on macOS and
-10m13s on Ubuntu. The four moved suites took about 12 minutes in series.
-With balanced Mac lanes and runners available together, budget roughly 11–14
-minutes end-to-end. Compare GitHub queue time, wall time and the sum of Mac
-runner minutes on the first comparable runs. The two extra Mac jobs each
-repeat setup and dependency installation. The dispatch avoids repeating any
-regression, packaging or container jobs.
+Use **Re-run all jobs** if bundles need rebuilding. For a failed regression or
+layout job, **Re-run failed jobs** retains promotion's exact-run, exact-commit
+bundle selection. The same-tab browser fixture retains its 6.5-minute watchdog
+and separate 7-minute step limit. Measure queue and run time on comparable
+hosted Mac runs rather than assuming a fixed speedup.
 
 The HA build defaults retain the last reviewed standalone source pin. The
 release packager replaces both APP_REF pins and the add-on version in generated

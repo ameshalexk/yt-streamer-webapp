@@ -128,7 +128,9 @@ const ERROR_MESSAGES = Object.freeze({
 const PRIVATE_TOOL_REJECT_FIELDS = Object.freeze(['type', 'turnId', 'category', 'code']);
 const PRIVATE_TOOL_REJECT_MESSAGES = Object.freeze({
   home_light: Object.freeze({
-    intent_not_confirmed: 'Light request wasn’t confirmed. Say the light name and action again.',
+    intent_not_confirmed: 'The light or action did not match what was heard. Say the light or room name and action again.',
+    light_transcript_incomplete: 'The full light command wasn’t heard. Say the light or room name and action again.',
+    light_requires_clean_turn: 'This turn already used another tool. Say the light command by itself in a new turn.',
     unknown_light_label: 'That light isn’t in your allowed list. Try naming a configured light.',
     unsupported_light_command: 'That light action isn’t supported. Try on, off, brightness, or color.',
     unsupported_light_capability: 'That light doesn’t support that setting. Try on, off, or another allowed option.',

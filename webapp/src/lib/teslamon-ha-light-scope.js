@@ -127,9 +127,7 @@ export function createHaLightScopeResolver({ individuals, inventory = [], groups
 
 // Read a bounded authoritative inventory inside the owner session. This is not
 // a model tool: the model never supplies MCP method names, filters or entity IDs.
-export async function readHaLightScopeInventory({ call, options, phrase, maxBytes = 32768 }) {
-  const parse = parseHaLightScopePhrase(phrase);
-  if (!parse || parse.kind === 'home') return { inventory: [], groups: [] };
+async function readHaLightInventory({ call, options, maxBytes }) {
   const inventory = [];
   let offset = 0;
   for (let page = 0; page < 8; page++) {
@@ -145,6 +143,13 @@ export async function readHaLightScopeInventory({ call, options, phrase, maxByte
     }
     offset = raw.next_offset;
   }
+  return inventory;
+}
+
+export async function readHaLightScopeInventory({ call, options, phrase, maxBytes = 32768 }) {
+  const parse = parseHaLightScopePhrase(phrase);
+  if (!parse || parse.kind === 'home') return { inventory: [], groups: [] };
+  const inventory = await readHaLightInventory({ call, options, maxBytes });
   if (!parse.room) return { inventory, groups: [] };
   const room = lightRoomStem(parse.room);
   const candidates = inventory.filter(item => LIGHT_ID.test(item?.entity_id) &&
@@ -169,4 +174,40 @@ export async function readHaLightScopeInventory({ call, options, phrase, maxByte
     groups.push({ label: candidate.friendly_name, entityIds });
   }
   return { inventory, groups };
+}
+
+/** Return bounded room counts, using only authorized physical light IDs. */
+export async function readHaLightSummary({ call, options, individuals, maxBytes, resultBudget }) {
+  const authorized = new Set(individuals.filter(entry => !entry.isRoomAlias)
+    .map(entry => entry.entityId).filter(id => LIGHT_ID.test(id)));
+  const inventory = await readHaLightInventory({ call, options, maxBytes });
+  const seen = new Set(), rooms = new Map();
+  const counts = () => ({ on: 0, off: 0, unknown: 0, total: 0 });
+  const totals = counts();
+  for (const item of inventory) {
+    const id = item?.entity_id;
+    if (!authorized.has(id) || seen.has(id) || item.hidden === true || item.enabled === false) continue;
+    // Group state is not bulb state. Explicit grouped entities, if supplied, are
+    // excluded in addition to filtering to individually authorized IDs.
+    if (Array.isArray(item.attributes?.entity_id) || item.is_group === true) continue;
+    const name = typeof item.area === 'string' ? item.area.normalize('NFKC').trim() : '';
+    const key = roomKey(name);
+    if (EXCLUDED_ROOM.test(key)) continue;
+    seen.add(id);
+    const bucket = key || 'unassigned';
+    if (!rooms.has(bucket)) rooms.set(bucket, { room: key && NAME.test(name) ? name : 'Unassigned', ...counts() });
+    const state = item.state === 'on' || item.state === 'off' ? item.state : 'unknown';
+    for (const group of [totals, rooms.get(bucket)]) {
+      group[state]++;
+      group.total++;
+    }
+  }
+  const ordered = [...rooms.values()].sort((a,b) => b.on - a.on || a.room.localeCompare(b.room));
+  const result = { ok: true, untrustedData: true, source: 'approved_home_lights', totals,
+    rooms: ordered, truncated: false };
+  while (result.rooms.length && Buffer.byteLength(JSON.stringify(result), 'utf8') > resultBudget) {
+    result.rooms.pop();
+    result.truncated = true;
+  }
+  return result;
 }

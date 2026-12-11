@@ -407,7 +407,7 @@ test("HA light control: one successful scoped light call via turn-bound confirma
   assert.equal(ready.data.type, "ready");
   assert.equal(ready.data.capabilities.haLightWrite, true);
 
-  // Turn 1: assistant transcript alone must be rejected with intent_not_confirmed and zero HA calls
+  // Turn 1: assistant transcript alone must be rejected as incomplete and produce zero HA calls
   client.send(JSON.stringify({ type: "turn_start" }));
   assert.equal((await inbox.next()).data.type, "listening");
   client.send(JSON.stringify({ type: "turn_end" }));
@@ -420,7 +420,7 @@ test("HA light control: one successful scoped light call via turn-bound confirma
   assert.deepEqual(upstreamToolResponses[0], {
     id: "ha-assistant-only",
     name: TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT,
-    response: { ok: false, code: "intent_not_confirmed" },
+    response: { ok: false, code: "light_transcript_incomplete" },
   });
 
   // Turn 2: matching owner user transcript -> confirmation gate -> single scoped HA light call
@@ -878,8 +878,8 @@ test("Obsidian read-only adapter enforces export root contract, blocks symlinks 
 test("model config resolution, owner capabilities gating, and signed parked ticket enforcement", async (t) => {
   // 1) Env model config resolution and normalization
   assert.deepEqual(resolveGeminiLiveModelConfigFromEnv({}), {
-    defaultModel: TESLAMON_GEMINI_LIVE_MODEL_3_8,
-    defaultThinkingLevel: "off",
+    defaultModel: TESLAMON_GEMINI_LIVE_MODEL_4,
+    defaultThinkingLevel: "medium",
   });
   assert.deepEqual(
     resolveGeminiLiveModelConfigFromEnv({
@@ -898,8 +898,8 @@ test("model config resolution, owner capabilities gating, and signed parked tick
       TESLAMON_GEMINI_LIVE_DEFAULT_THINKING_LEVEL: "high",
     }),
     {
-      defaultModel: TESLAMON_GEMINI_LIVE_MODEL_3_8,
-      defaultThinkingLevel: "off",
+      defaultModel: TESLAMON_GEMINI_LIVE_MODEL_4,
+      defaultThinkingLevel: "medium",
     },
   );
   assert.deepEqual(
@@ -907,8 +907,8 @@ test("model config resolution, owner capabilities gating, and signed parked tick
       TESLAMON_GEMINI_LIVE_DEFAULT_MODEL: "models/gemini-nonexistent",
     }),
     {
-      defaultModel: TESLAMON_GEMINI_LIVE_MODEL_3_8,
-      defaultThinkingLevel: "off",
+      defaultModel: TESLAMON_GEMINI_LIVE_MODEL_4,
+      defaultThinkingLevel: "medium",
     },
   );
   assert.deepEqual(
@@ -2253,7 +2253,9 @@ test("signed parked Aura relay gates lights and note excerpts on the current fin
   const excerpt = await result("read-matched", read, { note_path: "route.md" });
   assert.equal(excerpt.excerpt, found.results[0].snippet);
   assert.ok(excerpt.truncated);
-  assert.deepEqual(await result("injected-write", light, { label: "Desk Lamp", command: "turn_on" }), denied);
+  assert.deepEqual(await result("injected-write", light, { label: "Desk Lamp", command: "turn_on" }), {
+    ok: false, code: "light_requires_clean_turn",
+  });
   finishTurn();
   startTurn(topic);
   assert.deepEqual(await result("stale-note", read, { note_path: "route.md" }), denied);
@@ -2262,7 +2264,9 @@ test("signed parked Aura relay gates lights and note excerpts on the current fin
   const lightText = "Set study lights to 3200 Kelvin";
   const lightArgs = { label: "Study Lights", command: "set_color_temp", color_temp_kelvin: 3200 };
   startTurn(lightText, { audio: false });
-  assert.deepEqual(await result("no-audio-write", light, lightArgs), denied);
+  assert.deepEqual(await result("no-audio-write", light, lightArgs), {
+    ok: false, code: "light_transcript_incomplete",
+  });
   finishTurn();
   startTurn("Turn on garage lights");
   assert.deepEqual(await result("unsupported-target", light, { label: "Garage Lights", command: "turn_on" }),
