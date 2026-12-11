@@ -988,6 +988,15 @@ test("Obsidian authorization excludes unrelated clauses and preserves private lo
     assert.equal(obsidianQueryEntailedByTranscript(query, transcript), false);
 });
 
+test("Obsidian update lookup preserves exact topic and refuses corrected requests", () => {
+  const spoken = "Can you find the latest updates in Obsidian notes about YT Streamer?";
+  assert.equal(obsidianQueryEntailedByTranscript("YT Streamer", spoken), true);
+  assert.equal(obsidianQueryEntailedByTranscript("latest updates YT Streamer", spoken), true);
+  assert.equal(obsidianQueryEntailedByTranscript("Streamer", spoken), false);
+  assert.equal(obsidianQueryEntailedByTranscript("YT Streamer and Orion", spoken), false);
+  assert.equal(obsidianQueryEntailedByTranscript("YT Streamer", spoken + " Actually, find Orion notes instead."), false);
+});
+
 test("Obsidian natural lookup uses only the explicitly spoken topic", () => {
   const valid = [
     "Can you look for the latest notes on Apollo Media in Obsidian?",

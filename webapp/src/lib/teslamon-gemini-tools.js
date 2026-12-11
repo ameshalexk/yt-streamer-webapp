@@ -208,6 +208,9 @@ const OBSIDIAN_NATURAL_SEARCH_FORMS = [
   /^what\s+did\s+i\s+write\s+(?:about|on|regarding)\s+(.+?)\s+(?:in|from)\s+(?:my\s+|the\s+)?(?:obsidian(?:\s+(?:vault|notes?))?|vault|notes?)$/iu,
   /^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:see|check)\s+if\s+there(?:['’]s|\s+(?:is|are))\s+(?:any(?:thing)?|something|notes?)\s+(?:in|from)\s+(?:my\s+|the\s+)?(?:obsidian(?:\s+(?:vault|notes?))?|vault|notes?)\s+(?:about|on|regarding|related\s+to)\s+(.+)$/iu,
 ];
+const OBSIDIAN_UPDATES_TOPIC_RE =
+  /^(?:(?:please|(?:can|could|would)\s+you)\s+)*(?:find|search\s+for|look\s+for|check|show\s+me)\s+(?:the\s+)?(?:(?:latest|recent|newest)\s+)?updates?\s+(?:in|from)\s+(?:(?:my|the)\s+)?obsidian(?:\s+(?:notes?|vault))?\s+(?:about|on|regarding)\s+(.+?)\s*$/iu;
+
 function naturalObsidianSearchTopic(clause) {
   const text = clause.trim().replace(/[.!?]+$/u, "").replace(/,?\s+please$/iu, "");
   for (const pattern of OBSIDIAN_NATURAL_SEARCH_FORMS) {
@@ -1291,11 +1294,20 @@ export function obsidianQueryEntailedByTranscript(query, ownerTranscript) {
   // Preserve exact matching for established wording that isn't part of this
   // narrower syntax, but never fall back across separate action clauses.
   const normalized = ownerTranscript.normalize("NFKC").trim().replace(LIGHT_WAKE_PREFIX_RE, "");
+  // Never select an earlier topic from an utterance containing a correction.
+  if (/(?:^|[^\p{L}\p{N}])(?:i\s+mean|scratch\s+that|actually|instead|correction)(?![\p{L}\p{N}])/iu.test(normalized)) return false;
   const clauses = normalized.split(actionBoundary).map(clause => clause.trim()).filter(Boolean);
   const exactTokens = (left, right) => left.length > 0 && right.length > 0 &&
     obsidianTermsPresent(left, right) && obsidianTermsPresent(right, left);
   return clauses.some(clause => {
     if (!validateObsidianUserQueryTranscript(clause, { naturalSearch: true }).ok) return false;
+    const updatesTopic = OBSIDIAN_UPDATES_TOPIC_RE.exec(clause)?.[1];
+    if (updatesTopic) {
+      // Only the fully named topic (or the whole original lookup wording)
+      // is authorized. Recency wrappers do not grant any additional topic.
+      return exactTokens(extractObsidianContentTokens(updatesTopic), queryTokens) ||
+        exactTokens(extractObsidianContentTokens(clause), queryTokens);
+    }
     const explicitTopic = naturalObsidianSearchTopic(clause);
     if (explicitTopic) {
       const topics = [explicitTopic, ...explicitTopic.split(/\s+(?:and|or)\s+/iu)];
