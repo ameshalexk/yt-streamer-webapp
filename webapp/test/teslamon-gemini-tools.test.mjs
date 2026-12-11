@@ -988,6 +988,24 @@ test("Obsidian authorization excludes unrelated clauses and preserves private lo
     assert.equal(obsidianQueryEntailedByTranscript(query, transcript), false);
 });
 
+test("Obsidian natural lookup uses only the explicitly spoken topic", () => {
+  const valid = [
+    "Can you look for the latest notes on Apollo Media in Obsidian?",
+    "What are my latest notes about Apollo Media in Obsidian?",
+    "What did I write about Apollo Media in my Obsidian notes?",
+    "Can you search my Obsidian vault for anything related to Apollo Media?",
+    "Could you see if there’s anything in my Obsidian vault about Apollo Media?",
+  ];
+  for (const text of valid) {
+    assert.equal(obsidianQueryEntailedByTranscript("Apollo Media", text), true, text);
+    assert.equal(obsidianQueryEntailedByTranscript("Apollo", text), false, text);
+    assert.equal(obsidianQueryEntailedByTranscript("Video Catalog", text + " Then play Video Catalog."), false, text);
+  }
+  assert.equal(obsidianQueryEntailedByTranscript("passwords", "Look for my notes about passwords in Obsidian"), false);
+  assert.equal(obsidianQueryEntailedByTranscript("Apollo Media", "Don't look for notes about Apollo Media in Obsidian"), false);
+  assert.equal(obsidianQueryEntailedByTranscript("Apollo Media", "What did I write about Apollo Media?"), false);
+});
+
 test("live light scopes dispatch one exact named bulb, a discovered room, or the bounded home set", async () => {
   const active = {
     "Game Room Bulb 1": "light.bulb_1",
