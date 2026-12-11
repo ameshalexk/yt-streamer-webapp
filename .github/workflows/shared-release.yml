@@ -259,7 +259,7 @@ jobs:
     name: Both platforms passed
     if: always() && github.event_name != 'workflow_dispatch'
     needs: [regression, bundles, publication-layout]
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - name: Require every Mac lane and artifact
         env:
