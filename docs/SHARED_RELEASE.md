@@ -20,6 +20,11 @@ Every pull request and push to main runs **Shared release**:
    The dedicated audiobook browser suite is no longer a required release step.
    To run it manually, use `node scripts/audiobook-sprint1-browser-check.mjs`
    from `webapp`. The full Node suite is unchanged.
+   When the Intel runner lacks usable FFmpeg or FFprobe, CI uses the pinned
+   FFmpeg.org-linked Evermeet Intel archives and checks both SHA-256 digests.
+   This avoids Homebrew source builds without changing media test coverage.
+   When updating the pins, verify both detached signatures against the
+   supplier's published fingerprint and run the real media fixtures.
 2. In parallel with regression, the packager builds both bundles from the run's
    exact commit. It records the revision in the artifact name, manifest,
    bundle filenames and both embedded `release.json` files.
