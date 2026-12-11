@@ -2251,3 +2251,130 @@ test("hands-free Obsidian waits for the final owner transcript and continues aft
   client.send(JSON.stringify({ type: "stop" }));
   assert.equal((await once(client, "close"))[0], 1000);
 });
+
+test("private_tool_rejected emits allowlisted codes only on active owner turn without payload leakage", { timeout: 6000 }, async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "gemini-priv-feedback-fixture-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, "Garden.md"), "# Garden\nTomato watering schedule.\n");
+
+  let peer;
+  const toolResponses = [];
+  const send = (payload) => peer.send(Buffer.from(JSON.stringify(payload)), { binary: true });
+  const upstream = await startMockGeminiUpstream(t, ws => {
+    peer = ws;
+    ws.on("message", raw => {
+      const msg = JSON.parse(String(raw));
+      if (msg.setup) send({ setupComplete: {} });
+      if (msg.toolResponse) {
+        toolResponses.push(...msg.toolResponse.functionResponses);
+        if (msg.toolResponse.functionResponses.some(r => r.id === "light_bad" || r.id === "obs_broad")) {
+          send({ serverContent: { turnComplete: true } });
+        }
+      }
+    });
+  });
+
+  const h = await startRelayHarness(t, {
+    enabled: true,
+    upstreamUrl: upstream.url,
+    readOnlyTools: {
+      enabled: true,
+      haLightWriteEnabled: true,
+      obsidianEnabled: true,
+      ownerPrincipal: { subject: "owner-sub", issuer: ISSUER },
+      haLightWriteConfig: { "Kitchen Lamp": "light.kitchen_lamp" },
+      obsidianConfig: { mode: "active_vault_search", vaultRoot: root },
+    },
+  });
+
+  const session = await h.requestSession({
+    token: mintJwt({ sub: "owner-sub" }),
+    body: { parkedAcknowledged: true, privateTools: true, mode: "ptt" },
+  });
+  assert.equal(session.status, 200);
+  const client = h.openClientWs();
+  const inbox = collectMessages(client);
+  await once(client, "open");
+  client.send(JSON.stringify({ type: "auth", ticket: session.body.ticket, parkedAcknowledged: true }));
+  assert.equal((await inbox.next()).data.type, "ready");
+
+  // Pre-turn Obsidian batch rejection must NOT emit private_tool_rejected
+  send({
+    toolCall: {
+      functionCalls: [
+        { id: "pre_a", name: "search_obsidian_notes", args: { query: "Garden" } },
+        { id: "pre_b", name: "search_obsidian_notes", args: { query: "Tomato" } },
+      ],
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 30));
+
+  // Turn 1: rejected control_home_light (unknown_light_label) -> exact safe notice
+  client.send(JSON.stringify({ type: "turn_start" }));
+  const listen1 = (await inbox.next()).data;
+  assert.equal(listen1.type, "listening");
+  client.send(Buffer.from([1, 0, 2, 0]), { binary: true });
+  client.send(JSON.stringify({ type: "turn_end" }));
+  assert.equal((await inbox.next()).data.type, "responding");
+  send({ serverContent: { inputTranscription: { text: "Turn on the Secret Basement Lamp", finished: true } } });
+  send({
+    toolCall: {
+      functionCalls: [{ id: "light_bad", name: "control_home_light", args: { label: "Secret Basement Lamp", command: "turn_on" } }],
+    },
+  });
+
+  const turn1Frames = [];
+  for (let i = 0; i < 8; i++) {
+    const { data } = await inbox.next();
+    turn1Frames.push(data);
+    if (data.type === "turn_complete") break;
+  }
+  const lightNotice = turn1Frames.find(m => m.type === "private_tool_rejected");
+  assert.deepEqual(lightNotice, {
+    type: "private_tool_rejected",
+    turnId: listen1.turnId,
+    category: "home_light",
+    code: "unknown_light_label",
+  });
+  assert.deepEqual(Object.keys(lightNotice).sort(), ["category", "code", "turnId", "type"]);
+  assert.equal(JSON.stringify(lightNotice).includes("Secret Basement Lamp"), false);
+  assert.equal(JSON.stringify(lightNotice).includes("light.kitchen_lamp"), false);
+
+  // Turn 2: rejected search_obsidian_notes (broad_export_forbidden) -> exact safe notice
+  client.send(JSON.stringify({ type: "turn_start" }));
+  const listen2 = (await inbox.next()).data;
+  assert.equal(listen2.type, "listening");
+  client.send(Buffer.from([1, 0, 2, 0]), { binary: true });
+  client.send(JSON.stringify({ type: "turn_end" }));
+  assert.equal((await inbox.next()).data.type, "responding");
+  send({ serverContent: { inputTranscription: { text: "Export my entire vault", finished: true } } });
+  send({
+    toolCall: {
+      functionCalls: [{ id: "obs_broad", name: "search_obsidian_notes", args: { query: "Garden" } }],
+    },
+  });
+
+  const turn2Frames = [];
+  for (let i = 0; i < 8; i++) {
+    const { data } = await inbox.next();
+    turn2Frames.push(data);
+    if (data.type === "turn_complete") break;
+  }
+  const obsNotice = turn2Frames.find(m => m.type === "private_tool_rejected");
+  assert.deepEqual(obsNotice, {
+    type: "private_tool_rejected",
+    turnId: listen2.turnId,
+    category: "obsidian",
+    code: "broad_export_forbidden",
+  });
+  assert.deepEqual(Object.keys(obsNotice).sort(), ["category", "code", "turnId", "type"]);
+  assert.equal(JSON.stringify(obsNotice).includes(root), false);
+  assert.equal(JSON.stringify(obsNotice).includes("Garden.md"), false);
+
+  // Upstream toolResponse error codes remain unchanged
+  assert.deepEqual(toolResponses.find(r => r.id === "light_bad")?.response, { ok: false, code: "unknown_light_label" });
+  assert.deepEqual(toolResponses.find(r => r.id === "obs_broad")?.response, { ok: false, code: "broad_export_forbidden" });
+
+  client.send(JSON.stringify({ type: "stop" }));
+  assert.equal((await once(client, "close"))[0], 1000);
+});
