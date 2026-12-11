@@ -251,7 +251,7 @@ test("entry-point HTTP/WS + signed Access JWT flow blocks denied domains, vault 
         if (scenario === "owner_full" && step === 1) {
           // Turn 1: owner asks to search whole vault -> model tries symlink escape first, then valid search
           ws.send(Buffer.from(JSON.stringify({
-            serverContent: { inputTranscription: { text: "Check my obsidian vault for Austin charging", finished: true } },
+            serverContent: { inputTranscription: { text: "Could you see if there’s anything in my Obsidian vault about Austin charging?", finished: true } },
           })), { binary: true });
           ws.send(Buffer.from(JSON.stringify({
             toolCall: { functionCalls: [{ id: "c-escape", name: TESLAMON_GEMINI_TOOL_NAMES.READ_OBSIDIAN_NOTE, args: { note_path: "notes/escape.md" } }] },
