@@ -371,7 +371,19 @@ test('end-to-end spoken public-search confirm: prompts on private playback tool,
   const document = Object.assign(new EventTarget(), {
     body,
     hidden: false,
-    createElement: () => Object.assign(new FakeElement(), { querySelector: $ }),
+    createElement: () => {
+      const element = Object.assign(new FakeElement(), { querySelector: $ });
+      let id = '';
+      Object.defineProperty(element, 'id', {
+        get: () => id,
+        set: (value) => {
+          if (id && elements.get('#' + id) === element) elements.delete('#' + id);
+          id = value;
+          if (id) elements.set('#' + id, element);
+        },
+      });
+      return element;
+    },
     querySelector: () => null,
   });
 
@@ -561,6 +573,9 @@ test('end-to-end spoken public-search confirm: prompts on private playback tool,
       get_playback_revision: () => 1,
       get_player_state: () => ({ playback_phase: 'idle', fullscreen_kind: 'none' }),
       async execute(action, args) {
+        if (action === 'get_player_state') {
+          return { status: 'completed', state: { playback_revision: 1, playback_phase: 'idle', fullscreen_kind: 'none' } };
+        }
         if (action === 'search_media') {
           searchCalls.push({ action, args });
           return {
