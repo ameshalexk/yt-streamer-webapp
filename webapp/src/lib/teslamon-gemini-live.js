@@ -219,6 +219,7 @@ const PRIVATE_TOOL_REJECT_NOTICE_CODES = Object.freeze({
     "color_temp_out_of_range",
     "device_unavailable",
     "device_change_not_confirmed",
+    "lights_partially_applied",
     "action_confirmation_busy",
     "confirmation_expired",
   ]),
@@ -809,6 +810,7 @@ function createRelayReadOnlyTools(rawConfig, { now, owner }) {
       enabled: true,
       haEnabled,
       haLightWriteEnabled,
+      haLightScopesEnabled: haLightWriteEnabled,
       teslaEnabled,
       obsidianEnabled,
       // Fullscreen is enforced client-side with browser activation; never server-executed.
@@ -2012,7 +2014,7 @@ export function createTeslaMonGeminiLiveRelay({
       autoEndTrailingFrames: 0,
       closed: false,
       timers: {
-        obsidianFinal: null,
+        privateToolFinal: null,
         auth: null,
         setup: null,
         session: null,
@@ -2713,7 +2715,7 @@ export function createTeslaMonGeminiLiveRelay({
 
     const completeRespondingTurn = (endSessionCode = null) => {
       if (session.closed || session.state !== "responding") return false;
-      settleObsidian("intent_not_confirmed");
+      settlePrivateTool("intent_not_confirmed");
       if (session.closed) return false;
       abortPrivateTurnCalls();
       clearPendingActionConfirm({
@@ -2910,7 +2912,7 @@ export function createTeslaMonGeminiLiveRelay({
               turnId: pending.turnId,
               ownerTranscript: pending.ownerTranscript,
             },
-            confirmation: { confirmed: true },
+            confirmation: { confirmed: true, scopeSignature: pending.scopeSignature },
           });
           if (
             isPlainObject(rawResult) &&
@@ -2925,6 +2927,12 @@ export function createTeslaMonGeminiLiveRelay({
                   code: typeof rawResult.code === "string" && rawResult.code
                     ? rawResult.code
                     : "upstream_unavailable",
+                  ...(rawResult.code === "lights_partially_applied" &&
+                    Number.isInteger(rawResult.unavailableCount) && rawResult.unavailableCount >= 1 &&
+                    Number.isInteger(rawResult.verifiedCount) && rawResult.verifiedCount >= 1 &&
+                    rawResult.unavailableCount + rawResult.verifiedCount <= 128
+                    ? { unavailableCount: rawResult.unavailableCount, verifiedCount: rawResult.verifiedCount }
+                    : {}),
                 };
           } else {
             safeResult = { ok: false, code: "invalid_upstream_response" };
@@ -2984,15 +2992,26 @@ export function createTeslaMonGeminiLiveRelay({
       })();
     };
 
-    let deferredObsidian = null;
-    const settleObsidian = (code = null) => {
-      const pending = deferredObsidian;
+    const rejectDeferredPrivateTool = (call, code) => {
+      if (isObsidianTool(call.name)) {
+        return sendObsidianSessionRejection([call], code);
+      }
+      const ctx = session.toolContext;
+      if (!ctx || ctx.cancelledCallIds.has(call.id) || ctx.handledCallIds.has(call.id)) return false;
+      sendToolResponse(call.id, call.name, { ok: false, code });
+      trackBoundedId(ctx.handledCallIds, call.id);
+      emitPrivateToolRejected("home_light", code);
+      return true;
+    };
+    let deferredPrivateTool = null;
+    const settlePrivateTool = (code = null) => {
+      const pending = deferredPrivateTool;
       if (!pending) return;
-      deferredObsidian = null;
-      clearTimer("obsidianFinal");
+      deferredPrivateTool = null;
+      clearTimer("privateToolFinal");
       if (session.closed || session.turnId !== pending.turnId) return;
       if (code || !getFinalizedPrivateTranscript()) {
-        sendObsidianSessionRejection([pending.call], code || "intent_not_confirmed");
+        rejectDeferredPrivateTool(pending.call, code || "intent_not_confirmed");
       } else {
         dispatchServerToolCall(pending.call);
       }
@@ -3045,16 +3064,18 @@ export function createTeslaMonGeminiLiveRelay({
         return;
       }
 
-      if (isObsidianTool(call.name) && session.turnId && session.turnAudioBytes > 0 &&
+      const needsFinalOwnerTranscript = isObsidianTool(call.name) ||
+        call.name === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT;
+      if (needsFinalOwnerTranscript && session.turnId && session.turnAudioBytes > 0 &&
           !session.turnTranscriptFinalized && !session.turnInterrupted && !session.turnAnyGrounding) {
-        if (deferredObsidian) {
-          if (deferredObsidian.call.id !== call.id)
-            sendObsidianSessionRejection([call], "one_tool_call_at_a_time");
+        if (deferredPrivateTool) {
+          if (deferredPrivateTool.call.id !== call.id)
+            rejectDeferredPrivateTool(call, "one_tool_call_at_a_time");
           return;
         }
-        deferredObsidian = { call, turnId: session.turnId };
-        session.timers.obsidianFinal = setTimeout(() => settleObsidian("intent_not_confirmed"), 750);
-        session.timers.obsidianFinal.unref?.();
+        deferredPrivateTool = { call, turnId: session.turnId };
+        session.timers.privateToolFinal = setTimeout(() => settlePrivateTool("intent_not_confirmed"), 750);
+        session.timers.privateToolFinal.unref?.();
         return;
       }
 
@@ -3213,6 +3234,7 @@ export function createTeslaMonGeminiLiveRelay({
             rgbColor,
             colorTempKelvin,
             entityCount,
+            scopeSignature: pendingConfirmation.scopeSignature,
             expiresAt,
             timer: confirmTimer,
           };
@@ -3350,9 +3372,9 @@ export function createTeslaMonGeminiLiveRelay({
             continue;
           }
           if (event.kind === "tool_call_cancellation") {
-            if (deferredObsidian && event.ids.includes(deferredObsidian.call.id)) {
-              deferredObsidian = null;
-              clearTimer("obsidianFinal");
+            if (deferredPrivateTool && event.ids.includes(deferredPrivateTool.call.id)) {
+              deferredPrivateTool = null;
+              clearTimer("privateToolFinal");
             }
             completeCancelledPlaybackTurn = handleToolCallCancellation(event.ids) || completeCancelledPlaybackTurn;
             continue;
@@ -3411,7 +3433,7 @@ export function createTeslaMonGeminiLiveRelay({
           }
           if (event.kind === "interrupted") {
             session.turnInterrupted = true;
-            settleObsidian("turn_interrupted");
+            settlePrivateTool("turn_interrupted");
             abortPrivateTurnCalls();
             completeCancelledPlaybackTurn ||= session.pendingPlaybackTool?.deferredTurnComplete === true;
             clearPendingActionConfirm({
@@ -3462,7 +3484,7 @@ export function createTeslaMonGeminiLiveRelay({
                     enterHandsFreeResponding();
                   }
                 }
-                if (event.final && deferredObsidian) settleObsidian();
+                if (event.final && deferredPrivateTool) settlePrivateTool();
                 if (previousPrivateTranscript && previousPrivateTranscript !== getFinalizedPrivateTranscript()) {
                   abortPrivateTurnCalls();
                   clearPendingActionConfirm({
@@ -3543,7 +3565,7 @@ export function createTeslaMonGeminiLiveRelay({
             continue;
           }
           if (event.kind === "turn_complete") {
-            settleObsidian("intent_not_confirmed");
+            settlePrivateTool("intent_not_confirmed");
             if (session.state !== "responding") continue;
             if (session.pendingPlaybackAuth) {
               recheckPendingPlaybackAuth({ forceFinal: true });
