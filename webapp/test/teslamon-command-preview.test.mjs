@@ -12,7 +12,7 @@ import {
   GEMINI_LIVE_MODEL_3_8, GEMINI_LIVE_MODEL_4,
   isAllowedGeminiFullscreenLocation, normalizeGeminiLiveCapabilities,
 } from '../public/teslamon-gemini-live.js';
-import {createGeminiOwnerPlaybackRouter} from '../public/teslamon-gemini-playback.js';
+import {createGeminiOwnerPlaybackRouter,matchGeminiVideoChooserDismissIntent,matchGeminiVideoChooserOrdinalIntent,matchGeminiVideoPlaybackControlIntent} from '../public/teslamon-gemini-playback.js';
 import {matchExplicitFullscreenIntent} from '../public/teslamon-gemini-fullscreen.js';
 import {createTeslaMonCommandPreview} from '../public/teslamon-command-preview.js';
 import {createTeslaMonCommandPreviewView} from '../public/teslamon-aura.js';
@@ -250,7 +250,7 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
   const context = vm.createContext({
     ...intent, ...awake, ...book,
     GEMINI_LIVE_MODEL_3_8, GEMINI_LIVE_MODEL_4, normalizeGeminiLiveCapabilities,
-    matchExplicitFullscreenIntent, isAllowedGeminiFullscreenLocation,
+    matchExplicitFullscreenIntent, isAllowedGeminiFullscreenLocation, matchGeminiVideoChooserDismissIntent, matchGeminiVideoChooserOrdinalIntent, matchGeminiVideoPlaybackControlIntent,
     createGeminiOwnerPlaybackRouter: options => createGeminiOwnerPlaybackRouter({
       ...options,
       routePreview(...args) {
@@ -345,6 +345,17 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
           playerState = {...playerState, playback_phase:'paused'};
           return {status:'completed'};
         }
+        if(action==='resume'){
+          controls.push(action);
+          playerState = {...playerState, playback_phase:'playing'};
+          return {status:'accepted'};
+        }
+        if(action==='seek_relative'){
+          controls.push({action, delta: args.delta_seconds, phase: playerState.playback_phase});
+          const nextPos = Math.max(0, (playerState.position_seconds || 0) + args.delta_seconds);
+          playerState = {...playerState, position_seconds: nextPos};
+          return {status: playerState.playback_phase === 'paused' ? 'completed' : 'accepted'};
+        }
         if(action==='play_media'){
           assert.equal(options.signal.aborted, false);
           plays.push(args.media_id);
@@ -400,7 +411,9 @@ async function petFixture({requireBookLookup = false, panel = false, enablePlann
   if(panel)$('#tmFace').dispatchEvent(new Event('click'));
   await flush();
   const f = {clock, ui, requests, tracks, matches, lookups, plays, playCalls, transcripts, plans, books, controls, expansions, $, grant,
-    adapterCalls, previewRoutes, fullscreenTurns,
+    adapterCalls, previewRoutes, fullscreenTurns, geminiSession,
+    emitGeminiTranscript(role, text) { geminiCallbacks.onTranscript({role, text}); },
+    invalidateGeminiTurn(reason) { geminiCallbacks.onTurnInvalidated({reason}); },
     setGeminiSession(fields) { Object.assign(geminiSession, fields); },
     get view(){ return panel ? ui.panel : ui.aura; },
     get recorderStarts(){ return recorderStarts; },
@@ -1321,4 +1334,450 @@ test('a local WASM allocation failure is recoverable without submitting a reques
   assert.deepEqual(f.lookups,[]);
   assert.deepEqual(f.plays,[]);
   assert.ok(f.tracks.length>0&&f.tracks.every(track=>track.stops===1));
+});
+
+test('command preview view renders an accessible Back to chat button only for choices with onBackToChat and dismisses on click', () => {
+  class MiniNode extends EventTarget {
+    constructor(tag, doc) {
+      super();
+      this.tagName = tag.toUpperCase();
+      this.ownerDocument = doc;
+      this.parentNode = null;
+      this.children = [];
+      this.hidden = false;
+      this.className = '';
+      this.textContent = '';
+      this.type = '';
+      this.attrs = new Map();
+      this.classList = {add: name => { if (!this.className.split(/\s+/).includes(name)) this.className = (this.className ? this.className + ' ' : '') + name; }};
+    }
+    get childElementCount() { return this.children.length; }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    append(...nodes) {
+      for (const node of nodes) {
+        if (node.parentNode) node.remove();
+        node.parentNode = this;
+        this.children.push(node);
+      }
+    }
+    insertBefore(node, ref) {
+      if (node.parentNode) node.remove();
+      node.parentNode = this;
+      const idx = this.children.indexOf(ref);
+      if (idx === -1) this.children.push(node);
+      else this.children.splice(idx, 0, node);
+    }
+    replaceChildren(...nodes) {
+      for (const child of this.children) child.parentNode = null;
+      this.children = [];
+      this.append(...nodes);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const list = this.parentNode.children;
+      const idx = list.indexOf(this);
+      if (idx !== -1) list.splice(idx, 1);
+      this.parentNode = null;
+    }
+    contains(target) {
+      for (let node = target; node; node = node.parentNode) if (node === this) return true;
+      return false;
+    }
+    closest() { return null; }
+    querySelector(selector) {
+      const walk = root => {
+        for (const child of root.children) {
+          if (selector.startsWith('.') && child.className.split(/\s+/).includes(selector.slice(1))) return child;
+          const nested = walk(child);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      return walk(this);
+    }
+    click() { this.dispatchEvent(new Event('click')); }
+  }
+  const doc = {body: null, activeElement: null, createElement(tag) { return new MiniNode(tag, doc); }};
+  doc.body = new MiniNode('body', doc);
+  const container = doc.createElement('div');
+  doc.body.append(container);
+  const render = createTeslaMonCommandPreviewView({container});
+  let backClicks = 0;
+  const choices = [{candidate: newest, onSelect: () => {}}];
+
+  // Without choices, Back to chat is not attached even if callback is present.
+  render({candidate: newest, onBackToChat: () => backClicks++});
+  assert.equal(container.querySelector('.tmcp-back'), null);
+
+  // With choices and onBackToChat, Back to chat is visible and accessible.
+  render({choices, onBackToChat: () => backClicks++});
+  const backBtn = container.querySelector('.tmcp-back');
+  assert.ok(backBtn);
+  assert.equal(backBtn.tagName, 'BUTTON');
+  assert.equal(backBtn.type, 'button');
+  assert.equal(backBtn.hidden, false);
+  assert.equal(backBtn.textContent, 'Back to chat');
+  assert.equal(container.querySelector('.tmcp-actions').hidden, false);
+  backBtn.click();
+  assert.equal(backClicks, 1);
+
+  // Clearing choices removes the Back to chat button.
+  render(null);
+  assert.equal(container.hidden, true);
+  assert.equal(container.querySelector('.tmcp-back'), null);
+});
+
+for (const panel of [false, true]) {
+  test(`Gemini ${panel ? 'panel' : 'Aura'} Back to chat dismisses only the video chooser and preserves conversation and parked-mode mic`, async () => {
+    const f = await petFixture({panel, geminiPlayback: true});
+    f.setGeminiSession({mode: 'handsfree', parkedAcknowledged: true, connected: true});
+    f.emitGeminiTranscript('user', 'Show me Malayalam comedy');
+    f.emitGeminiTranscript('assistant', 'Here are a few options.');
+    const pending = f.invokeGeminiPlaybackTool({
+      callId: 'call-back-1', turnId: 'turn-back-1', query: 'Malayalam comedy', sort: undefined, searchOnly: true,
+    });
+    await flush();
+    const v1 = {title: 'Malayalam Comedy', creator: 'Studio', media_id: 'comedy00001'};
+    const v2 = {title: 'Malayalam Comedy Clips', creator: 'Studio 2', media_id: 'comedy00003'};
+    f.lookups[0].resolve(results(v1, v2));
+    await flush();
+    assert.equal((await pending).status, 'choices_ready');
+    assert.equal(typeof f.view.onBackToChat, 'function');
+    const staleChoice = f.view.choices[0].onSelect;
+
+    // Dismiss chooser via Back to chat.
+    f.view.onBackToChat();
+    await flush();
+    assert.equal(f.view, null);
+    staleChoice();
+    await flush();
+    assert.deepEqual(f.plays, []);
+    // Conversation and parked-mode mic state are preserved.
+    assert.equal(f.geminiSession.connected, true);
+    assert.equal(f.geminiSession.parkedAcknowledged, true);
+    assert.equal(f.geminiSession.mode, 'handsfree');
+    assert.equal(f.$('#tmGeminiParked').checked, true);
+    assert.equal(f.$('#tmGeminiTranscript').hidden, false);
+    assert.equal(f.$('#tmGeminiUserText').textContent, 'You: Show me Malayalam comedy');
+    assert.equal(f.$('#tmGeminiReplyText').textContent, 'Gemini: Here are a few options.');
+
+    // Also verify Back to chat appears when expanding Other matches from a Gemini offer.
+    const pendingOffer = f.invokeGeminiPlaybackTool({
+      callId: 'call-back-2', turnId: 'turn-back-2', query: 'MKBHD', sort: 'newest', searchOnly: false,
+    });
+    await flush();
+    const alt = {media_id: 'MKBhd000002', title: 'Earlier MKBHD review', creator: 'Marques Brownlee', creator_handle: '@mkbhd'};
+    f.lookups[1].resolve(results(newest, alt));
+    await flush();
+    assert.equal((await pendingOffer).status, 'candidate_ready');
+    assert.equal(f.view.onBackToChat, null);
+    f.view.onShowAlternates();
+    assert.equal(typeof f.view.onBackToChat, 'function');
+    f.view.onBackToChat();
+    await flush();
+    assert.equal(f.view, null);
+    assert.equal(f.geminiSession.connected, true);
+    assert.equal(f.geminiSession.parkedAcknowledged, true);
+  });
+}
+
+test('non-Gemini local voice video choices do not attach onBackToChat', async () => {
+  const f = await petFixture({panel: true});
+  const ap1 = {title: 'AirPods Max Review', creator: 'MKBHD', media_id: 'airpods0001'};
+  const ap2 = {title: 'AirPods Pro 2 Review', creator: 'MKBHD', media_id: 'airpods0002'};
+  await f.record();
+  await f.completeTranscript(0, 'Play MKBHD AirPods');
+  f.lookups[0].resolve(results(ap1, ap2));
+  await flush();
+  assert.equal(f.view.choices.length, 2);
+  assert.equal(f.view.onBackToChat, null);
+});
+
+for (const phrase of ['back to chat', 'close results']) {
+  test(`spoken "${phrase}" in a new authenticated parked Gemini turn routes before stale-turn cleanup and preserves conversation and parked mic`, async () => {
+    const f = await petFixture({panel: true, geminiPlayback: true});
+    f.setGeminiSession({mode: 'handsfree', parkedAcknowledged: true, connected: true});
+    f.emitGeminiTranscript('user', 'Show me Malayalam comedy');
+    f.emitGeminiTranscript('assistant', 'Here are a few options.');
+    const pending = f.invokeGeminiPlaybackTool({
+      callId: 'call-voice-dismiss-1', turnId: 'turn-choices-1', query: 'Malayalam comedy', sort: undefined, searchOnly: true,
+    });
+    await flush();
+    const v1 = {title: 'Malayalam Comedy', creator: 'Studio', media_id: 'comedy00001'};
+    const v2 = {title: 'Malayalam Comedy Clips', creator: 'Studio 2', media_id: 'comedy00003'};
+    f.lookups[0].resolve(results(v1, v2));
+    await flush();
+    assert.equal((await pending).status, 'choices_ready');
+    const staleChoice = f.view.choices[0].onSelect;
+
+    // Starting the next spoken turn must not cancel the visible chooser before routing.
+    f.invalidateGeminiTurn('turn_started');
+    assert.ok(f.view?.choices?.length === 2);
+
+    // Unfinalized or wrong-role/wrong-session/unparked turns are rejected.
+    await f.finishGeminiTurn(phrase, {turnId: 'turn-unfinalized', finalized: false});
+    assert.ok(f.view?.choices?.length === 2);
+    await f.finishGeminiTurn(phrase, {turnId: 'turn-wrong-session', sessionId: 'other-session'});
+    assert.ok(f.view?.choices?.length === 2);
+    f.setGeminiSession({parkedAcknowledged: false});
+    await f.finishGeminiTurn(phrase, {turnId: 'turn-unparked'});
+    assert.ok(f.view?.choices?.length === 2);
+    f.setGeminiSession({parkedAcknowledged: true});
+
+    // Current authenticated parked Gemini turn dismisses only the chooser.
+    await f.finishGeminiTurn(phrase, {turnId: 'turn-dismiss-2'});
+    assert.equal(f.view, null);
+    assert.deepEqual(f.fullscreenTurns, [], 'spoken chooser dismissal must not fall through to fullscreen routing');
+    staleChoice();
+    await flush();
+    assert.deepEqual(f.plays, []);
+    assert.equal(f.geminiSession.connected, true);
+    assert.equal(f.geminiSession.parkedAcknowledged, true);
+    assert.equal(f.geminiSession.mode, 'handsfree');
+    assert.equal(f.$('#tmGeminiParked').checked, true);
+    assert.equal(f.$('#tmGeminiTranscript').hidden, false);
+    assert.equal(f.$('#tmGeminiUserText').textContent, 'You: Show me Malayalam comedy');
+    assert.equal(f.$('#tmGeminiReplyText').textContent, 'Gemini: Here are a few options.');
+  });
+}
+
+test('dismissGeminiVideoChoices evaluates the session-current predicate and stale-turn cleanup still cancels choices on unrelated turns', async () => {
+  const f = await petFixture({panel: true, geminiPlayback: true});
+  const pending = f.invokeGeminiPlaybackTool({
+    callId: 'call-pred-1', turnId: 'turn-pred-1', query: 'Malayalam comedy', sort: undefined, searchOnly: true,
+  });
+  await flush();
+  const v1 = {title: 'Malayalam Comedy', creator: 'Studio', media_id: 'comedy00001'};
+  const v2 = {title: 'Malayalam Comedy Clips', creator: 'Studio 2', media_id: 'comedy00003'};
+  f.lookups[0].resolve(results(v1, v2));
+  await flush();
+  assert.equal((await pending).status, 'choices_ready');
+
+  // Switching a public preview to a Private session makes geminiSessionCurrent() false;
+  // dismissGeminiVideoChoices must call the predicate and refuse to act.
+  f.setGeminiSession({sessionChoice: 'private'});
+  f.view.onBackToChat();
+  await flush();
+  assert.ok(f.view?.choices?.length === 2, 'stale/private session predicate must block dismissGeminiVideoChoices');
+
+  // Restoring public session allows a subsequent unrelated turn to still cancel stale choices.
+  f.setGeminiSession({sessionChoice: 'conversation'});
+  await f.finishGeminiTurn('Enter fullscreen', {turnId: 'turn-unrelated-2'});
+  assert.equal(f.view, null, 'unrelated newer turn still cancels stale chooser');
+  assert.equal(f.fullscreenTurns.length, 1, 'unrelated newer turn still routes to fullscreen');
+});
+
+test('spoken back to chat works for confirmed private Gemini video choices and ignores non-choice countdown offers', async () => {
+  const f = await petFixture({panel: true, geminiPlayback: true});
+  const trustedClick = () => Object.defineProperty(new Event('click'), 'isTrusted', {value: true});
+  f.setGeminiSession({sessionChoice: 'private', activePrivateTools: true});
+  await f.invokeGeminiPlaybackTool({
+    callId: 'priv-voice-1', turnId: 'priv-turn-1', privateTools: true, query: 'Malayalam comedy', sort: undefined, searchOnly: true,
+  });
+  f.$('#tmGeminiPlaybackApprove').dispatchEvent(trustedClick());
+  await flush();
+  const v1 = {title: 'Malayalam Comedy', creator: 'Studio', media_id: 'comedy00001'};
+  const v2 = {title: 'Malayalam Comedy Clips', creator: 'Studio 2', media_id: 'comedy00003'};
+  f.lookups[0].resolve(results(v1, v2));
+  await flush();
+  assert.equal(f.view.choices.length, 2);
+
+  await f.finishGeminiTurn('Close results', {turnId: 'priv-turn-2', privateTools: true});
+  assert.equal(f.view, null);
+  assert.deepEqual(f.fullscreenTurns, []);
+  assert.equal(f.geminiSession.connected, true);
+  assert.equal(f.geminiSession.parkedAcknowledged, true);
+
+  // Same-turn "back to chat" during a single-candidate countdown offer (no choices visible) does not dismiss it.
+  f.setGeminiSession({sessionChoice: 'conversation', activePrivateTools: false});
+  const offerPending = f.invokeGeminiPlaybackTool({
+    callId: 'call-offer-1', turnId: 'turn-offer-1', query: 'MKBHD', sort: 'newest', searchOnly: false,
+  });
+  await flush();
+  f.lookups[1].resolve(results(newest));
+  await flush();
+  assert.equal((await offerPending).status, 'candidate_ready');
+  assert.equal(f.view.choices, null);
+  await f.finishGeminiTurn('back to chat', {turnId: 'turn-offer-1'});
+  assert.equal(f.view.seconds, 5);
+});
+
+test('authorized parked Gemini owner turns control pause, resume, rewind, and skip-forward for the current same-tab video only', async () => {
+  const f = await petFixture({panel: true, geminiPlayback: true});
+  f.setGeminiSession({mode: 'handsfree', parkedAcknowledged: true, connected: true});
+
+  // Idle player: resume, pause, rewind, and skip-forward must never start playback or select a video.
+  await f.finishGeminiTurn('resume', {turnId: 'idle-1'});
+  await f.finishGeminiTurn('pause', {turnId: 'idle-2'});
+  await f.finishGeminiTurn('rewind 15 seconds', {turnId: 'idle-3'});
+  await f.finishGeminiTurn('skip forward 20 seconds', {turnId: 'idle-4'});
+  assert.deepEqual(f.controls, []);
+  assert.deepEqual(f.plays, []);
+  assert.deepEqual(f.lookups, []);
+  assert.deepEqual(f.requests, []);
+
+  // Active playing video in this tab.
+  f.updatePlayback({media_id: 'active00001', playback_phase: 'playing', position_seconds: 60});
+  await f.finishGeminiTurn('rewind 15 seconds', {turnId: 'ctrl-1'});
+  await f.finishGeminiTurn('skip forward 30 seconds', {turnId: 'ctrl-2'});
+  await f.finishGeminiTurn('pause', {turnId: 'ctrl-3'});
+  // Rewind while paused preserves paused state.
+  await f.finishGeminiTurn('rewind', {turnId: 'ctrl-4'});
+  await f.finishGeminiTurn('resume', {turnId: 'ctrl-5'});
+  assert.deepEqual(f.controls, [
+    {action: 'seek_relative', delta: -15, phase: 'playing'},
+    {action: 'seek_relative', delta: 30, phase: 'playing'},
+    'pause',
+    {action: 'seek_relative', delta: -10, phase: 'paused'},
+    'resume',
+  ]);
+  assert.deepEqual(f.plays, []);
+  assert.deepEqual(f.lookups, []);
+  assert.deepEqual(f.fullscreenTurns.map(t => t.turnId), ['idle-1', 'idle-2', 'idle-3', 'idle-4']);
+  assert.deepEqual(f.requests, [], 'must never start a new mic recording or session');
+});
+
+test('stale, hidden, unparked, and out-of-bounds Gemini playback controls are blocked', async () => {
+  const f = await petFixture({panel: true, geminiPlayback: true});
+  f.updatePlayback({media_id: 'active00001', playback_phase: 'playing', position_seconds: 90});
+
+  // Stale sessionId / expired access / unfinalized turn.
+  await f.finishGeminiTurn('pause', {turnId: 'bad-1', sessionId: 'stale-session'});
+  await f.finishGeminiTurn('pause', {turnId: 'bad-2', accessExpiresAt: Date.now() - 1000});
+  await f.finishGeminiTurn('pause', {turnId: 'bad-3', finalized: false});
+  // Out-of-bounds seek.
+  await f.finishGeminiTurn('rewind 10 minutes', {turnId: 'bad-4'});
+  // Unparked state.
+  f.setGeminiSession({parkedAcknowledged: false});
+  await f.finishGeminiTurn('pause', {turnId: 'bad-5'});
+  f.setGeminiSession({parkedAcknowledged: true});
+  // Hidden tab.
+  f.hide();
+  await f.finishGeminiTurn('pause', {turnId: 'bad-6'});
+  f.show();
+
+  assert.deepEqual(f.controls, []);
+  assert.deepEqual(f.plays, []);
+  assert.deepEqual(f.lookups, []);
+});
+
+test('spoken ordinal selection plays exact verified first/second/third choice only for active same-tab owner session', async () => {
+  const f = await petFixture({panel: true, geminiPlayback: true});
+  f.setGeminiSession({mode: 'handsfree', parkedAcknowledged: true, connected: true});
+
+  // Without an active chooser, spoken ordinal never triggers search or playback.
+  await f.finishGeminiTurn('play the second one', {turnId: 'no-chooser-1'});
+  assert.deepEqual(f.plays, []);
+  assert.deepEqual(f.lookups, []);
+
+  const v1 = {title: 'Malayalam Comedy Part 1', creator: 'Studio 1', media_id: 'comedy00001'};
+  const v2 = {title: 'Malayalam Comedy Part 2', creator: 'Studio 2', media_id: 'comedy00002'};
+  const v3 = {title: 'Malayalam Comedy Part 3', creator: 'Studio 3', media_id: 'comedy00003'};
+  const pending = f.invokeGeminiPlaybackTool({
+    callId: 'call-ord-1', turnId: 'turn-ord-1', query: 'Malayalam comedy', sort: undefined, searchOnly: true,
+  });
+  await flush();
+  f.lookups[0].resolve(results(v1, v2, v3));
+  await flush();
+  assert.equal((await pending).status, 'choices_ready');
+  assert.equal(f.view.choices.length, 3);
+
+  // Next turn starting keeps chooser alive so spoken ordinal can route.
+  f.invalidateGeminiTurn('turn_started');
+  await f.finishGeminiTurn('play the second one', {turnId: 'turn-ord-2'});
+  await flush();
+  assert.deepEqual(f.plays, [v2.media_id]);
+  assert.equal(f.lookups.length, 1, 'must never trigger a new search');
+  assert.deepEqual(f.fullscreenTurns.map(t => t.turnId), ['no-chooser-1']);
+
+  // First and third ordinals also commit their exact verified choices (including after Other matches).
+  f.manualPlayback();
+  const pending2 = f.invokeGeminiPlaybackTool({
+    callId: 'call-ord-2', turnId: 'turn-ord-3', query: 'Malayalam comedy', sort: undefined, searchOnly: true,
+  });
+  await flush();
+  f.lookups[1].resolve(results(v1, v2, v3));
+  await flush();
+  assert.equal((await pending2).status, 'choices_ready');
+  await f.finishGeminiTurn('play the third one', {turnId: 'turn-ord-4'});
+  await flush();
+  assert.deepEqual(f.plays, [v2.media_id, v3.media_id]);
+
+  f.manualPlayback();
+  const pending3 = f.invokeGeminiPlaybackTool({
+    callId: 'call-ord-3', turnId: 'turn-ord-5', query: 'Malayalam comedy', sort: undefined, searchOnly: true,
+  });
+  await flush();
+  f.lookups[2].resolve(results(v1, v2));
+  await flush();
+  assert.equal((await pending3).status, 'choices_ready');
+  await f.finishGeminiTurn('play the first one', {turnId: 'turn-ord-6'});
+  await flush();
+  assert.deepEqual(f.plays, [v2.media_id, v3.media_id, v1.media_id]);
+});
+
+test('spoken ordinal never selects unverified, private, stale, wrong-session, hidden, or out-of-range choices', async () => {
+  const f = await petFixture({panel: true, geminiPlayback: true});
+  const trustedClick = () => Object.defineProperty(new Event('click'), 'isTrusted', {value: true});
+
+  // 1. Unverified results must never be selected by spoken ordinal.
+  const unverifiedPending = f.invokeGeminiPlaybackTool({
+    callId: 'call-unv-1', turnId: 'turn-unv-1', query: 'The Night the Tides Stopped', sort: undefined, searchOnly: false,
+  });
+  await flush();
+  const u1 = {title: 'Watching the Harbor', creator: 'Sample Studio', media_id: 'unverif0001'};
+  const u2 = {title: 'Waiting for Sunrise', creator: 'Sample Films', media_id: 'unverif0002'};
+  f.lookups[0].resolve(results(u1, u2));
+  await flush();
+  assert.equal((await unverifiedPending).status, 'choices_ready');
+  assert.equal(f.view.unverified, true);
+  await f.finishGeminiTurn('play the second one', {turnId: 'turn-unv-2'});
+  await flush();
+  assert.deepEqual(f.plays, [], 'unverified choices must not play via spoken ordinal');
+
+  // 2. Out-of-range ordinal (third when only 2 choices) must not play.
+  const twoPending = f.invokeGeminiPlaybackTool({
+    callId: 'call-two-1', turnId: 'turn-two-1', query: 'Malayalam comedy', sort: undefined, searchOnly: true,
+  });
+  await flush();
+  const v1 = {title: 'Malayalam Comedy 1', creator: 'Studio 1', media_id: 'comedy00001'};
+  const v2 = {title: 'Malayalam Comedy 2', creator: 'Studio 2', media_id: 'comedy00002'};
+  f.lookups[1].resolve(results(v1, v2));
+  await flush();
+  assert.equal((await twoPending).status, 'choices_ready');
+  await f.finishGeminiTurn('play the third one', {turnId: 'turn-two-2'});
+  await flush();
+  assert.deepEqual(f.plays, [], 'out-of-range ordinal must not play');
+
+  // 3. Stale/wrong-session and hidden tab must not select.
+  const stalePending = f.invokeGeminiPlaybackTool({
+    callId: 'call-stale-1', turnId: 'turn-stale-1', query: 'Malayalam comedy', sort: undefined, searchOnly: true,
+  });
+  await flush();
+  f.lookups[2].resolve(results(v1, v2));
+  await flush();
+  assert.equal((await stalePending).status, 'choices_ready');
+  await f.finishGeminiTurn('play the first one', {turnId: 'turn-stale-2', sessionId: 'other-session'});
+  await flush();
+  assert.deepEqual(f.plays, []);
+  f.hide();
+  await f.finishGeminiTurn('play the first one', {turnId: 'turn-stale-3'});
+  await flush();
+  assert.deepEqual(f.plays, []);
+  f.show();
+
+  // 4. Private confirmed choices must never be selected by spoken ordinal.
+  f.setGeminiSession({connected: true, parkedAcknowledged: true, sessionChoice: 'private', activePrivateTools: true});
+  f.$('#tmGeminiParked').checked = true;
+  await f.invokeGeminiPlaybackTool({
+    callId: 'call-priv-ord-1', turnId: 'turn-priv-ord-1', privateTools: true, query: 'Malayalam comedy', sort: undefined, searchOnly: true,
+  });
+  f.$('#tmGeminiPlaybackApprove').dispatchEvent(trustedClick());
+  await flush();
+  f.lookups[3].resolve(results(v1, v2));
+  await flush();
+  assert.equal(f.view.choices.length, 2);
+  await f.finishGeminiTurn('play the second one', {turnId: 'turn-priv-ord-2', privateTools: true});
+  await flush();
+  assert.deepEqual(f.plays, [], 'private choices must not play via spoken ordinal');
 });

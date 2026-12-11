@@ -115,6 +115,7 @@
 .tmcp-actions button{min-width:44px;min-height:44px;padding:9px 15px;border:1px solid #72e8db9c;border-radius:10px;background:#164d5b;color:#f1fffd;font:inherit;font-weight:750;cursor:pointer;touch-action:manipulation}
 .tmcp-actions .tmcp-alternates{background:#18304a;border-color:#7ec2ee88}
 .tmcp-actions .tmcp-retry{background:#202b42;border-color:#91a6c46b}
+.tmcp-actions .tmcp-back{background:#182742;border-color:#88b8e680}
 .tmcp-actions button:focus-visible{outline:3px solid #9bfff4;outline-offset:2px}
 .tmcp-actions button[hidden]{display:none}
 #tmAura[data-command-preview]{touch-action:pan-y}
@@ -209,6 +210,7 @@
   .tmcp-actions .tmcp-play:hover { background-color: #1f606e; }
   .tmcp-actions .tmcp-alternates:hover { background-color: #224162; }
   .tmcp-actions .tmcp-retry:hover { background-color: #2c3851; }
+  .tmcp-actions .tmcp-back:hover { background-color: #23385b; }
   .tmcp-choice:hover { background-color: #1a3352; border-color: #85fcf499; }
 }
 @keyframes tmcp-offer-in {
