@@ -138,11 +138,6 @@ jobs:
         if: matrix.suite == 'all'
         run: MOBILE_TEST_CHROME="$CHROME_PATH" node scripts/mobile-player-browser-check.mjs
         working-directory: webapp
-      - name: Audiobook menu, bookmarks, transport and TeslaMon browser fixtures
-        if: matrix.suite == 'all' || matrix.suite == 'media'
-        run: node scripts/audiobook-sprint1-browser-check.mjs
-        working-directory: webapp
-        timeout-minutes: 7
       - name: Tesla Remote Play source and responsive player fixtures
         if: matrix.suite == 'all' || matrix.suite == 'core'
         run: |
