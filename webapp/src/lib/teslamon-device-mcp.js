@@ -67,8 +67,11 @@ function raceWithAbort(promise,signal){
   });
 }
 export async function callHA(name,args,{transportFactory,signal,beforeDispatch,timeoutMs}={}){
-  if(!['search_entities','get_entity_state','list_areas','control_light',
+  if(!['search_entities','get_entity_state','list_areas','list_entities','control_light',
     'control_switch_fan','control_climate'].includes(name))throw Error('disallowed_mcp_tool');
+  if(name==='list_entities'&&(args?.domain!=='light'||!Number.isInteger(args.limit)||args.limit<1||args.limit>32||
+    !Number.isInteger(args.offset)||args.offset<0||args.offset>256||
+    Object.keys(args).some(key=>!['domain','limit','offset'].includes(key))))throw Error('disallowed_mcp_arguments');
   await checkBeforeDispatch(beforeDispatch,signal);
   let c,transport;
   const onAbort=()=>{

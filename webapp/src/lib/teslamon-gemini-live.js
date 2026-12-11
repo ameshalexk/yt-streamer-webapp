@@ -62,6 +62,7 @@ export const TESLAMON_GEMINI_LIVE_THINKING_LEVELS = Object.freeze([
   "high",
 ]);
 export const TESLAMON_GEMINI_LIVE_MODES = Object.freeze(["ptt", "handsfree"]);
+export const TESLAMON_GEMINI_LIVE_SESSION_SCOPES = Object.freeze(["parked", "browser_conversation"]);
 export const TESLAMON_GEMINI_LIVE_UPSTREAM_URL =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 export const TESLAMON_GEMINI_LIVE_READONLY_TOOL_NAMES = Object.freeze(
@@ -218,6 +219,7 @@ const PRIVATE_TOOL_REJECT_NOTICE_CODES = Object.freeze({
     "color_temp_out_of_range",
     "device_unavailable",
     "device_change_not_confirmed",
+    "lights_partially_applied",
     "action_confirmation_busy",
     "confirmation_expired",
   ]),
@@ -808,6 +810,7 @@ function createRelayReadOnlyTools(rawConfig, { now, owner }) {
       enabled: true,
       haEnabled,
       haLightWriteEnabled,
+      haLightScopesEnabled: haLightWriteEnabled,
       teslaEnabled,
       obsidianEnabled,
       // Fullscreen is enforced client-side with browser activation; never server-executed.
@@ -1623,6 +1626,7 @@ function sendJson(ws, payload, maxBufferedBytes) {
 
 const ALLOWED_SESSION_KEYS = new Set([
   "parkedAcknowledged",
+  "sessionScope",
   "mode",
   "googleSearch",
   "model",
@@ -1754,6 +1758,7 @@ export function createTeslaMonGeminiLiveRelay({
       return Object.freeze({
         available: false,
         googleSearchAvailable: false,
+        browserConversationAvailable: false,
         models: Object.freeze([]),
         defaultModel: relayDefaultModel,
         defaultThinkingLevel: relayDefaultThinkingLevel,
@@ -1776,6 +1781,7 @@ export function createTeslaMonGeminiLiveRelay({
     return Object.freeze({
       available: true,
       googleSearchAvailable: isGoogleSearchEnabled,
+      browserConversationAvailable: Boolean(clientOwnerAuthorized),
       models: TESLAMON_GEMINI_LIVE_MODELS,
       defaultModel: relayDefaultModel,
       defaultThinkingLevel: relayDefaultThinkingLevel,
@@ -1790,11 +1796,24 @@ export function createTeslaMonGeminiLiveRelay({
     if (!isEnabled) {
       return { status: 503, body: { status: "unavailable", code: "gemini_live_disabled" } };
     }
-    if (!isPlainObject(body) || body.parkedAcknowledged !== true) {
+    if (!isPlainObject(body)) {
       return { status: 400, body: { status: "failed", code: "parked_acknowledgment_required" } };
     }
     if (!onlyAllowedKeys(body, ALLOWED_SESSION_KEYS)) {
       return { status: 400, body: { status: "failed", code: "invalid_session_options" } };
+    }
+    const sessionScope = body.sessionScope === undefined ? "parked" : body.sessionScope;
+    if (typeof sessionScope !== "string" || !TESLAMON_GEMINI_LIVE_SESSION_SCOPES.includes(sessionScope)) {
+      return { status: 400, body: { status: "failed", code: "invalid_session_options" } };
+    }
+    const isBrowserConversation = sessionScope === "browser_conversation";
+    if (isBrowserConversation) {
+      // Ordinary-browser conversation scope must never set or accept parkedAcknowledged: true.
+      if (body.parkedAcknowledged !== undefined && body.parkedAcknowledged !== false) {
+        return { status: 400, body: { status: "failed", code: "invalid_session_options" } };
+      }
+    } else if (body.parkedAcknowledged !== true) {
+      return { status: 400, body: { status: "failed", code: "parked_acknowledgment_required" } };
     }
     const mode = body.mode === undefined ? "ptt" : body.mode;
     if (typeof mode !== "string" || !TESLAMON_GEMINI_LIVE_MODES.includes(mode)) {
@@ -1834,8 +1853,16 @@ export function createTeslaMonGeminiLiveRelay({
 
     const ownerAuthorized = isOwnerPrincipalAuthorized(principal);
     const clientOwnerAuthorized = isClientOwnerAuthorized(principal);
+    if (isBrowserConversation && !clientOwnerAuthorized) {
+      return { status: 403, body: { status: "failed", code: "owner_authorization_required" } };
+    }
+    if (isBrowserConversation && body.privateTools === true) {
+      return { status: 403, body: { status: "failed", code: "private_tools_forbidden_in_browser_scope" } };
+    }
     let usePrivateTools = false;
-    if (body.privateTools === true) {
+    if (isBrowserConversation) {
+      usePrivateTools = false;
+    } else if (body.privateTools === true) {
       if (!ownerAuthorized) {
         return { status: 403, body: { status: "failed", code: "private_tools_unavailable" } };
       }
@@ -1847,16 +1874,18 @@ export function createTeslaMonGeminiLiveRelay({
       // a Google Search session never attaches private tools even for the owner.
       usePrivateTools = !googleSearch && ownerAuthorized;
     }
-    const ticketPlaybackEnabled = clientOwnerAuthorized && configuredPlaybackEnabled;
-    const ticketFullscreenEnabled = clientOwnerAuthorized && configuredFullscreenEnabled;
-    const ticketCapabilities = buildCapabilitiesObject({
-      haRead: usePrivateTools && toolsRuntime.capabilities.haRead,
-      haLightWrite: usePrivateTools && toolsRuntime.capabilities.haLightWrite,
-      teslaRead: usePrivateTools && toolsRuntime.capabilities.teslaRead,
-      obsidianRead: usePrivateTools && toolsRuntime.capabilities.obsidianRead,
-      playbackEnabled: ticketPlaybackEnabled,
-      fullscreenEnabled: ticketFullscreenEnabled,
-    });
+    const ticketPlaybackEnabled = !isBrowserConversation && clientOwnerAuthorized && configuredPlaybackEnabled;
+    const ticketFullscreenEnabled = !isBrowserConversation && clientOwnerAuthorized && configuredFullscreenEnabled;
+    const ticketCapabilities = isBrowserConversation
+      ? DISABLED_CAPABILITIES
+      : buildCapabilitiesObject({
+          haRead: usePrivateTools && toolsRuntime.capabilities.haRead,
+          haLightWrite: usePrivateTools && toolsRuntime.capabilities.haLightWrite,
+          teslaRead: usePrivateTools && toolsRuntime.capabilities.teslaRead,
+          obsidianRead: usePrivateTools && toolsRuntime.capabilities.obsidianRead,
+          playbackEnabled: ticketPlaybackEnabled,
+          fullscreenEnabled: ticketFullscreenEnabled,
+        });
 
     purgeExpired();
     if (activeSession) {
@@ -1886,10 +1915,11 @@ export function createTeslaMonGeminiLiveRelay({
       thinkingActive: modelCheck.thinkingActive,
       mode,
       googleSearch,
+      sessionScope,
       privateTools: usePrivateTools,
       playbackEnabled: ticketPlaybackEnabled,
       fullscreenEnabled: ticketFullscreenEnabled,
-      parkedAcknowledged: true,
+      parkedAcknowledged: !isBrowserConversation,
     });
     ticketHistory.push(current);
 
@@ -1902,6 +1932,7 @@ export function createTeslaMonGeminiLiveRelay({
         accessExpiresAt: principal.expires_at,
         socketPath: TESLAMON_GEMINI_LIVE_SOCKET,
         subprotocol: TESLAMON_GEMINI_LIVE_SUBPROTOCOL,
+        sessionScope,
         model: modelCheck.model,
         thinkingLevel: modelCheck.thinkingLevel,
         thinkingActive: modelCheck.thinkingActive,
@@ -1933,6 +1964,7 @@ export function createTeslaMonGeminiLiveRelay({
       thinkingLevel: relayDefaultThinkingLevel,
       thinkingActive: false,
       mode: "ptt",
+      sessionScope: null,
       googleSearch: false,
       parkedAcknowledged: false,
       privateToolsEnabled: false,
@@ -1982,7 +2014,7 @@ export function createTeslaMonGeminiLiveRelay({
       autoEndTrailingFrames: 0,
       closed: false,
       timers: {
-        obsidianFinal: null,
+        privateToolFinal: null,
         auth: null,
         setup: null,
         session: null,
@@ -2683,7 +2715,7 @@ export function createTeslaMonGeminiLiveRelay({
 
     const completeRespondingTurn = (endSessionCode = null) => {
       if (session.closed || session.state !== "responding") return false;
-      settleObsidian("intent_not_confirmed");
+      settlePrivateTool("intent_not_confirmed");
       if (session.closed) return false;
       abortPrivateTurnCalls();
       clearPendingActionConfirm({
@@ -2880,7 +2912,7 @@ export function createTeslaMonGeminiLiveRelay({
               turnId: pending.turnId,
               ownerTranscript: pending.ownerTranscript,
             },
-            confirmation: { confirmed: true },
+            confirmation: { confirmed: true, scopeSignature: pending.scopeSignature },
           });
           if (
             isPlainObject(rawResult) &&
@@ -2895,6 +2927,12 @@ export function createTeslaMonGeminiLiveRelay({
                   code: typeof rawResult.code === "string" && rawResult.code
                     ? rawResult.code
                     : "upstream_unavailable",
+                  ...(rawResult.code === "lights_partially_applied" &&
+                    Number.isInteger(rawResult.unavailableCount) && rawResult.unavailableCount >= 1 &&
+                    Number.isInteger(rawResult.verifiedCount) && rawResult.verifiedCount >= 1 &&
+                    rawResult.unavailableCount + rawResult.verifiedCount <= 128
+                    ? { unavailableCount: rawResult.unavailableCount, verifiedCount: rawResult.verifiedCount }
+                    : {}),
                 };
           } else {
             safeResult = { ok: false, code: "invalid_upstream_response" };
@@ -2954,15 +2992,26 @@ export function createTeslaMonGeminiLiveRelay({
       })();
     };
 
-    let deferredObsidian = null;
-    const settleObsidian = (code = null) => {
-      const pending = deferredObsidian;
+    const rejectDeferredPrivateTool = (call, code) => {
+      if (isObsidianTool(call.name)) {
+        return sendObsidianSessionRejection([call], code);
+      }
+      const ctx = session.toolContext;
+      if (!ctx || ctx.cancelledCallIds.has(call.id) || ctx.handledCallIds.has(call.id)) return false;
+      sendToolResponse(call.id, call.name, { ok: false, code });
+      trackBoundedId(ctx.handledCallIds, call.id);
+      emitPrivateToolRejected("home_light", code);
+      return true;
+    };
+    let deferredPrivateTool = null;
+    const settlePrivateTool = (code = null) => {
+      const pending = deferredPrivateTool;
       if (!pending) return;
-      deferredObsidian = null;
-      clearTimer("obsidianFinal");
+      deferredPrivateTool = null;
+      clearTimer("privateToolFinal");
       if (session.closed || session.turnId !== pending.turnId) return;
       if (code || !getFinalizedPrivateTranscript()) {
-        sendObsidianSessionRejection([pending.call], code || "intent_not_confirmed");
+        rejectDeferredPrivateTool(pending.call, code || "intent_not_confirmed");
       } else {
         dispatchServerToolCall(pending.call);
       }
@@ -3015,16 +3064,18 @@ export function createTeslaMonGeminiLiveRelay({
         return;
       }
 
-      if (isObsidianTool(call.name) && session.turnId && session.turnAudioBytes > 0 &&
+      const needsFinalOwnerTranscript = isObsidianTool(call.name) ||
+        call.name === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT;
+      if (needsFinalOwnerTranscript && session.turnId && session.turnAudioBytes > 0 &&
           !session.turnTranscriptFinalized && !session.turnInterrupted && !session.turnAnyGrounding) {
-        if (deferredObsidian) {
-          if (deferredObsidian.call.id !== call.id)
-            sendObsidianSessionRejection([call], "one_tool_call_at_a_time");
+        if (deferredPrivateTool) {
+          if (deferredPrivateTool.call.id !== call.id)
+            rejectDeferredPrivateTool(call, "one_tool_call_at_a_time");
           return;
         }
-        deferredObsidian = { call, turnId: session.turnId };
-        session.timers.obsidianFinal = setTimeout(() => settleObsidian("intent_not_confirmed"), 750);
-        session.timers.obsidianFinal.unref?.();
+        deferredPrivateTool = { call, turnId: session.turnId };
+        session.timers.privateToolFinal = setTimeout(() => settlePrivateTool("intent_not_confirmed"), 750);
+        session.timers.privateToolFinal.unref?.();
         return;
       }
 
@@ -3183,6 +3234,7 @@ export function createTeslaMonGeminiLiveRelay({
             rgbColor,
             colorTempKelvin,
             entityCount,
+            scopeSignature: pendingConfirmation.scopeSignature,
             expiresAt,
             timer: confirmTimer,
           };
@@ -3320,9 +3372,9 @@ export function createTeslaMonGeminiLiveRelay({
             continue;
           }
           if (event.kind === "tool_call_cancellation") {
-            if (deferredObsidian && event.ids.includes(deferredObsidian.call.id)) {
-              deferredObsidian = null;
-              clearTimer("obsidianFinal");
+            if (deferredPrivateTool && event.ids.includes(deferredPrivateTool.call.id)) {
+              deferredPrivateTool = null;
+              clearTimer("privateToolFinal");
             }
             completeCancelledPlaybackTurn = handleToolCallCancellation(event.ids) || completeCancelledPlaybackTurn;
             continue;
@@ -3339,6 +3391,7 @@ export function createTeslaMonGeminiLiveRelay({
               model: session.model,
               thinkingLevel: session.thinkingLevel,
               thinkingActive: session.thinkingActive,
+              sessionScope: session.sessionScope,
               mode: session.mode,
               ...(session.mode === "handsfree" ? { handsFreeFlowControl: true } : {}),
               googleSearch: session.googleSearch,
@@ -3380,7 +3433,7 @@ export function createTeslaMonGeminiLiveRelay({
           }
           if (event.kind === "interrupted") {
             session.turnInterrupted = true;
-            settleObsidian("turn_interrupted");
+            settlePrivateTool("turn_interrupted");
             abortPrivateTurnCalls();
             completeCancelledPlaybackTurn ||= session.pendingPlaybackTool?.deferredTurnComplete === true;
             clearPendingActionConfirm({
@@ -3431,7 +3484,7 @@ export function createTeslaMonGeminiLiveRelay({
                     enterHandsFreeResponding();
                   }
                 }
-                if (event.final && deferredObsidian) settleObsidian();
+                if (event.final && deferredPrivateTool) settlePrivateTool();
                 if (previousPrivateTranscript && previousPrivateTranscript !== getFinalizedPrivateTranscript()) {
                   abortPrivateTurnCalls();
                   clearPendingActionConfirm({
@@ -3512,7 +3565,7 @@ export function createTeslaMonGeminiLiveRelay({
             continue;
           }
           if (event.kind === "turn_complete") {
-            settleObsidian("intent_not_confirmed");
+            settlePrivateTool("intent_not_confirmed");
             if (session.state !== "responding") continue;
             if (session.pendingPlaybackAuth) {
               recheckPendingPlaybackAuth({ forceFinal: true });
@@ -3573,22 +3626,38 @@ export function createTeslaMonGeminiLiveRelay({
           session.terminate(1008, "invalid_auth_frame", "invalid_auth_frame");
           return;
         }
-        if (
-          !exactKeys(msg, ["parkedAcknowledged", "ticket", "type"]) ||
-          msg.type !== "auth" ||
-          msg.parkedAcknowledged !== true ||
-          typeof msg.ticket !== "string" ||
-          !TICKET_PATTERN.test(msg.ticket)
-        ) {
+        const isParkedAuth =
+          exactKeys(msg, ["parkedAcknowledged", "ticket", "type"]) &&
+          msg.type === "auth" &&
+          msg.parkedAcknowledged === true &&
+          typeof msg.ticket === "string" &&
+          TICKET_PATTERN.test(msg.ticket);
+        const isBrowserConversationAuth =
+          exactKeys(msg, ["sessionScope", "ticket", "type"]) &&
+          msg.type === "auth" &&
+          msg.sessionScope === "browser_conversation" &&
+          typeof msg.ticket === "string" &&
+          TICKET_PATTERN.test(msg.ticket);
+        if (!isParkedAuth && !isBrowserConversationAuth) {
           session.terminate(1008, "auth_required", "auth_required");
           return;
         }
         const claim = tickets.get(msg.ticket);
         tickets.delete(msg.ticket); // Single-use even on failure.
         const current = now();
+        const claimScopeMatches = isParkedAuth
+          ? (claim?.sessionScope === "parked" && claim?.parkedAcknowledged === true)
+          : (
+              claim?.sessionScope === "browser_conversation" &&
+              claim?.parkedAcknowledged === false &&
+              claim?.privateTools === false &&
+              claim?.playbackEnabled === false &&
+              claim?.fullscreenEnabled === false &&
+              isClientOwnerAuthorized(claim?.principal)
+            );
         if (
           !claim ||
-          claim.parkedAcknowledged !== true ||
+          !claimScopeMatches ||
           current >= claim.expiresAt ||
           current >= claim.accessExpiresAt
         ) {
@@ -3606,7 +3675,8 @@ export function createTeslaMonGeminiLiveRelay({
         const sessionId = `gl_${randomBytes(16).toString("hex")}`;
         session.sessionId = sessionId;
         session.accessExpiresAt = claim.accessExpiresAt;
-        session.parkedAcknowledged = claim.parkedAcknowledged === true && msg.parkedAcknowledged === true;
+        session.sessionScope = claim.sessionScope;
+        session.parkedAcknowledged = isParkedAuth && claim.sessionScope === "parked" && claim.parkedAcknowledged === true && msg.parkedAcknowledged === true;
         session.model = claim.model;
         session.thinkingLevel = claim.thinkingLevel;
         session.thinkingActive = claim.thinkingActive === true;
@@ -3616,19 +3686,23 @@ export function createTeslaMonGeminiLiveRelay({
 
         // The one-time ticket retains the exact verified server principal.
         // Recheck owner authorization before binding any WS capability.
+        // browser_conversation scope never receives private tools, playback, or fullscreen.
         const principal = claim.principal;
-        const clientOwnerAuthorized = session.parkedAcknowledged && isClientOwnerAuthorized(principal);
+        const clientOwnerAuthorized = session.sessionScope === "parked" && session.parkedAcknowledged && isClientOwnerAuthorized(principal);
         session.playbackEnabled = Boolean(
+          session.sessionScope === "parked" &&
           clientOwnerAuthorized &&
           claim.playbackEnabled === true &&
           configuredPlaybackEnabled,
         );
         session.fullscreenEnabled = Boolean(
+          session.sessionScope === "parked" &&
           clientOwnerAuthorized &&
           claim.fullscreenEnabled === true &&
           configuredFullscreenEnabled,
         );
         if (
+          session.sessionScope === "parked" &&
           !session.googleSearch &&
           claim.privateTools === true &&
           toolsRuntime.enabled &&
@@ -3719,6 +3793,7 @@ export function createTeslaMonGeminiLiveRelay({
         }
 
         emitDiagnostic("session_started", {
+          sessionScope: session.sessionScope,
           model: session.model,
           thinkingLevel: session.thinkingLevel,
           thinkingActive: session.thinkingActive,

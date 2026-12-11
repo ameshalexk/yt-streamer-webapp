@@ -9,11 +9,11 @@
 // - Home Assistant read: ONLY exact `get_entity_state` via `callHA` (or DI),
 //   strictly for owner-configured labels mapped to `light.*` or `climate.*`.
 // - Home Assistant light write: ONLY exact `control_light` via `callHA` (or DI),
-//   strictly for explicitly configured INDIVIDUAL `light.*` entities and
-//   canonical `turn_on`, `turn_off`, or `set_brightness` (1..100%) commands;
-//   requires matching active-turn owner utterance + target + explicit confirmation.
-//   Excludes locks, garage, covers, security, scripts, scenes, vehicles, areas,
-//   groups, switches, fans, climate, and any global HA authority.
+//   strictly for explicitly configured individual `light.*` entity IDs.
+//   Expects matching finalized owner speech + exact target + confirmation.
+//   Room membership comes from bounded read-only HA metadata and is intersected
+//   with the allowlist; home scope is off-only and has a hard size limit.
+//   Never sends areas, group IDs, wildcard targets or non-light writes.
 // - Tesla: ONLY exact `tesla_charging_status` with `{}` args over fixed
 //   loopback `http://127.0.0.1:8092/<opaque-endpoint-path>/mcp` (or DI);
 //   never wake, never write, never `tesla_pull_over`, never redirect-steered.
@@ -31,11 +31,14 @@
 //   model output alone; they require matching finalized owner-transcript intent
 //   in the same turn and hand off only a narrow client intent descriptor.
 
+import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { callHA as defaultCallHA } from "./teslamon-device-mcp.js";
+import { createHaLightScopeResolver, readHaLightScopeInventory, parseHaLightScopePhrase,
+  MAX_HOME_LIGHT_SCOPE } from "./teslamon-ha-light-scope.js";
 
 export const OBSIDIAN_EXPORT_MARKER_FILENAME = ".teslamon-obsidian-export.json";
 export const OBSIDIAN_EXPORT_MARKER_SCHEMA = "teslamon-obsidian-export.v1";
@@ -115,7 +118,7 @@ const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype", "toStri
 const DISALLOWED_TEMPLATE_OR_GLOB_RE = /(?:\{\{|\}\}|\{%|%\}|\*|\?|,)/;
 const DISALLOWED_LABEL_TOKENS = /(?:https?:\/\/|www\.|\.|\/|\\|:|\b(?:get|post|put|patch|delete|head|options)\b|\b(?:lock|camera|garage|cover|alarm|unlock|vin|vehicle_id|entity_id)\b)/i;
 const DISALLOWED_LIGHT_WRITE_LABEL_OR_ENTITY = /(?:^|[_\s-])(?:all|every|whole|house|home|group|area|lock|unlock|garage|cover|door|gate|alarm|security|camera|script|scene|automation|vehicle|car|tesla|climate|thermostat|switch|fan|outlet|plug)(?:$|[_\s-])/i;
-const DISALLOWED_LIGHT_UTTERANCE_TOKENS = /\b(?:lock|locks|unlock|garage|cover|covers|blind|blinds|shade|shades|door|doors|gate|gates|alarm|security|arm|disarm|camera|cameras|script|scripts|scene|scenes|automation|automations|routine|routines|vehicle|vehicles|car|tesla|trunk|frunk|climate|thermostat|hvac|fan|fans|switch|switches|outlet|outlets|plug|plugs|mac|shell|terminal|ssh|command|blink|flash|strobe|toggle|all\s+lights|every\s+light|whole\s+house)\b/i;
+const DISALLOWED_LIGHT_UTTERANCE_TOKENS = /\b(?:lock|locks|unlock|garage|cover|covers|blind|blinds|shade|shades|door|doors|gate|gates|alarm|security|arm|disarm|camera|cameras|script|scripts|scene|scenes|automation|automations|routine|routines|vehicle|vehicles|car|tesla|trunk|frunk|climate|thermostat|hvac|fan|fans|switch|switches|outlet|outlets|plug|plugs|mac|shell|terminal|ssh|command|blink|flash|strobe|toggle)\b/i;
 const LIGHT_WAKE_PREFIX_RE = /^hey[,.!?’']*\s+(?:gemini|mycroft)\b(?:[’']s?)?[,.!?’']*\s*/i;
 const LIGHT_NEGATION_RE = /\b(?:don'?t|do not|not|never|no|cancel|abort|avoid|without)\b/i;
 const LIGHT_QUESTION_RE = /^(?:is|are|was|were|am|what|how|check|tell me|status)\b/i;
@@ -726,7 +729,8 @@ export function matchOwnerLightControlTranscript(text, haLightWriteRegistry) {
   if (LIGHT_COMPOUND_RE.test(cleaned)) {
     return makeUnmatchedLightResult("compound_request");
   }
-  if (DISALLOWED_LIGHT_UTTERANCE_TOKENS.test(cleaned)) {
+  if (DISALLOWED_LIGHT_UTTERANCE_TOKENS.test(cleaned) ||
+      (!haLightWriteRegistry?.dynamicScopes && /\b(?:all\s+lights|every\s+light|whole\s+house)\b/i.test(cleaned))) {
     return makeUnmatchedLightResult("disallowed_device_or_action");
   }
   if (!haLightWriteRegistry || typeof haLightWriteRegistry.resolve !== "function" || haLightWriteRegistry.size === 0) {
@@ -2126,6 +2130,80 @@ function checkHaLightPreWriteState(
   return { ok: true };
 }
 
+// Keep each MCP write bounded and exact; preflight the whole scope before the
+// first write. Already-correct bulbs do not need a service call.
+async function executeScopedLightOnOff({ callHA, parsed, targetEntityIds, limits, check, signal, now }) {
+  const desired = parsed.command === "turn_off" ? "off" : "on";
+  const opts = { signal, beforeDispatch: check, timeoutMs: limits.toolTimeoutMs };
+  const chunks = [];
+  for (let i = 0; i < targetEntityIds.length; i += 10) chunks.push(targetEntityIds.slice(i, i + 10));
+  async function readBatch(ids) {
+    const raw = await callHA(HA_ALLOWED_MCP_TOOL, { entity_id: ids }, opts);
+    assertPayloadWithinBytes(raw, limits.maxResponseBytes);
+    const states = raw?.data?.states ?? raw?.states;
+    if (!isPlainObject(states) || Object.keys(states).length !== ids.length ||
+        ids.some(id => states[id]?.entity_id !== id)) {
+      throw Object.assign(new Error("invalid_upstream_response"), { code: "invalid_upstream_response" });
+    }
+    return states;
+  }
+  const initial = {};
+  for (let i = 0; i < chunks.length; i += 3) {
+    Object.assign(initial, ...await Promise.all(chunks.slice(i, i + 3).map(readBatch)));
+  }
+  const unavailable = new Set();
+  for (const entityId of targetEntityIds) {
+    const capability = checkHaLightPreWriteState(initial[entityId], { expectedEntityId: entityId });
+    if (capability.code === "device_unavailable") unavailable.add(entityId);
+    else if (!capability.ok) return Object.freeze({ ok: false, code: capability.code });
+  }
+  if (unavailable.size === targetEntityIds.length) {
+    return Object.freeze({ ok: false, code: "device_unavailable" });
+  }
+  const shouldChange = id => !unavailable.has(id) && initial[id].state !== desired;
+  for (const ids of chunks) {
+    const toChange = ids.filter(shouldChange);
+    if (!toChange.length) continue;
+    const result = await callHA(HA_ALLOWED_WRITE_MCP_TOOL, {
+      entity_ids: toChange, action: parsed.command, confirm: true,
+    }, opts);
+    assertPayloadWithinBytes(result, limits.maxResponseBytes);
+    if (!isPlainObject(result) || result.success === false || result.isError === true) {
+      return Object.freeze({ ok: false, code: "device_change_not_confirmed" });
+    }
+  }
+  const needsReadback = chunks.map(ids => ids.filter(shouldChange)).filter(ids => ids.length);
+  for (let attempt = 0; attempt < limits.maxLightReadbackAttempts; attempt++) {
+    if (attempt > 0) await delayWithSignal(limits.lightReadbackDelayMs, signal);
+    const observed = {};
+    for (let i = 0; i < needsReadback.length; i += 3) {
+      Object.assign(observed, ...await Promise.all(needsReadback.slice(i, i + 3).map(readBatch)));
+    }
+    let complete = true;
+    for (const id of targetEntityIds) {
+      if (unavailable.has(id)) continue;
+      const verified = verifyHaLightReadbackState(observed[id] ?? initial[id], {
+        expectedEntityId: id, label: parsed.target.label, command: parsed.command, now,
+      });
+      if (!verified.ok) {
+        if (verified.fatal) return Object.freeze({ ok: false, code: verified.code });
+        complete = false;
+      }
+    }
+    if (complete) {
+      if (unavailable.size) return Object.freeze({
+        ok: false, code: "lights_partially_applied", unavailableCount: unavailable.size,
+        verifiedCount: targetEntityIds.length - unavailable.size,
+      });
+      return Object.freeze({
+        ok: true, domain: "light", label: parsed.target.label, command: parsed.command,
+        applied: true, verified: true, state: desired, lightCount: targetEntityIds.length,
+      });
+    }
+  }
+  return Object.freeze({ ok: false, code: "device_change_not_confirmed" });
+}
+
 function verifyHaLightReadbackState(
   rawPayload,
   { expectedEntityId, label, command, brightnessPct = null, rgbColor = null, colorTempKelvin = null, now = Date.now } = {},
@@ -2692,6 +2770,7 @@ export function parseToolCallRequest(
   {
     haRegistry,
     haLightWriteRegistry = null,
+    haLightScopesEnabled = false,
     enabledTools,
     maxArgBytes = TESLAMON_GEMINI_TOOLS_LIMITS.maxArgBytes,
   } = {},
@@ -2808,8 +2887,11 @@ export function parseToolCallRequest(
       return { ok: false, code: "invalid_arguments", callId, name };
     }
 
-    const target = haLightWriteRegistry?.resolve?.(rawArgs.label) || null;
-    if (!target || target.domain !== "light" || !Array.isArray(target.entityIds) || target.entityIds.length === 0) {
+    const target = haLightWriteRegistry?.resolve?.(rawArgs.label) ||
+      (haLightScopesEnabled && (command === "turn_on" || command === "turn_off") &&
+        brightnessPct === null && rgbColor === null && colorTempKelvin === null ? scopeCandidate(rawArgs.label) : null);
+    if (!target || target.domain !== "light" || !Array.isArray(target.entityIds) ||
+        (!target.scopeCandidate && target.entityIds.length === 0)) {
       return { ok: false, code: "unknown_light_label", callId, name };
     }
     return {
@@ -2897,6 +2979,7 @@ export function buildGeminiLiveToolDeclarations({
   fullscreenEnabled = false,
   haRegistry = null,
   haLightWriteRegistry = null,
+  haLightScopesEnabled = false,
   obsidianReady = false,
   obsidianMode = OBSIDIAN_MODES.CURATED_EXPORT,
   nonBlocking = false,
@@ -2927,14 +3010,16 @@ export function buildGeminiLiveToolDeclarations({
     declarations.push({
       name: TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT,
       description:
-        "Control one explicitly configured Home Assistant light or verified physical room light set (turn_on, turn_off, set_brightness 1-100%, set_color RGB, or set_color_temp kelvin as supported) ONLY when the owner explicitly asked to change that exact light target in this same turn. Never controls locks, garage, covers, security, scripts, scenes, vehicles, switches, fans, climate, or unverified areas. If rejected, briefly explain why from the error code and give one safe retry naming an allowed light and action, without claiming success or revealing private data.",
+        "Control Home Assistant lights ONLY when the owner explicitly asked for that action and scope in the current turn. One light or one whole room per call; when enabled, all home lights are an off-only scope. The server derives exact room membership; never enumerate bulbs one at a time for a room command. Never control non-light devices or unverified areas. If rejected, explain the error and give one concrete retry without claiming success.",
       parameters: {
         type: "OBJECT",
         properties: {
           label: {
             type: "STRING",
-            description: "Exact owner-configured light or verified room light label.",
-            enum: [...haLightWriteRegistry.listLabels()],
+            description: haLightScopesEnabled
+              ? "For on/off use the exact light or room phrase the owner said. For all lights, use All Home Lights (off only). Use one call for an entire room. Do not choose one bulb when the owner requested a room."
+              : "Exact owner-configured light or verified room light label.",
+            ...(haLightScopesEnabled ? {} : { enum: [...haLightWriteRegistry.listLabels()] }),
           },
           command: {
             type: "STRING",
@@ -3156,6 +3241,13 @@ function sameEntityIds(a, b) {
   return a.every((id, i) => id === b[i]);
 }
 
+function scopeCandidate(label) {
+  const text = typeof label === "string" ? label.trim() : "";
+  if (!normalizeOwnerLabel(text) || DISALLOWED_LIGHT_UTTERANCE_TOKENS.test(text) ||
+      !parseHaLightScopePhrase(text)) return null;
+  return { domain: "light", label: text, entityIds: [], scopeCandidate: true };
+}
+
 function lightIntentMatchesCall(matchedIntent, parsedCall) {
   if (!matchedIntent?.matched || !matchedIntent.target || !parsedCall?.target) return false;
   if (matchedIntent.target.normalizedLabel !== parsedCall.target.normalizedLabel) return false;
@@ -3247,6 +3339,7 @@ export function createTeslaMonGeminiToolExecutor({
   fullscreenEnabled = false,
   haConfig = null,
   haLightWriteConfig = null,
+  haLightScopesEnabled = false,
   obsidianConfig = null,
   allowedOwnerSubjects = null,
   allowedOwnerIssuers = null,
@@ -3399,6 +3492,7 @@ export function createTeslaMonGeminiToolExecutor({
       fullscreenEnabled: allowFullscreen,
       haRegistry,
       haLightWriteRegistry,
+      haLightScopesEnabled,
       obsidianReady: Boolean(resolvedObsidianAdapter),
       obsidianMode: validatedObsidianConfig.mode,
       nonBlocking,
@@ -3418,6 +3512,7 @@ export function createTeslaMonGeminiToolExecutor({
     const parsed = parseToolCallRequest(call, {
       haRegistry,
       haLightWriteRegistry,
+      haLightScopesEnabled,
       enabledTools: frozenEnabledTools,
       maxArgBytes: limits.maxArgBytes,
     });
@@ -3482,8 +3577,57 @@ export function createTeslaMonGeminiToolExecutor({
       ) {
         return Object.freeze({ ok: false, code: "intent_not_confirmed" });
       }
-      const lightMatch = matchOwnerLightControlTranscript(turn.ownerTranscript, haLightWriteRegistry);
-      if (!lightIntentMatchesCall(lightMatch, parsed)) {
+      const scopeOnOff = haLightScopesEnabled && (parsed.command === "turn_off" || parsed.command === "turn_on") &&
+        parsed.brightnessPct === null && parsed.rgbColor === null && parsed.colorTempKelvin === null;
+      let lightMatch = matchOwnerLightControlTranscript(turn.ownerTranscript, haLightWriteRegistry);
+      let scopeSignature = null;
+      if (!lightIntentMatchesCall(lightMatch, parsed) && scopeOnOff) {
+        lightMatch = matchOwnerLightControlTranscript(turn.ownerTranscript, {
+          size: haLightWriteRegistry.size,
+          dynamicScopes: true,
+          resolve: scopeCandidate,
+        });
+        if (!lightMatch.matched || lightMatch.command !== parsed.command ||
+            lightMatch.brightnessPct !== null || lightMatch.rgbColor !== null ||
+            lightMatch.colorName !== null || lightMatch.colorTempKelvin !== null || lightMatch.colorTempName !== null) {
+          return Object.freeze({ ok: false, code: "intent_not_confirmed" });
+        }
+        const phrase = lightMatch.target.label;
+        const check = () => verifySessionEntitlement(session, entitlementOptions).ok;
+        let inventoryData;
+        inFlightCalls += 1;
+        try {
+          inventoryData = await runWithTimeout(
+            signal => readHaLightScopeInventory({
+              call: callHA, phrase, maxBytes: limits.maxResponseBytes,
+              options: { signal, beforeDispatch: check, timeoutMs: limits.toolTimeoutMs },
+            }), limits.toolTimeoutMs, session.signal,
+          );
+        } catch (err) {
+          return Object.freeze({ ok: false, code: err?.code === "session_entitlement_lost"
+            ? "session_entitlement_lost" : "upstream_unavailable" });
+        } finally {
+          inFlightCalls -= 1;
+        }
+        const resolver = createHaLightScopeResolver({
+          individuals: haLightWriteRegistry.entries.filter(entry => !entry.isRoomAlias),
+          ...inventoryData, roomLimit: limits.maxHaRoomLights,
+        });
+        const target = resolver.resolve(phrase);
+        if (!target || (target.kind === "home" && parsed.command !== "turn_off")) {
+          return Object.freeze({ ok: false, code: "unknown_light_label" });
+        }
+        const proposed = resolver.resolve(parsed.target.label) ??
+          (target.kind === "room" ? resolver.resolve(parsed.target.label + " lights") : null);
+        if (!proposed || proposed.kind !== target.kind || !sameEntityIds(proposed.entityIds, target.entityIds)) {
+          return Object.freeze({ ok: false, code: "intent_not_confirmed" });
+        }
+        parsed.target = { ...target, domain: "light" };
+        scopeSignature = createHash("sha256").update(JSON.stringify([target.kind, target.label, target.entityIds])).digest("hex");
+        if (confirmation?.confirmed === true && confirmation.scopeSignature !== scopeSignature) {
+          return Object.freeze({ ok: false, code: "intent_not_confirmed" });
+        }
+      } else if (!lightIntentMatchesCall(lightMatch, parsed)) {
         return Object.freeze({ ok: false, code: "intent_not_confirmed" });
       }
       if (!isPlainObject(confirmation) || confirmation.confirmed !== true) {
@@ -3499,6 +3643,7 @@ export function createTeslaMonGeminiToolExecutor({
         if (parsed.rgbColor !== null) pending.rgbColor = parsed.rgbColor;
         if (parsed.colorTempKelvin !== null) pending.colorTempKelvin = parsed.colorTempKelvin;
         if (parsed.target.entityIds.length > 1) pending.entityCount = parsed.target.entityIds.length;
+        if (scopeSignature !== null) pending.scopeSignature = scopeSignature;
         return Object.freeze(pending);
       }
     }
@@ -3570,7 +3715,7 @@ export function createTeslaMonGeminiToolExecutor({
         if (
           parsed.target.domain !== "light" ||
           targetEntityIds.length === 0 ||
-          targetEntityIds.length > limits.maxHaRoomLights ||
+          targetEntityIds.length > (parsed.target.kind === "home" ? MAX_HOME_LIGHT_SCOPE : limits.maxHaRoomLights) ||
           !targetEntityIds.every((id) =>
             LIGHT_ONLY_ENTITY_ID_PATTERN.test(id) &&
             !DISALLOWED_TEMPLATE_OR_GLOB_RE.test(id) &&
@@ -3580,8 +3725,15 @@ export function createTeslaMonGeminiToolExecutor({
           return Object.freeze({ ok: false, code: "unknown_light_label" });
         }
 
+        const scopedSet = parsed.target.kind === "room" || parsed.target.kind === "home";
+        const writeBudgetMs = scopedSet ? 10_000 : limits.toolTimeoutMs;
         preSanitized = await runWithTimeout(
           async (callSignal) => {
+            if (scopedSet) {
+              return executeScopedLightOnOff({
+                callHA, parsed, targetEntityIds, limits, check: checkEntitlementBeforeDispatch, signal: callSignal, now,
+              });
+            }
             // 1) Pre-write exact entity_id verification: confirms physical membership
             //    (rejects composite HA groups & mismatched IDs) and supported light capabilities.
             for (const entityId of targetEntityIds) {
@@ -3717,7 +3869,7 @@ export function createTeslaMonGeminiToolExecutor({
             }
             return Object.freeze(out);
           },
-          limits.toolTimeoutMs,
+          writeBudgetMs,
           session.signal,
         );
       } else if (parsed.name === TESLAMON_GEMINI_TOOL_NAMES.GET_TESLA_CHARGING_STATUS) {
