@@ -30,7 +30,7 @@ jobs:
           - os: macos-26
             suite: teslamon
             timeout: 15
-          - os: macos-15
+          - os: macos-26
             suite: media
             timeout: 30
     runs-on: ${{ matrix.os }}
