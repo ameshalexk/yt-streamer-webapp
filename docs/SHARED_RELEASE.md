@@ -13,10 +13,13 @@ Every pull request and push to main runs **Shared release**:
    Node suite (including the
    real-Chrome viewport capture regression), packaging and platform-sensitive
    browser checks, and compiles the native audio helper. TeslaMon runs same-tab
-   and Aura; Media runs audiobooks, buffered MJPEG transport, and the
+   and Aura; Media runs buffered MJPEG transport and the
    hardware-dependent H.264 checks. Identical JavaScript parsing and simulated
    iPhone/Access UI checks run once on Ubuntu. Aura browser behavior still runs
    on both platforms; only the Mac lane collects and uploads screenshots.
+   The dedicated audiobook browser suite is no longer a required release step.
+   To run it manually, use `node scripts/audiobook-sprint1-browser-check.mjs`
+   from `webapp`. The full Node suite is unchanged.
 2. In parallel with regression, the packager builds both bundles from the run's
    exact commit. It records the revision in the artifact name, manifest,
    bundle filenames and both embedded `release.json` files.
