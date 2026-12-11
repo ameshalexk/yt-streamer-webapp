@@ -878,8 +878,8 @@ test("Obsidian read-only adapter enforces export root contract, blocks symlinks 
 test("model config resolution, owner capabilities gating, and signed parked ticket enforcement", async (t) => {
   // 1) Env model config resolution and normalization
   assert.deepEqual(resolveGeminiLiveModelConfigFromEnv({}), {
-    defaultModel: TESLAMON_GEMINI_LIVE_MODEL_3_8,
-    defaultThinkingLevel: "off",
+    defaultModel: TESLAMON_GEMINI_LIVE_MODEL_4,
+    defaultThinkingLevel: "medium",
   });
   assert.deepEqual(
     resolveGeminiLiveModelConfigFromEnv({
@@ -898,8 +898,8 @@ test("model config resolution, owner capabilities gating, and signed parked tick
       TESLAMON_GEMINI_LIVE_DEFAULT_THINKING_LEVEL: "high",
     }),
     {
-      defaultModel: TESLAMON_GEMINI_LIVE_MODEL_3_8,
-      defaultThinkingLevel: "off",
+      defaultModel: TESLAMON_GEMINI_LIVE_MODEL_4,
+      defaultThinkingLevel: "medium",
     },
   );
   assert.deepEqual(
@@ -907,8 +907,8 @@ test("model config resolution, owner capabilities gating, and signed parked tick
       TESLAMON_GEMINI_LIVE_DEFAULT_MODEL: "models/gemini-nonexistent",
     }),
     {
-      defaultModel: TESLAMON_GEMINI_LIVE_MODEL_3_8,
-      defaultThinkingLevel: "off",
+      defaultModel: TESLAMON_GEMINI_LIVE_MODEL_4,
+      defaultThinkingLevel: "medium",
     },
   );
   assert.deepEqual(

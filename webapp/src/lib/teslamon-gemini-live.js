@@ -349,19 +349,19 @@ export function resolveGeminiLiveModelConfigFromEnv(env = process.env) {
   const rawModel = typeof env?.TESLAMON_GEMINI_LIVE_DEFAULT_MODEL === "string" &&
     env.TESLAMON_GEMINI_LIVE_DEFAULT_MODEL.trim()
     ? env.TESLAMON_GEMINI_LIVE_DEFAULT_MODEL.trim()
-    : TESLAMON_GEMINI_LIVE_MODEL;
+    : TESLAMON_GEMINI_LIVE_MODEL_4;
   const rawThinking = typeof env?.TESLAMON_GEMINI_LIVE_DEFAULT_THINKING_LEVEL === "string" &&
     env.TESLAMON_GEMINI_LIVE_DEFAULT_THINKING_LEVEL.trim()
     ? env.TESLAMON_GEMINI_LIVE_DEFAULT_THINKING_LEVEL.trim()
-    : "off";
+    : rawModel === TESLAMON_GEMINI_LIVE_MODEL_4 ? "medium" : "off";
   const check = normalizeGeminiLiveModelAndThinking({
     model: rawModel,
     thinkingLevel: rawThinking,
   });
   if (!check.ok) {
     return Object.freeze({
-      defaultModel: TESLAMON_GEMINI_LIVE_MODEL,
-      defaultThinkingLevel: "off",
+      defaultModel: TESLAMON_GEMINI_LIVE_MODEL_4,
+      defaultThinkingLevel: "medium",
     });
   }
   return Object.freeze({
