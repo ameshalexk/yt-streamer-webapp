@@ -1,6 +1,6 @@
 import {createTeslaMonLocalPlayer} from './teslamon-local-player.js?v=20261209-aura-thumbnail-choices';
 import {interpretTeslaMon,parseTeslaMonVideoPreview} from './teslamon-intent.js?v=20261209-aura-search';
-import {createGeminiOwnerPlaybackRouter} from './teslamon-gemini-playback.js?v=20261209-aura-search';
+import {createGeminiOwnerPlaybackRouter} from './teslamon-gemini-playback.js?v=20261210-aura-handsfree-startup';
 import {matchExplicitFullscreenIntent} from './teslamon-gemini-fullscreen.js';
 import {isTeslaMonAudiobookResumeCommand,resumeTeslaMonAudiobook} from './teslamon-audiobook-command.js?v=6';
 import {parseTeslaMonDeviceUrl} from './teslamon-device-url.js?v=20261105-mac-mcp1';
@@ -25,13 +25,15 @@ import {
   isAllowedGeminiFullscreenLocation,
   renderGeminiGroundingList,
   normalizeGeminiLiveCapabilities,
-} from './teslamon-gemini-live.js?v=20261209-aura-lights-vault';
+} from './teslamon-gemini-live.js?v=20261210-aura-handsfree-startup';
 import {createTeslaMonLocalStt} from './teslamon-local-stt.js?v=20261204-command-preview';
 import {bindTeslaMonCaptureButton} from './teslamon-capture-binding.js?v=20261208-aura-playback-feedback';
 import {createTeslaMonHandsFree} from './teslamon-handsfree.js?v=20261207-voice-mode1';
 import {createTeslaMonSilenceMonitor} from './teslamon-silence-monitor.js';
 import {getTeslaMonPetMotion} from './teslamon-pet-motion.js?v=20261024-poses1';
 import {shouldDismissTeslaMon} from './teslamon-presence.js';
+import {ORDINARY_BROWSER_CONVERSATION_SEAM,detectOrdinaryBrowserHint,resolveOrdinaryBrowserVoiceAutostart} from './teslamon-ordinary-autostart.js?v=20261210-aura-handsfree-startup';
+import {createSpokenPublicSearchConfirmationController} from './teslamon-public-search-confirm.js?v=20261210-aura-handsfree-startup';
 import {TESLAMON_WAKE_KEYWORDS, normalizeTeslaMonWakeKeywords, restoreTeslaMonWakeKeywords, stripTeslaMonWakePhrasePrefix, teslaMonWakePhraseLabel} from './teslamon-wake-phrases.js?v=20261025-mycroft-rhasspy1';
 
 if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hostname)&&location.protocol==='https:'){
@@ -256,13 +258,27 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   const geminiPlaybackCancel=geminiPlaybackConfirm.querySelector('#tmGeminiPlaybackCancel');
   const geminiPlaybackApprove=geminiPlaybackConfirm.querySelector('#tmGeminiPlaybackApprove');
   let geminiPlaybackPrompt=null;
-  function renderGeminiPlaybackConfirm(prompt){
+  let spokenPublicSearchConfirm=null;
+  function renderGeminiPlaybackConfirm(prompt,meta){
     geminiPlaybackPrompt=prompt;
     geminiPlaybackConfirm.hidden=!prompt;
     geminiPlaybackCancel.disabled=geminiPlaybackApprove.disabled=!prompt;
-    if(!prompt){geminiPlaybackConfirmText.textContent='';return;}
+    if(!prompt){
+      geminiPlaybackConfirmText.textContent='';
+      spokenPublicSearchConfirm?.clear?.('manual_resolved');
+      return;
+    }
     attachGeminiPlaybackConfirm();
-    geminiPlaybackConfirmText.textContent=`Search videos for "${prompt.query}"? Sends only this query outside your private session.`;
+    geminiPlaybackConfirmText.textContent=`Search videos for "${prompt.query}"? Sends only this query outside your private session. Say yes or no, or tap Search video.`;
+    if(meta&&spokenPublicSearchConfirm){
+      spokenPublicSearchConfirm.offer({
+        sessionId:meta.sessionId,
+        originTurnId:meta.originTurnId,
+        accessExpiresAt:meta.accessExpiresAt,
+        kind:'public_search_query',
+        query:prompt.query,
+      });
+    }
   }
   const $=id=>pet.querySelector(id);
   const face=$('#tmFace'),handle=$('#tmHandle'),panel=$('#tmPanel'),
@@ -308,6 +324,13 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   let geminiFullscreenRouter=null,geminiFullscreenFallback=null,geminiFullscreenFallbackTimer=null;
   let geminiUserTranscript='',geminiReplyTranscript='',geminiGrounding=null,geminiCommandPrompt='';
   let geminiHandsFreePending=false,geminiStartedHandsFreeMic=false,geminiWakeHandoffPending=false,lastGeminiState='idle';
+  const ordinaryBrowserHint=typeof detectOrdinaryBrowserHint==='function'
+    ?detectOrdinaryBrowserHint({navigatorObj:navigator,windowObj:window})
+    :Object.freeze({isOrdinaryBrowser:false,classification:'unknown'});
+  const ordinaryConversationSeam=typeof ORDINARY_BROWSER_CONVERSATION_SEAM==='object'&&ORDINARY_BROWSER_CONVERSATION_SEAM
+    ?ORDINARY_BROWSER_CONVERSATION_SEAM
+    :Object.freeze({implemented:false,standbyLabel:'Local Standby',requiresDistinctServerScope:true,privateToolsAllowed:false});
+  let ordinaryLocalStandby=false,ordinaryAutostartStopped=false,ordinaryAutostartPending=false,ordinaryAutostartEpoch=0,ordinaryStandbyNotice='';
   const GEMINI_BADGE_LABELS={idle:'Idle',connecting:'Connecting',ready:'Ready',listening:'Cloud Listening',responding:'Responding',error:'Error'};
   function clearGeminiFullscreenNotice(){
     if(!geminiFullscreenState)return;
@@ -440,11 +463,13 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     const handsFreeSession=Boolean(current.handsFreeActive||current.sessionMode==='handsfree');
     const wakeSupported=Boolean(window.AudioWorkletNode&&
       (window.AudioContext||window.webkitAudioContext)&&navigator.mediaDevices?.getUserMedia);
+    const localStandbyActive=Boolean(ordinaryLocalStandby&&voiceMode==='gemini'&&!current.parkedAcknowledged&&!current.connected&&handsFree?.enabled);
     geminiLiveSection.dataset.mode=current.mode||'ptt';
     geminiLiveSection.dataset.sessionMode=current.sessionMode||'';
     geminiLiveSection.dataset.cloudListening=String(phase==='listening');
-    geminiBadge.dataset.state=phase;
-    geminiBadge.textContent=cloudWakePhase==='listening'?'Cloud Wake · Mic On':phase==='listening'&&handsFreeSession
+    geminiLiveSection.dataset.localStandby=String(localStandbyActive);
+    geminiBadge.dataset.state=localStandbyActive?'local_standby':phase;
+    geminiBadge.textContent=localStandbyActive?ordinaryConversationSeam.standbyLabel:cloudWakePhase==='listening'?'Cloud Wake · Mic On':phase==='listening'&&handsFreeSession
       ?'Cloud Listening · Hands-Free'
       :phase==='idle'&&current.mode==='handsfree'&&current.parkedAcknowledged
         ?'Hands-Free Armed'
@@ -521,6 +546,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     }
     const legacyBusy=isLegacyVoiceCommandActive();
     geminiState.textContent=(phase==='error'&&current.detail)||current.playbackRetry||current.playbackFeedback||
+      (localStandbyActive?(ordinaryStandbyNotice||'Local standby · listening locally for wake phrase (no cloud audio). Tap Disconnect to stop.'):'')||
       cloudWakeStatus||geminiCommandPrompt|| (geminiHandsFreePending
       ?'Requesting microphone permission for Gemini cloud wake…'
       :(current.detail||(current.parkedAcknowledged
@@ -539,7 +565,9 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
           :phase==='responding'
             ?'Responding…'
             :'Hold to talk (Gemini Live)';
-    geminiStop.disabled=!(current.connected||current.handsFreeActive||current.mode==='handsfree'||
+    const browserConvActive=Boolean(current.browserConversationReady&&!current.parkedAcknowledged);
+    geminiStop.textContent=(localStandbyActive||browserConvActive)?'Disconnect':'Stop';
+    geminiStop.disabled=!(localStandbyActive||browserConvActive||current.connected||current.handsFreeActive||current.mode==='handsfree'||
       geminiHandsFreePending||geminiWakeHandoffPending||
       phase==='connecting'||phase==='listening'||phase==='responding'||current.playing||cloudWake?.active);
     renderVoiceMode();
@@ -614,7 +642,38 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       void geminiFullscreenRouter?.handleOwnerTurnComplete(turn);
     },
   });
+  spokenPublicSearchConfirm=typeof createSpokenPublicSearchConfirmationController==='function'
+    ?createSpokenPublicSearchConfirmationController({
+      isCurrentSession:isCurrentGeminiPlaybackSession,
+      isHidden:()=>Boolean(document.hidden),
+      timers:window,
+      onConfirm:confirmation=>{
+        const prompt=geminiPlaybackPrompt;
+        if(!prompt||prompt.query!==confirmation.query)return;
+        routeGeminiOwnerTurn.confirmPrivateQueryBySpokenTurn?.({
+          prompt,
+          sessionId:confirmation.sessionId,
+          originTurnId:confirmation.originTurnId,
+          confirmTurnId:confirmation.confirmTurnId,
+        });
+      },
+      onCancel:()=>{
+        if(routeGeminiOwnerTurn.getPendingPrivateQuery()){
+          routeGeminiOwnerTurn.clearPendingPrivateQuery();
+        }
+      },
+    })
+    :null;
   function handleGeminiOwnerTurn(turn){
+    if(spokenPublicSearchConfirm?.getPending?.()){
+      const res=spokenPublicSearchConfirm.handleSpokenTurn({
+        ...turn,
+        hasUserAudio:turn?.hasUserAudio===true,
+      });
+      if(res?.handled&&res.reason!=='origin_turn_cannot_self_confirm'&&res.reason!=='model_echo_or_unverified_audio'){
+        return false;
+      }
+    }
     return routeGeminiOwnerTurn(turn);
   }
   if(typeof createTeslaMonGeminiLiveClient==='function'){
@@ -663,6 +722,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         }
         if(!snapshot.connected){
           geminiCommandPrompt='';
+          spokenPublicSearchConfirm?.clear?.('disconnected');
           routeGeminiOwnerTurn.clearPendingPrivateQuery?.();
           if(commandPreview.active?.geminiSessionCurrent)commandPreview.cancel();
           geminiFullscreenRouter?.revoke?.('session_ended');
@@ -679,12 +739,18 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       },
       onPlaybackToolRequest:request=>routeGeminiOwnerTurn.handlePlaybackToolRequest(request),
       onOwnerTurnComplete:handleGeminiOwnerTurn,
-      // Keep the current turn/preview active while waiting for a trusted tap or preview choice.
+      // Allow hands-free follow-up listening when spoken yes/no confirmation is armed;
+      // still defer while a video preview countdown is active or when spoken confirm is unavailable.
       shouldDeferHandsFreeFollowup:()=>Boolean(
-        routeGeminiOwnerTurn.getPendingPrivateQuery()||commandPreview.active?.geminiSessionCurrent
+        (routeGeminiOwnerTurn.getPendingPrivateQuery()&&!spokenPublicSearchConfirm?.getPending?.())||
+        commandPreview.active?.geminiSessionCurrent
       ),
       onTurnInvalidated:({reason})=>{
-        routeGeminiOwnerTurn.clearPendingPrivateQuery();
+        const keepForSpokenConfirm=reason==='turn_started'&&Boolean(spokenPublicSearchConfirm?.getPending?.());
+        if(!keepForSpokenConfirm){
+          spokenPublicSearchConfirm?.clear?.(reason||'turn_invalidated');
+          routeGeminiOwnerTurn.clearPendingPrivateQuery();
+        }
         if(reason!=='turn_started'){
           if(commandPreview.active?.geminiSessionCurrent)commandPreview.cancel();
           if(geminiCommandPrompt){
@@ -731,20 +797,24 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       void geminiFullscreenRouter.triggerFallback(token,event);
     });
     geminiStop.addEventListener('click',()=>{
+      const wasLocalStandby=ordinaryLocalStandby;
+      ordinaryAutostartStopped=true;
       stopGeminiLive({
         resetParked:true,resetMode:true,
-        reason:'Microphone off.',
+        reason:wasLocalStandby?'Disconnected. Microphone off.':'Microphone off.',
         disableStartedMic:true,
       });
     });
     document.addEventListener('visibilitychange',()=>{
       if(document.hidden){
+        spokenPublicSearchConfirm?.clear?.('hidden');
         routeGeminiOwnerTurn.clearPendingPrivateQuery?.();
         geminiFullscreenRouter?.revoke?.('document_hidden');
         syncGeminiFullscreenFallbackUI(null);
       }
       if(document.hidden&&geminiLiveClient&&(
         geminiLiveClient.connected||geminiLiveClient.holding||geminiLiveClient.playing||
+        geminiLiveClient.browserConversationReady||
         geminiLiveClient.handsFreeActive||geminiLiveClient.mode==='handsfree'||
         geminiHandsFree?.checked||geminiHandsFreePending||geminiWakeHandoffPending||
         geminiLiveClient.state==='connecting'||geminiLiveClient.state==='responding'))
@@ -762,6 +832,11 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   function stopGeminiLive({resetParked=false,resetMode=false,reason='',disableStartedMic=false}={}){
     geminiWakeHandoffPending=false;
     geminiHandsFreePending=false;
+    spokenPublicSearchConfirm?.clear?.('disconnected');
+    ordinaryAutostartEpoch++;
+    ordinaryAutostartPending=false;
+    ordinaryLocalStandby=false;
+    ordinaryStandbyNotice='';
     if(cloudWake?.active)cloudWake.stop();
     if(resetParked){cloudWakeStatus=reason;cloudWakePhase='off';}
     clearGeminiTranscript();
@@ -778,8 +853,10 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     const shouldDisableMic=disableStartedMic&&geminiStartedHandsFreeMic;
     if(resetParked||resetMode||disableStartedMic)geminiStartedHandsFreeMic=false;
     if(geminiLiveClient){
-      if(resetParked)geminiLiveClient.setParkedAcknowledged(false);
-      else if(resetMode||reason)geminiLiveClient.stop({resetMode:Boolean(resetMode),reason});
+      if(resetParked){
+        geminiLiveClient.setBrowserConversationReady?.(false);
+        geminiLiveClient.setParkedAcknowledged(false);
+      }else if(resetMode||reason)geminiLiveClient.stop({resetMode:Boolean(resetMode),reason});
       else geminiLiveClient.stop();
     }
     if(shouldDisableMic&&handsFree?.enabled){
@@ -813,8 +890,11 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     },
     onMicAction:event=>{
       if(voiceMode==='gemini'){
-        if(geminiLiveClient?.parkedAcknowledged)stopGeminiLive({resetParked:true,resetMode:true,reason:'Microphone off.'});
-        else startParkedGemini(event);
+        if((ordinaryLocalStandby||geminiLiveClient?.browserConversationReady)&&!geminiLiveClient?.parkedAcknowledged){
+          disconnectOrdinaryLocalStandby({userStopped:true});
+        }else if(geminiLiveClient?.parkedAcknowledged){
+          stopGeminiLive({resetParked:true,resetMode:true,reason:'Microphone off.'});
+        }else startParkedGemini(event);
       }else if(voiceMode==='local')wakeToggle.click();
     },
     onDismiss:(entry,reason)=>{
@@ -834,11 +914,12 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   function renderVoiceMode(){
     if(voiceModePicker)voiceModePicker.value=voiceMode;
     const parked=Boolean(geminiLiveClient?.parkedAcknowledged);
+    const localStandby=Boolean(ordinaryLocalStandby&&!parked&&handsFree?.enabled);
     const cloudReady=Boolean(geminiLiveEnabled&&geminiLiveBrowserSupported&&geminiCommandSttAvailable);
     const note=voiceMode==='off'?'Voice Off. Typed commands still work.'
-      :voiceMode==='local'?'Local: audio stays in this browser. Tap Talk or turn wake listening on.'
-      :cloudWakeStatus||(!cloudReady?'Gemini is unavailable here. Choose Local or use typed commands.'
-        :parked?'Gemini is ready. Tap Talk or Stop.':'Start Gemini only while parked. While armed, mic audio is sent to Google to detect the wake phrase.');
+      :voiceMode==='local'?(localStandby?'Local standby · listening locally for wake phrase (no cloud audio). Tap Disconnect to stop.':'Local: audio stays in this browser. Tap Talk or turn wake listening on.')
+      :(localStandby?(ordinaryStandbyNotice||'Local standby · listening locally for wake phrase (no cloud audio). Tap Disconnect to stop.'):cloudWakeStatus||(!cloudReady?'Gemini is unavailable here. Choose Local or use typed commands.'
+        :parked?'Gemini is ready. Tap Talk or Stop.':'Start Gemini only while parked. While armed, mic audio is sent to Google to detect the wake phrase.'));
     if(voiceModeNote)voiceModeNote.textContent=note;
     geminiLiveSection.hidden=voiceMode!=='gemini';
     if(geminiStartButton)geminiStartButton.disabled=!cloudReady||parked||userDisabled||document.hidden;
@@ -852,10 +933,10 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     syncLegacyMicDisabled();
     aura?.setVoiceControls?.({mode:voiceMode,available:voiceMode!=='off'&&
       (voiceMode==='local' ? voiceAvailable : parked && !isGeminiLiveActive()),
-      micLabel:voiceMode==='gemini'?(parked?'Stop Gemini':'Start Gemini (parked)')
-        :voiceMode==='local'?(handsFree?.enabled?'Turn wake off':'Turn wake on'):'',
-      micDisabled:voiceMode==='gemini'?!cloudReady:!voiceAvailable,
-      status:voiceMode==='gemini'&&(isGeminiLiveActive()||geminiLiveClient?.state==='error'||
+      micLabel:voiceMode==='gemini'?(parked?'Stop Gemini':localStandby?'Disconnect':'Start Gemini (parked)')
+        :voiceMode==='local'?(handsFree?.enabled?(localStandby?'Disconnect':'Turn wake off'):'Turn wake on'):'',
+      micDisabled:voiceMode==='gemini'?(localStandby?false:!cloudReady):!voiceAvailable,
+      status:voiceMode==='gemini'&&(localStandby||isGeminiLiveActive()||geminiLiveClient?.state==='error'||
         geminiLiveClient?.playbackRetry||geminiLiveClient?.playbackFeedback)?geminiState.textContent:note,
       fullscreenFallback:voiceMode==='gemini'&&Boolean(geminiFullscreenFallback),
     });
@@ -863,6 +944,8 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   function setVoiceMode(value){
     if(!['off','local','gemini'].includes(value)||value===voiceMode)return;
     voiceMode=value;
+    ordinaryAutostartEpoch++;ordinaryAutostartPending=false;ordinaryLocalStandby=false;ordinaryStandbyNotice='';
+    if(value==='off')ordinaryAutostartStopped=true;
     try{localStorage.setItem(VOICE_MODE_KEY,value);}catch{}
     switchingVoiceMode=true;
     try{
@@ -928,6 +1011,96 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     }
     geminiLiveClient.setMode('ptt');
     return geminiLiveClient.start();
+  }
+  function disconnectOrdinaryLocalStandby({userStopped=true,reason='Disconnected. Microphone off.'}={}){
+    spokenPublicSearchConfirm?.clear?.('disconnected');
+    ordinaryAutostartEpoch++;
+    ordinaryAutostartPending=false;
+    ordinaryLocalStandby=false;
+    ordinaryStandbyNotice='';
+    if(userStopped)ordinaryAutostartStopped=true;
+    geminiStartedHandsFreeMic=false;
+    if(geminiLiveClient&&!geminiLiveClient.parkedAcknowledged){
+      geminiLiveClient.setBrowserConversationReady?.(false);
+      geminiLiveClient.stop({resetMode:true,reason});
+    }
+    if(handsFree?.enabled)handsFree.disable(reason);
+    if(geminiLiveEnabled)syncGeminiLiveUI();
+    else renderVoiceMode();
+  }
+  // Seam for future owner-authenticated ordinary-browser conversation path
+  // without private tools (distinct server scope from parked ticket).
+  // Not implemented in this offline/local-wake standby slice: never opens
+  // cloud audio or sets parkedAcknowledged.
+  function handleOrdinaryBrowserStandbyWake({keyword=null,signal=null,stream=null}={}){
+    if(geminiLiveClient&&geminiCapabilities.browserConversationAvailable&&
+       geminiLiveClient.browserConversationReady&&!geminiLiveClient.parkedAcknowledged&&
+       !userDisabled&&!document.hidden&&!ordinaryAutostartStopped&&voiceMode==='gemini'){
+      clearGeminiTranscript();
+      ordinaryStandbyNotice='';
+      return geminiLiveClient.onLocalWake({keyword,signal,stream});
+    }
+    for(const track of stream?.getTracks?.()||[])try{track.stop();}catch{}
+    ordinaryStandbyNotice='Local wake heard · browser conversation unavailable (no cloud audio sent).';
+    if(geminiLiveEnabled)syncGeminiLiveUI();
+    else renderVoiceMode();
+    return false;
+  }
+  async function maybeStartOrdinaryLocalStandby({authenticated=false,wakeSupported=false}={}){
+    if(typeof resolveOrdinaryBrowserVoiceAutostart!=='function')return false;
+    if(!ordinaryBrowserHint.isOrdinaryBrowser||ordinaryAutostartStopped||ordinaryAutostartPending||
+       ordinaryLocalStandby||!wakeSupported||handsFree?.enabled||cloudWake?.active||
+       isGeminiLiveActive()||isLegacyVoiceCommandActive()||
+       (voiceMode==='gemini'&&geminiLiveClient?.parkedAcknowledged))return false;
+    if(voiceMode!=='local'&&voiceMode!=='gemini')return false;
+    if(voiceMode==='local'&&!voiceAvailable)return false;
+    if(voiceMode==='gemini'&&(!geminiLiveEnabled||!geminiLiveBrowserSupported))return false;
+    ordinaryAutostartPending=true;
+    const epoch=++ordinaryAutostartEpoch;
+    const stillValid=()=>epoch===ordinaryAutostartEpoch&&!userDisabled&&!document.hidden&&
+      !ordinaryAutostartStopped&&voiceMode!=='off'&&!cloudWake?.active&&!isGeminiLiveActive();
+    try{
+      const decision=await resolveOrdinaryBrowserVoiceAutostart({
+        authenticated:authenticated===true,
+        ordinaryBrowserContext:ordinaryBrowserHint.isOrdinaryBrowser===true,
+        tabVisible:document.hidden!==true,
+        explicitOff:Boolean(userDisabled||voiceMode==='off'),
+        explicitStop:Boolean(ordinaryAutostartStopped),
+        permissions:navigator.permissions,
+      });
+      if(!decision.allow||decision.mode!=='local_wake_standby'||!stillValid())return false;
+      if(handsFree?.enabled)return false;
+      ordinaryLocalStandby=true;
+      ordinaryStandbyNotice='';
+      const canArmBrowserConversation=voiceMode==='gemini'&&geminiCapabilities.browserConversationAvailable&&
+        geminiLiveClient&&!geminiLiveClient.parkedAcknowledged;
+      if(voiceMode==='gemini')geminiStartedHandsFreeMic=true;
+      if(canArmBrowserConversation){
+        geminiLiveClient.setBrowserConversationReady?.(true);
+        geminiLiveClient.setMode('handsfree');
+      }
+      const started=await handsFree.enable();
+      if(!started||!stillValid()){
+        ordinaryLocalStandby=false;
+        if(voiceMode==='gemini')geminiStartedHandsFreeMic=false;
+        if(canArmBrowserConversation)geminiLiveClient.setBrowserConversationReady?.(false);
+        if(handsFree?.enabled)handsFree.disable();
+        if(geminiLiveEnabled)syncGeminiLiveUI();
+        else renderVoiceMode();
+        return false;
+      }
+      if(geminiLiveEnabled)syncGeminiLiveUI();
+      else renderVoiceMode();
+      return true;
+    }catch{
+      ordinaryLocalStandby=false;
+      if(voiceMode==='gemini')geminiStartedHandsFreeMic=false;
+      if(geminiLiveEnabled)syncGeminiLiveUI();
+      else renderVoiceMode();
+      return false;
+    }finally{
+      if(epoch===ordinaryAutostartEpoch)ordinaryAutostartPending=false;
+    }
   }
   voiceModePicker?.addEventListener('change',()=>setVoiceMode(voiceModePicker.value));
   const panelPreviewContainer=$('#tmPanelCommandPreview');
@@ -1319,7 +1492,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     pet.dataset.mic=isOn&&phase!=='error'?'on':'off';
     syncPetMotion();
     face.setAttribute('aria-description','Hands-free microphone: '+(message||phase));
-    wakeToggle.textContent=isOn?'Mic On':'Mic Off';
+    wakeToggle.textContent=isOn?(ordinaryLocalStandby&&voiceMode==='local'?'Disconnect':'Mic On'):'Mic Off';
     wakeToggle.setAttribute('aria-pressed',String(isOn));
     wakeToggle.setAttribute('aria-label',isOn?
       'Turn hands-free microphone off':'Turn hands-free microphone on');
@@ -1331,6 +1504,15 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       phase==='processing'?'Processing command':
       phase==='handed_off'?'Handed off to Gemini Live':
       phase==='starting'?'Requesting microphone permission…':'Off');
+    if((phase==='off'||phase==='error')&&ordinaryLocalStandby){
+      ordinaryLocalStandby=false;
+      geminiStartedHandsFreeMic=false;
+      ordinaryStandbyNotice='';
+      if(geminiLiveClient&&!geminiLiveClient.parkedAcknowledged){
+        geminiLiveClient.setBrowserConversationReady?.(false);
+      }
+      if(geminiLiveEnabled)syncGeminiLiveUI();
+    }
     if((phase==='off'||phase==='error')&&!geminiHandsFreePending&&
        (geminiHandsFree?.checked||geminiLiveClient?.mode==='handsfree'||geminiLiveClient?.handsFreeActive)){
       stopGeminiLive({
@@ -1510,11 +1692,14 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     isWakeInhibited:isGeminiLiveWakeInhibited,
     shouldHandoffWake:detection=>Boolean(
       voiceMode==='gemini'&&geminiLiveEnabled&&geminiLiveBrowserSupported&&!userDisabled&&!document.hidden&&
-      geminiLiveClient?.canClaimLocalWake?.(detection)
+      ((ordinaryLocalStandby&&!geminiLiveClient?.parkedAcknowledged)||geminiLiveClient?.canClaimLocalWake?.(detection))
     ),
     onWakeHandoff:({keyword,signal,stream})=>{
       if(!geminiLiveClient||!geminiLiveEnabled||!geminiLiveBrowserSupported||userDisabled||document.hidden){
         return false;
+      }
+      if(ordinaryLocalStandby&&!geminiLiveClient.parkedAcknowledged){
+        return handleOrdinaryBrowserStandbyWake({keyword,signal,stream});
       }
       clearGeminiTranscript();
       return geminiLiveClient.onLocalWake({keyword,signal,stream});
@@ -1589,6 +1774,11 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
   wakeToggle.disabled=true;
   wakeToggle.addEventListener('click',()=>{
     if(handsFree.enabled||commandPreview.active){
+      ordinaryAutostartStopped=true;
+      ordinaryAutostartEpoch++;
+      ordinaryAutostartPending=false;
+      ordinaryLocalStandby=false;
+      ordinaryStandbyNotice='';
       handsFree.disable();
       cancelPendingVoice();
       micEpoch++;
@@ -1597,6 +1787,8 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       cancelMic({preserveWake:true});
       closeAura();auraVoiceFlow=false; // Mic Off cancels voice, not typed drafts.
     }else if(voiceMode==='local'&&voiceAvailable){
+      ordinaryAutostartStopped=false;
+      ordinaryLocalStandby=false;
       // getUserMedia is invoked synchronously on this trusted click.
       void handsFree.enable();
     }
@@ -1961,6 +2153,11 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     restoreButton.hidden=!disabled;
     restorePositionForMode();
     if(disabled){
+      ordinaryAutostartStopped=true;
+      ordinaryAutostartEpoch++;
+      ordinaryAutostartPending=false;
+      ordinaryLocalStandby=false;
+      ordinaryStandbyNotice='';
       startupAuraPending=false;
       autoSend.cancel();cancelPendingVoice();
       handsFree.disable(); // Stops all microphone tracks and wake detection immediately.
@@ -2019,6 +2216,7 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         lightWriteAvailable:result.geminiLiveCapabilities?.haLightWrite,
         playbackEnabled:result.geminiLiveCapabilities?.playbackEnabled,
         fullscreenEnabled:result.geminiLiveCapabilities?.fullscreenEnabled,
+        browserConversationAvailable:geminiLiveEnabled&&result.geminiLiveBrowserConversationAvailable===true,
       };
       geminiCapabilities=normalizeGeminiLiveCapabilities(capabilities);
       geminiLiveClient?.setCapabilities(capabilities);
@@ -2036,10 +2234,16 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
         sttModelMessage='';
       }
       renderSttModelState();
+      const wakeSupported=Boolean(window.AudioWorkletNode&&
+        (window.AudioContext||window.webkitAudioContext)&&navigator.mediaDevices?.getUserMedia);
       if(!result.codexAvailable){
         mic.disabled=true;mic.textContent='Codex unavailable';
-        voiceAvailable=false;wakeToggle.disabled=true;handsFree.disable();
+        voiceAvailable=false;wakeToggle.disabled=true;
+        if(voiceMode!=='gemini')handsFree.disable();
         renderVoiceMode();
+        if(voiceMode==='gemini'&&geminiLiveEnabled&&geminiLiveBrowserSupported&&wakeSupported){
+          void maybeStartOrdinaryLocalStandby({authenticated:result?.status==='ok',wakeSupported});
+        }
         status('Codex CLI is unavailable. Quick controls still work.','warn');
         updateStartupAuraStatus('Codex unavailable · voice disabled',{error:true});
         return;
@@ -2050,8 +2254,6 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
       if(localSupported){
         setupRecorder();
         voiceAvailable=speechMode==='local';
-        const wakeSupported=Boolean(window.AudioWorkletNode&&
-          (window.AudioContext||window.webkitAudioContext)&&navigator.mediaDevices?.getUserMedia);
         wakeToggle.disabled=!voiceAvailable||!wakeSupported;
         if(!voiceAvailable)
           updateStartupAuraStatus('Local voice unavailable · type commands',{error:true});
@@ -2062,8 +2264,9 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
             updateStartupAuraStatus(handsFree.state==='starting'?'Preparing mic · hold to talk':auraHoldHint);
         }else if(!commandPreview.active&&aura.phase==='standby')updateStartupAuraStatus(auraHoldHint);
         renderVoiceMode();
-        // Capability discovery and foreground/refresh are not mic consent.
-        // Wake starts only from an explicit user gesture.
+        if(wakeSupported){
+          void maybeStartOrdinaryLocalStandby({authenticated:result?.status==='ok',wakeSupported});
+        }
       }else{
         mic.disabled=true;mic.textContent='Local voice unavailable';
         voiceAvailable=false;wakeToggle.disabled=true;handsFree.disable();
@@ -2823,10 +3026,11 @@ if(['stream.ameshalex.com','teslamon-stage.ameshalex.com'].includes(location.hos
     }
   });
   document.addEventListener('visibilitychange',()=>{
-    if(document.hidden){closeAura();auraVoiceFlow=false;autoSend.cancel();cancelPendingVoice();handsFree.disable();micEpoch++;modelGeneration++;modelBusy=false;generation++;busy=false;cancelMic();sttModelMessage='';localStt.dispose();renderSttModelState();}
+    if(document.hidden){ordinaryAutostartEpoch++;ordinaryAutostartPending=false;ordinaryLocalStandby=false;ordinaryStandbyNotice='';closeAura();auraVoiceFlow=false;autoSend.cancel();cancelPendingVoice();handsFree.disable();micEpoch++;modelGeneration++;modelBusy=false;generation++;busy=false;cancelMic();sttModelMessage='';localStt.dispose();renderSttModelState();}
     else {enterStartupAura();void refresh();renderVoiceMode();}
   });
   window.addEventListener('pagehide',event=>{
+    ordinaryAutostartEpoch++;ordinaryAutostartPending=false;ordinaryLocalStandby=false;ordinaryStandbyNotice='';
     startupAuraPending=false;
     closeAura();auraVoiceFlow=false;autoSend.cancel();cancelPendingVoice();
     handsFree.disable();micEpoch++;modelGeneration++;generation++;cancelMic();

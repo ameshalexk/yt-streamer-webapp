@@ -200,7 +200,13 @@ export function createGeminiOwnerPlaybackRouter({
           if (pendingPrivate?.prompt === prompt) clearPendingPrivateQuery();
         }, remaining);
       }
-      try { onPrivateQueryChange(prompt); } catch {}
+      try {
+        onPrivateQueryChange(prompt, {
+          sessionId: request.sessionId,
+          originTurnId: request.turnId,
+          accessExpiresAt: request.accessExpiresAt,
+        });
+      } catch {}
       return {
         status: 'confirmation_required',
         query: video.intent.args.query,
@@ -248,6 +254,40 @@ export function createGeminiOwnerPlaybackRouter({
     return true;
   }
 
+  function confirmPrivateQueryBySpokenTurn({ prompt, sessionId, originTurnId, confirmTurnId } = {}) {
+    const entry = pendingPrivate;
+    if (
+      !entry ||
+      !prompt ||
+      entry.prompt !== prompt ||
+      typeof prompt.query !== 'string' ||
+      prompt.query !== entry.video.intent.args.query ||
+      typeof sessionId !== 'string' ||
+      sessionId !== entry.turn.sessionId ||
+      typeof originTurnId !== 'string' ||
+      originTurnId !== entry.turn.turnId ||
+      typeof confirmTurnId !== 'string' ||
+      !confirmTurnId ||
+      confirmTurnId === originTurnId
+    ) {
+      return false;
+    }
+    if (!isPendingValid(entry)) {
+      clearPendingPrivateQuery();
+      return false;
+    }
+    clearPendingPrivateQuery();
+    const canConfirmedPreview = () => !isHidden() && isPlaybackEnabled() && isCurrentSession(entry.turn);
+    if (!canConfirmedPreview()) return false;
+    // Pass ONLY the already-validated public query; never private transcripts or notes.
+    void routePreview(entry.video, canConfirmedPreview, entry.prompt.query, {
+      privateConfirmed: true,
+      confirmedQuery: entry.prompt.query,
+      spokenConfirmTurnId: confirmTurnId,
+    });
+    return true;
+  }
+
   function cancelPrivateQuery(prompt, event) {
     if (event !== undefined && (event?.type !== 'click' || event.isTrusted !== true)) return false;
     if (!pendingPrivate) return false;
@@ -258,6 +298,7 @@ export function createGeminiOwnerPlaybackRouter({
 
   route.handlePlaybackToolRequest = handlePlaybackToolRequest;
   route.confirmPrivateQuery = confirmPrivateQuery;
+  route.confirmPrivateQueryBySpokenTurn = confirmPrivateQueryBySpokenTurn;
   route.cancelPrivateQuery = cancelPrivateQuery;
   route.clearPendingPrivateQuery = clearPendingPrivateQuery;
   route.getPendingPrivateQuery = () => pendingPrivate?.prompt || null;

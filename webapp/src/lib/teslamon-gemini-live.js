@@ -62,6 +62,7 @@ export const TESLAMON_GEMINI_LIVE_THINKING_LEVELS = Object.freeze([
   "high",
 ]);
 export const TESLAMON_GEMINI_LIVE_MODES = Object.freeze(["ptt", "handsfree"]);
+export const TESLAMON_GEMINI_LIVE_SESSION_SCOPES = Object.freeze(["parked", "browser_conversation"]);
 export const TESLAMON_GEMINI_LIVE_UPSTREAM_URL =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 export const TESLAMON_GEMINI_LIVE_READONLY_TOOL_NAMES = Object.freeze(
@@ -1596,6 +1597,7 @@ function sendJson(ws, payload, maxBufferedBytes) {
 
 const ALLOWED_SESSION_KEYS = new Set([
   "parkedAcknowledged",
+  "sessionScope",
   "mode",
   "googleSearch",
   "model",
@@ -1727,6 +1729,7 @@ export function createTeslaMonGeminiLiveRelay({
       return Object.freeze({
         available: false,
         googleSearchAvailable: false,
+        browserConversationAvailable: false,
         models: Object.freeze([]),
         defaultModel: relayDefaultModel,
         defaultThinkingLevel: relayDefaultThinkingLevel,
@@ -1749,6 +1752,7 @@ export function createTeslaMonGeminiLiveRelay({
     return Object.freeze({
       available: true,
       googleSearchAvailable: isGoogleSearchEnabled,
+      browserConversationAvailable: Boolean(clientOwnerAuthorized),
       models: TESLAMON_GEMINI_LIVE_MODELS,
       defaultModel: relayDefaultModel,
       defaultThinkingLevel: relayDefaultThinkingLevel,
@@ -1763,11 +1767,24 @@ export function createTeslaMonGeminiLiveRelay({
     if (!isEnabled) {
       return { status: 503, body: { status: "unavailable", code: "gemini_live_disabled" } };
     }
-    if (!isPlainObject(body) || body.parkedAcknowledged !== true) {
+    if (!isPlainObject(body)) {
       return { status: 400, body: { status: "failed", code: "parked_acknowledgment_required" } };
     }
     if (!onlyAllowedKeys(body, ALLOWED_SESSION_KEYS)) {
       return { status: 400, body: { status: "failed", code: "invalid_session_options" } };
+    }
+    const sessionScope = body.sessionScope === undefined ? "parked" : body.sessionScope;
+    if (typeof sessionScope !== "string" || !TESLAMON_GEMINI_LIVE_SESSION_SCOPES.includes(sessionScope)) {
+      return { status: 400, body: { status: "failed", code: "invalid_session_options" } };
+    }
+    const isBrowserConversation = sessionScope === "browser_conversation";
+    if (isBrowserConversation) {
+      // Ordinary-browser conversation scope must never set or accept parkedAcknowledged: true.
+      if (body.parkedAcknowledged !== undefined && body.parkedAcknowledged !== false) {
+        return { status: 400, body: { status: "failed", code: "invalid_session_options" } };
+      }
+    } else if (body.parkedAcknowledged !== true) {
+      return { status: 400, body: { status: "failed", code: "parked_acknowledgment_required" } };
     }
     const mode = body.mode === undefined ? "ptt" : body.mode;
     if (typeof mode !== "string" || !TESLAMON_GEMINI_LIVE_MODES.includes(mode)) {
@@ -1807,8 +1824,16 @@ export function createTeslaMonGeminiLiveRelay({
 
     const ownerAuthorized = isOwnerPrincipalAuthorized(principal);
     const clientOwnerAuthorized = isClientOwnerAuthorized(principal);
+    if (isBrowserConversation && !clientOwnerAuthorized) {
+      return { status: 403, body: { status: "failed", code: "owner_authorization_required" } };
+    }
+    if (isBrowserConversation && body.privateTools === true) {
+      return { status: 403, body: { status: "failed", code: "private_tools_forbidden_in_browser_scope" } };
+    }
     let usePrivateTools = false;
-    if (body.privateTools === true) {
+    if (isBrowserConversation) {
+      usePrivateTools = false;
+    } else if (body.privateTools === true) {
       if (!ownerAuthorized) {
         return { status: 403, body: { status: "failed", code: "private_tools_unavailable" } };
       }
@@ -1820,16 +1845,18 @@ export function createTeslaMonGeminiLiveRelay({
       // a Google Search session never attaches private tools even for the owner.
       usePrivateTools = !googleSearch && ownerAuthorized;
     }
-    const ticketPlaybackEnabled = clientOwnerAuthorized && configuredPlaybackEnabled;
-    const ticketFullscreenEnabled = clientOwnerAuthorized && configuredFullscreenEnabled;
-    const ticketCapabilities = buildCapabilitiesObject({
-      haRead: usePrivateTools && toolsRuntime.capabilities.haRead,
-      haLightWrite: usePrivateTools && toolsRuntime.capabilities.haLightWrite,
-      teslaRead: usePrivateTools && toolsRuntime.capabilities.teslaRead,
-      obsidianRead: usePrivateTools && toolsRuntime.capabilities.obsidianRead,
-      playbackEnabled: ticketPlaybackEnabled,
-      fullscreenEnabled: ticketFullscreenEnabled,
-    });
+    const ticketPlaybackEnabled = !isBrowserConversation && clientOwnerAuthorized && configuredPlaybackEnabled;
+    const ticketFullscreenEnabled = !isBrowserConversation && clientOwnerAuthorized && configuredFullscreenEnabled;
+    const ticketCapabilities = isBrowserConversation
+      ? DISABLED_CAPABILITIES
+      : buildCapabilitiesObject({
+          haRead: usePrivateTools && toolsRuntime.capabilities.haRead,
+          haLightWrite: usePrivateTools && toolsRuntime.capabilities.haLightWrite,
+          teslaRead: usePrivateTools && toolsRuntime.capabilities.teslaRead,
+          obsidianRead: usePrivateTools && toolsRuntime.capabilities.obsidianRead,
+          playbackEnabled: ticketPlaybackEnabled,
+          fullscreenEnabled: ticketFullscreenEnabled,
+        });
 
     purgeExpired();
     if (activeSession) {
@@ -1859,10 +1886,11 @@ export function createTeslaMonGeminiLiveRelay({
       thinkingActive: modelCheck.thinkingActive,
       mode,
       googleSearch,
+      sessionScope,
       privateTools: usePrivateTools,
       playbackEnabled: ticketPlaybackEnabled,
       fullscreenEnabled: ticketFullscreenEnabled,
-      parkedAcknowledged: true,
+      parkedAcknowledged: !isBrowserConversation,
     });
     ticketHistory.push(current);
 
@@ -1875,6 +1903,7 @@ export function createTeslaMonGeminiLiveRelay({
         accessExpiresAt: principal.expires_at,
         socketPath: TESLAMON_GEMINI_LIVE_SOCKET,
         subprotocol: TESLAMON_GEMINI_LIVE_SUBPROTOCOL,
+        sessionScope,
         model: modelCheck.model,
         thinkingLevel: modelCheck.thinkingLevel,
         thinkingActive: modelCheck.thinkingActive,
@@ -1906,6 +1935,7 @@ export function createTeslaMonGeminiLiveRelay({
       thinkingLevel: relayDefaultThinkingLevel,
       thinkingActive: false,
       mode: "ptt",
+      sessionScope: null,
       googleSearch: false,
       parkedAcknowledged: false,
       privateToolsEnabled: false,
@@ -3276,6 +3306,7 @@ export function createTeslaMonGeminiLiveRelay({
               model: session.model,
               thinkingLevel: session.thinkingLevel,
               thinkingActive: session.thinkingActive,
+              sessionScope: session.sessionScope,
               mode: session.mode,
               ...(session.mode === "handsfree" ? { handsFreeFlowControl: true } : {}),
               googleSearch: session.googleSearch,
@@ -3510,22 +3541,38 @@ export function createTeslaMonGeminiLiveRelay({
           session.terminate(1008, "invalid_auth_frame", "invalid_auth_frame");
           return;
         }
-        if (
-          !exactKeys(msg, ["parkedAcknowledged", "ticket", "type"]) ||
-          msg.type !== "auth" ||
-          msg.parkedAcknowledged !== true ||
-          typeof msg.ticket !== "string" ||
-          !TICKET_PATTERN.test(msg.ticket)
-        ) {
+        const isParkedAuth =
+          exactKeys(msg, ["parkedAcknowledged", "ticket", "type"]) &&
+          msg.type === "auth" &&
+          msg.parkedAcknowledged === true &&
+          typeof msg.ticket === "string" &&
+          TICKET_PATTERN.test(msg.ticket);
+        const isBrowserConversationAuth =
+          exactKeys(msg, ["sessionScope", "ticket", "type"]) &&
+          msg.type === "auth" &&
+          msg.sessionScope === "browser_conversation" &&
+          typeof msg.ticket === "string" &&
+          TICKET_PATTERN.test(msg.ticket);
+        if (!isParkedAuth && !isBrowserConversationAuth) {
           session.terminate(1008, "auth_required", "auth_required");
           return;
         }
         const claim = tickets.get(msg.ticket);
         tickets.delete(msg.ticket); // Single-use even on failure.
         const current = now();
+        const claimScopeMatches = isParkedAuth
+          ? (claim?.sessionScope === "parked" && claim?.parkedAcknowledged === true)
+          : (
+              claim?.sessionScope === "browser_conversation" &&
+              claim?.parkedAcknowledged === false &&
+              claim?.privateTools === false &&
+              claim?.playbackEnabled === false &&
+              claim?.fullscreenEnabled === false &&
+              isClientOwnerAuthorized(claim?.principal)
+            );
         if (
           !claim ||
-          claim.parkedAcknowledged !== true ||
+          !claimScopeMatches ||
           current >= claim.expiresAt ||
           current >= claim.accessExpiresAt
         ) {
@@ -3543,7 +3590,8 @@ export function createTeslaMonGeminiLiveRelay({
         const sessionId = `gl_${randomBytes(16).toString("hex")}`;
         session.sessionId = sessionId;
         session.accessExpiresAt = claim.accessExpiresAt;
-        session.parkedAcknowledged = claim.parkedAcknowledged === true && msg.parkedAcknowledged === true;
+        session.sessionScope = claim.sessionScope;
+        session.parkedAcknowledged = isParkedAuth && claim.sessionScope === "parked" && claim.parkedAcknowledged === true && msg.parkedAcknowledged === true;
         session.model = claim.model;
         session.thinkingLevel = claim.thinkingLevel;
         session.thinkingActive = claim.thinkingActive === true;
@@ -3553,19 +3601,23 @@ export function createTeslaMonGeminiLiveRelay({
 
         // The one-time ticket retains the exact verified server principal.
         // Recheck owner authorization before binding any WS capability.
+        // browser_conversation scope never receives private tools, playback, or fullscreen.
         const principal = claim.principal;
-        const clientOwnerAuthorized = session.parkedAcknowledged && isClientOwnerAuthorized(principal);
+        const clientOwnerAuthorized = session.sessionScope === "parked" && session.parkedAcknowledged && isClientOwnerAuthorized(principal);
         session.playbackEnabled = Boolean(
+          session.sessionScope === "parked" &&
           clientOwnerAuthorized &&
           claim.playbackEnabled === true &&
           configuredPlaybackEnabled,
         );
         session.fullscreenEnabled = Boolean(
+          session.sessionScope === "parked" &&
           clientOwnerAuthorized &&
           claim.fullscreenEnabled === true &&
           configuredFullscreenEnabled,
         );
         if (
+          session.sessionScope === "parked" &&
           !session.googleSearch &&
           claim.privateTools === true &&
           toolsRuntime.enabled &&
@@ -3656,6 +3708,7 @@ export function createTeslaMonGeminiLiveRelay({
         }
 
         emitDiagnostic("session_started", {
+          sessionScope: session.sessionScope,
           model: session.model,
           thinkingLevel: session.thinkingLevel,
           thinkingActive: session.thinkingActive,

@@ -175,7 +175,7 @@ test("real webapp/src/server.js entry point boots with synthetic HA lights + who
 
   // Health & static assets never leak vault root, notes, owner email, or entity IDs
   const indexHtml = await (await fetch(`http://127.0.0.1:${port}/`)).text();
-  assert.match(indexHtml, /teslamon-pet\.js\?v=20261209-aura-lights-vault/);
+  assert.match(indexHtml, /teslamon-pet\.js\?v=20261210-aura-handsfree-startup/);
   const leakedCheck = JSON.stringify(healthRes) + indexHtml;
   for (const secret of [OWNER_EMAIL, synthVault, "SYNTHETIC_SERVER_NOTE_MARKER", "light.kitchen_main"]) {
     assert.equal(leakedCheck.includes(secret), false, `must not expose ${secret}`);
