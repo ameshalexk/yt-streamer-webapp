@@ -2283,6 +2283,13 @@ test("private_tool_rejected emits allowlisted codes only on active owner turn wi
       obsidianEnabled: true,
       ownerPrincipal: { subject: "owner-sub", issuer: ISSUER },
       haLightWriteConfig: { "Kitchen Lamp": "light.kitchen_lamp" },
+      callHA: async (name, args) => {
+        assert.equal(name, "list_entities");
+        assert.deepEqual(args, { domain: "light", limit: 32, offset: 0 });
+        return { offset: 0, has_more: false, items: [
+          { entity_id: "light.kitchen_lamp", friendly_name: "Kitchen Lamp", area: "Kitchen" },
+        ] };
+      },
       obsidianConfig: { mode: "active_vault_search", vaultRoot: root },
     },
   });
