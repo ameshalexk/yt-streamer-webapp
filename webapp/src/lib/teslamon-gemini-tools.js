@@ -37,7 +37,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { callHA as defaultCallHA } from "./teslamon-device-mcp.js";
-import { createHaLightScopeResolver, readHaLightScopeInventory, parseHaLightScopePhrase,
+import { createHaLightScopeResolver, readHaLightScopeInventory, readHaLightSummary, parseHaLightScopePhrase,
   MAX_HOME_LIGHT_SCOPE } from "./teslamon-ha-light-scope.js";
 
 export const OBSIDIAN_EXPORT_MARKER_FILENAME = ".teslamon-obsidian-export.json";
@@ -61,6 +61,18 @@ export const TESLAMON_GEMINI_TOOL_NAMES = Object.freeze({
   REQUEST_FULLSCREEN: "request_fullscreen",
   EXIT_FULLSCREEN: "exit_fullscreen",
 });
+
+export const HA_LIGHT_SUMMARY_LABEL = "All Home Lights";
+
+function isExplicitHaLightSummary(text) {
+  if (typeof text !== "string" || text.length > 160 || /[\x00-\x1f\x7f]/.test(text)) return false;
+  const clean = text.normalize("NFKC").trim().replace(LIGHT_WAKE_PREFIX_RE, "")
+    .replace(/\s+/g, " ").replace(/[.!?]+$/, "").trim();
+  if (LIGHT_NEGATION_RE.test(clean) || LIGHT_COMPOUND_RE.test(clean)) return false;
+  return /^(?:what|which) (?:are )?lights (?:are (?:on|off|there)(?: (?:in (?:my|the) (?:home|house)|right now))?|do i have)(?: please)?$/i.test(clean) ||
+    /^(?:(?:please|can you|could you|would you) )*(?:list|show me|tell me) (?:all )?(?:the |my )?(?:home )?lights(?: (?:in (?:my|the) (?:home|house)|that are (?:on|off)))?(?: please)?$/i.test(clean) ||
+    /^how many lights (?:are (?:on|off)|do i have)(?: (?:in (?:my|the) (?:home|house)|right now))?$/i.test(clean);
+}
 
 export const ALLOWED_HA_DOMAINS = Object.freeze(new Set(["light", "climate"]));
 export const ALLOWED_HA_LIGHT_WRITE_COMMANDS = Object.freeze([
@@ -2809,6 +2821,9 @@ export function parseToolCallRequest(
     if (!exactKeys(rawArgs, ["label"]) || typeof rawArgs.label !== "string") {
       return { ok: false, code: "invalid_arguments", callId, name };
     }
+    if (rawArgs.label === HA_LIGHT_SUMMARY_LABEL && haLightScopesEnabled && haLightWriteRegistry?.size > 0) {
+      return { ok: true, callId, name, lightSummary: true };
+    }
     const target = haRegistry?.resolve?.(rawArgs.label) || null;
     if (!target) {
       return { ok: false, code: "unknown_device_label", callId, name };
@@ -2991,14 +3006,16 @@ export function buildGeminiLiveToolDeclarations({
     declarations.push({
       name: TESLAMON_GEMINI_TOOL_NAMES.GET_HOME_STATUS,
       description:
-        "Read the current on/off or climate status of one explicitly configured Home Assistant light or thermostat by its exact owner label. Read-only.",
+        haLightScopesEnabled
+          ? "Read one configured Home Assistant light or thermostat. For an explicit question about which lights exist or are on at home, use All Home Lights to get read-only per-room on/off/unknown counts. Use the counts as returned, without guessing missing rooms."
+          : "Read the current on/off or climate status of one explicitly configured Home Assistant light or thermostat by its exact owner label. Read-only.",
       parameters: {
         type: "OBJECT",
         properties: {
           label: {
             type: "STRING",
             description: "Exact owner-configured light or climate label.",
-            enum: [...haRegistry.listLabels()],
+            enum: [...new Set([...haRegistry.listLabels(), ...(haLightScopesEnabled ? [HA_LIGHT_SUMMARY_LABEL] : [])])],
           },
         },
         required: ["label"],
@@ -3648,6 +3665,13 @@ export function createTeslaMonGeminiToolExecutor({
       }
     }
 
+    if (parsed.lightSummary &&
+        (!isPlainObject(turn) || typeof turn.turnId !== "string" ||
+          !TURN_ID_PATTERN.test(turn.turnId) || turn.finalized !== true ||
+          !isExplicitHaLightSummary(turn.ownerTranscript))) {
+      return Object.freeze({ ok: false, code: "intent_not_confirmed" });
+    }
+
     let matchedNote = null;
     // Obsidian reads require an explicit active-turn owner query (no broad export),
     // query entailment for searches, and either a same-turn verified search result
@@ -3698,7 +3722,17 @@ export function createTeslaMonGeminiToolExecutor({
         verifySessionEntitlement(session, entitlementOptions).ok;
       let rawResult;
       let preSanitized = null;
-      if (parsed.name === TESLAMON_GEMINI_TOOL_NAMES.GET_HOME_STATUS) {
+      if (parsed.lightSummary) {
+        preSanitized = await runWithTimeout(
+          signal => readHaLightSummary({
+            call: callHA,
+            options: { signal, beforeDispatch: checkEntitlementBeforeDispatch, timeoutMs: limits.toolTimeoutMs },
+            individuals: haLightWriteRegistry.entries,
+            maxBytes: limits.maxResponseBytes,
+            resultBudget: Math.max(128, limits.maxToolResponseBytes - 200),
+          }), limits.toolTimeoutMs, session.signal,
+        );
+      } else if (parsed.name === TESLAMON_GEMINI_TOOL_NAMES.GET_HOME_STATUS) {
         // Strictly exact `get_entity_state` with validated owner entity_id only.
         rawResult = await runWithTimeout(
           (callSignal) => callHA(HA_ALLOWED_MCP_TOOL, { entity_id: parsed.target.entityId }, {

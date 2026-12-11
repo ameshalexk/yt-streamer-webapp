@@ -31,6 +31,7 @@ import { matchesVerifiedAccessEmail } from "./ai-media-agent-trusted-browser-flo
 import { GEMINI_API_KEY_PATTERN, loadGeminiLiveApiKey } from "./teslamon-gemini-credential.js";
 import {
   OBSIDIAN_MODES,
+  HA_LIGHT_SUMMARY_LABEL,
   TESLAMON_GEMINI_TOOL_NAMES,
   createTeslaMonGeminiToolExecutor,
   verifySessionEntitlement,
@@ -210,9 +211,12 @@ const PLAYBACK_OWNER_RETRY_CODES = new Set([
   "owner_request_unverified",
   "query_not_authorized_by_owner",
 ]);
+const HA_LIGHT_FINAL_TRANSCRIPT_WAIT_MS = 2_000;
 const PRIVATE_TOOL_REJECT_NOTICE_CODES = Object.freeze({
   home_light: new Set([
     "intent_not_confirmed",
+    "light_transcript_incomplete",
+    "light_requires_clean_turn",
     "unknown_light_label",
     "unsupported_light_command",
     "unsupported_light_capability",
@@ -294,6 +298,7 @@ function buildToolsSystemInstruction(declaredToolNames) {
     capabilities.push("read-only Home Assistant status for explicitly configured lights/climate labels");
   }
   if (names.has(TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT)) {
+    parts.push("For an explicit light command, call control_home_light directly using the light or room the owner said. Do not fetch status or call another tool first: the relay resolves approved targets itself. Do not say a light changed until the tool verifies it. If light_transcript_incomplete or light_requires_clean_turn is returned, ask the owner to repeat the light command by itself in a new turn.");
     capabilities.push("Home Assistant light control (turn_on, turn_off, set_brightness 1-100%, set_color RGB, or set_color_temp kelvin as supported — ONLY for explicitly configured light labels or verified physical room light sets when the owner explicitly asks in the current turn)");
   }
   if (names.has(TESLAMON_GEMINI_TOOL_NAMES.GET_TESLA_CHARGING_STATUS)) {
@@ -3001,6 +3006,7 @@ export function createTeslaMonGeminiLiveRelay({
       sendToolResponse(call.id, call.name, { ok: false, code });
       trackBoundedId(ctx.handledCallIds, call.id);
       emitPrivateToolRejected("home_light", code);
+      emitDiagnostic("tool_call", { tool: call.name, ok: false, code });
       return true;
     };
     let deferredPrivateTool = null;
@@ -3019,6 +3025,8 @@ export function createTeslaMonGeminiLiveRelay({
 
     const dispatchServerToolCall = (call) => {
       const ctx = session.toolContext;
+      const isLightSummary = call.name === TESLAMON_GEMINI_TOOL_NAMES.GET_HOME_STATUS &&
+        call.args?.label === HA_LIGHT_SUMMARY_LABEL;
       if (
         !ctx ||
         session.googleSearch ||
@@ -3057,14 +3065,11 @@ export function createTeslaMonGeminiLiveRelay({
         call.name === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT &&
         session.turnExternalToolData === true
       ) {
-        trackBoundedId(ctx.handledCallIds, call.id);
-        sendToolResponse(call.id, call.name, { ok: false, code: "intent_not_confirmed" });
-        emitPrivateToolRejected("home_light", "intent_not_confirmed");
-        emitDiagnostic("tool_call", { tool: call.name, ok: false, code: "intent_not_confirmed" });
+        rejectDeferredPrivateTool(call, "light_requires_clean_turn");
         return;
       }
 
-      const needsFinalOwnerTranscript = isObsidianTool(call.name) ||
+      const needsFinalOwnerTranscript = isObsidianTool(call.name) || isLightSummary ||
         call.name === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT;
       if (needsFinalOwnerTranscript && session.turnId && session.turnAudioBytes > 0 &&
           !session.turnTranscriptFinalized && !session.turnInterrupted && !session.turnAnyGrounding) {
@@ -3074,8 +3079,18 @@ export function createTeslaMonGeminiLiveRelay({
           return;
         }
         deferredPrivateTool = { call, turnId: session.turnId };
-        session.timers.privateToolFinal = setTimeout(() => settlePrivateTool("intent_not_confirmed"), 750);
+        const isLightCall = call.name === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT;
+        // Gemini can propose a light action before its final same-turn transcript.
+        // This bounded grace period never accepts partial, stale, or grounded speech.
+        session.timers.privateToolFinal = setTimeout(
+          () => settlePrivateTool(isLightCall ? "light_transcript_incomplete" : "intent_not_confirmed"),
+          isLightCall ? HA_LIGHT_FINAL_TRANSCRIPT_WAIT_MS : 750,
+        );
         session.timers.privateToolFinal.unref?.();
+        return;
+      }
+      if (call.name === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT && !getFinalizedPrivateTranscript()) {
+        rejectDeferredPrivateTool(call, "light_transcript_incomplete");
         return;
       }
 
@@ -3095,7 +3110,7 @@ export function createTeslaMonGeminiLiveRelay({
         return;
       }
 
-      const requiresPrivateTranscript = [
+      const requiresPrivateTranscript = isLightSummary || [
         TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT,
         TESLAMON_GEMINI_TOOL_NAMES.SEARCH_OBSIDIAN_NOTES,
         TESLAMON_GEMINI_TOOL_NAMES.READ_OBSIDIAN_NOTE,
@@ -3104,6 +3119,7 @@ export function createTeslaMonGeminiLiveRelay({
         ? {
             turnId: session.turnId,
             ownerTranscript: requiresPrivateTranscript ? getFinalizedPrivateTranscript() : session.turnUserTranscript,
+            finalized: session.turnTranscriptFinalized === true,
           }
         : null;
 
@@ -3565,7 +3581,8 @@ export function createTeslaMonGeminiLiveRelay({
             continue;
           }
           if (event.kind === "turn_complete") {
-            settlePrivateTool("intent_not_confirmed");
+            settlePrivateTool(deferredPrivateTool?.call.name === TESLAMON_GEMINI_TOOL_NAMES.CONTROL_HOME_LIGHT
+              ? "light_transcript_incomplete" : "intent_not_confirmed");
             if (session.state !== "responding") continue;
             if (session.pendingPlaybackAuth) {
               recheckPendingPlaybackAuth({ forceFinal: true });

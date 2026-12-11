@@ -2385,3 +2385,135 @@ test("private_tool_rejected emits allowlisted codes only on active owner turn wi
   client.send(JSON.stringify({ type: "stop" }));
   assert.equal((await once(client, "close"))[0], 1000);
 });
+
+test("parked home light summary reports mixed room counts and accepts a late final room command", { timeout: 15000 }, async (t) => {
+  const responses = new Map(); let peer; let setup; let audioCount=0;
+  const send = payload => peer.send(JSON.stringify(payload));
+  const up=await startMockGeminiUpstream(t, ws => {
+    peer=ws; ws.on("message", raw => {
+      const m=JSON.parse(String(raw));
+      if(m.setup){setup=m.setup;send({setupComplete:{}})}
+      if(m.realtimeInput?.audio) audioCount++;
+      for(const f of m.toolResponse?.functionResponses??[]) responses.set(f.id,f.response)
+    })
+  });
+  const inventory=Array.from({length:5},(_,i)=>({entity_id:"light.gaming_"+(i+1),friendly_name:"Gaming Light "+(i+1),area:"Gaming Room",state:i<3?"on":"off"}));
+  const haCalls=[];
+  const h=await startRelayHarness(t,{upstreamUrl:up.url,readOnlyTools:{
+    enabled:true,haEnabled:true,haLightWriteEnabled:true,
+    ownerPrincipal:{subject:"owner-sub",issuer:ISSUER},
+    haConfig:{"Gaming Light 1":"light.gaming_1"},
+    haLightWriteConfig:Object.fromEntries(inventory.map(x=>[x.friendly_name,x.entity_id])),
+    callHA: async (name,args)=>{
+      haCalls.push([name,args]);
+      if(name==="list_entities")return {offset:0,has_more:false,items:inventory};
+      if(name==="get_entity_state"){
+        if(Array.isArray(args.entity_id))return {states:Object.fromEntries(inventory.filter(x=>args.entity_id.includes(x.entity_id)).map(x=>[x.entity_id,x]))};
+        return inventory.find(x=>x.entity_id===args.entity_id);
+      }
+      if (name === "control_light") {
+      assert.deepEqual(args, { entity_ids: ["light.gaming_1", "light.gaming_2", "light.gaming_3"], action: "turn_off", confirm: true });
+      for (const item of inventory) if (args.entity_ids.includes(item.entity_id)) item.state = "off";
+      return { success: true };
+    }
+    throw Error("Unexpected synthetic Home Assistant request");
+    }
+  }});
+  const sess=await h.requestSession({token:mintJwt(),body:{parkedAcknowledged:true,privateTools:true,mode:"handsfree"}});
+  assert.equal(sess.status,200);
+  const c=h.openClientWs(), inbox=collectMessages(c);
+  await once(c,"open");
+  c.send(JSON.stringify({type:"auth",ticket:sess.body.ticket,parkedAcknowledged:true}));
+  assert.equal((await inbox.next()).data.type,"ready");
+  assert.ok(setup.tools[0].functionDeclarations
+    .find(x => x.name === "get_home_entity_status").parameters.properties.label.enum.includes("All Home Lights"));
+  async function start() {
+    const n=audioCount;
+    c.send(JSON.stringify({type:"turn_start"}));
+    assert.equal((await inbox.next()).data.type,"listening");
+    c.send(Buffer.from([1,0,2,0]),{binary:true});
+    while(audioCount===n) await new Promise(r=>setTimeout(r,5));
+  }
+  const final=text=>send({serverContent:{inputTranscription:{text,finished:true}}});
+  const tool=(id,name,args)=>send({toolCall:{functionCalls:[{id,name,args}]}});
+  async function collectUntil(types){
+    for(let i=0;i<16;i++){const {data}=await inbox.next(3000); if(types.includes(data.type))return data}
+    throw Error("response not found");
+  }
+  async function finish(){
+    send({serverContent:{turnComplete:true}});
+    await collectUntil(["turn_complete"]);
+  }
+  async function response(id){
+    for(let i=0;i<200;i++){if(responses.has(id))return responses.get(id);await new Promise(r=>setTimeout(r,5))}
+    throw Error("missing "+id)
+  }
+  await start();
+  final("what are lights are there in my home");
+  tool("read","get_home_entity_status",{label:"All Home Lights"});
+  const summary = await response("read");
+  assert.equal(summary.ok,true);
+  assert.deepEqual(summary.rooms,[{room:"Gaming Room",on:3,off:2,unknown:0,total:5}]);
+  await finish();
+  await start();
+  tool("write_late","control_home_light",{label:"Game Room Lights",command:"turn_off"});
+  await new Promise(r=>setTimeout(r,900));
+  final("turn off the game room lights");
+  const late=await collectUntil(["action_confirm_request","private_tool_rejected"]);
+  assert.equal(late.type,"action_confirm_request");
+  assert.equal(late.entityCount,5);
+  c.send(JSON.stringify({type:"action_cancel",token:late.token}));
+  await collectUntil(["action_confirm_resolved"]);
+  await finish();
+  await start();
+  final("turn off the game room lights");
+  tool("write_on_time","control_home_light",{label:"Game Room Lights",command:"turn_off"});
+  const onTime=await collectUntil(["action_confirm_request","private_tool_rejected"]);
+  assert.equal(onTime.type,"action_confirm_request"); assert.equal(onTime.entityCount,5);
+  if(onTime.type==="action_confirm_request"){
+    c.send(JSON.stringify({type:"action_cancel",token:onTime.token})); await collectUntil(["action_confirm_resolved"]);
+  }
+  await finish();
+
+  await start();
+  final("what lights are on");
+  tool("read_on","get_home_entity_status",{label:"All Home Lights"});
+  assert.equal((await response("read_on")).totals.on,3);
+  tool("same_turn","control_home_light",{label:"Game Room Lights",command:"turn_off"});
+  assert.deepEqual(await response("same_turn"),{ok:false,code:"light_requires_clean_turn"});
+  await finish();
+
+  await start();
+  tool("missing_final","control_home_light",{label:"Game Room Lights",command:"turn_off"});
+  await finish();
+  assert.deepEqual(await response("missing_final"),{ok:false,code:"light_transcript_incomplete"});
+
+  await start();
+  final("turn off the Gaming Light 1");
+  tool("named","control_home_light",{label:"Gaming Light 1",command:"turn_off"});
+  const named=await collectUntil(["action_confirm_request","private_tool_rejected"]);
+  assert.equal(named.type,"action_confirm_request");
+  assert.equal(named.label,"Gaming Light 1");
+  c.send(JSON.stringify({type:"action_cancel",token:named.token}));
+  await collectUntil(["action_confirm_resolved"]);
+  await finish();
+  assert.equal(haCalls.filter(c=>c[0]==="control_light").length,0);
+
+  await start();
+  final("turn off the gaming room lights");
+  tool("verify_room","control_home_light",{label:"Gaming Room Lights",command:"turn_off"});
+  const room=await collectUntil(["action_confirm_request","private_tool_rejected"]);
+  assert.equal(room.type,"action_confirm_request");
+  assert.equal(haCalls.filter(c=>c[0]==="control_light").length,0);
+  c.send(JSON.stringify({type:"action_confirm",token:room.token}));
+  const resolved = await collectUntil(["action_confirm_resolved"]);
+  assert.equal(resolved.status,"applied");
+  const verified = await response("verify_room");
+  assert.equal(verified.verified,true);
+  assert.equal(verified.lightCount,5);
+  assert.ok(inventory.every(x=>x.state==="off"));
+  assert.equal(haCalls.filter(c=>c[0]==="control_light").length,1);
+  await finish();
+
+  c.send(JSON.stringify({type:"stop"})); await once(c,"close");
+});
