@@ -14,6 +14,9 @@ Every pull request and push to main runs **Shared release**:
    responsive/fullscreen UI and real playback fixtures. The dedicated
    audiobook browser suite is optional: run
    `node scripts/audiobook-sprint1-browser-check.mjs` from `webapp`.
+   The full 1x/2x viewport test pins a digest-verified ARM Chrome for Testing
+   version for reproducible pixel assertions. Other browser checks use the
+   runner Chrome; advance the viewport pin only after its full fixture passes.
 2. The packager builds both deployment bundles from the exact run commit,
    recording the revision in the artifact, manifest and embedded metadata.
    Home Assistant container runtime checks are not part of the Mac gate;

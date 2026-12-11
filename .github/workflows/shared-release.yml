@@ -70,7 +70,27 @@ jobs:
       - name: Run full Node tests serially on macOS
         if: matrix.suite == 'core'
         # Keep the existing serial execution for browser and native fixtures.
-        run: node --test --test-concurrency=1 test/*.test.mjs
+        run: |
+          tests=()
+          for file in test/*.test.mjs; do
+            if [[ "$file" != test/real-chrome-viewport-capture.test.mjs ]]; then tests+=("$file"); fi
+          done
+          node --test --test-concurrency=1 "${tests[@]}"
+        working-directory: webapp
+      - name: Cache pinned viewport fixture browser
+        if: matrix.suite == 'core'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ytstreamer-viewport-cft
+          key: viewport-cft-mac-arm64-153.0.8010.12-930e2a2c
+      - name: Real Chrome viewport regression on pinned Apple Silicon browser
+        if: matrix.suite == 'core'
+        timeout-minutes: 5
+        run: |
+          # The moving runner image Chrome can return inconsistent 1x pixels.
+          # Keep identical 1x/2x scroll and frame assertions on a proven ARM build.
+          chrome="$(bash ../scripts/install-ci-arm-viewport-chrome.sh "$HOME/.cache/ytstreamer-viewport-cft" "$RUNNER_TEMP/yt-viewport-chrome")"
+          CHROME_PATH="$chrome" node --test --test-concurrency=1 test/real-chrome-viewport-capture.test.mjs
         working-directory: webapp
       - name: Smart Adaptive quality switch fixture (baseline and candidate)
         if: matrix.suite == 'core' || matrix.suite == 'media'
